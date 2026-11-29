@@ -139,8 +139,8 @@ class BrandAssetProvider(
         fun defaultPack() = BrandAssetPack(
             id = DEFAULT_PACK_ID,
             displayName = "AICL 默认品牌包",
-            logoRes = R.drawable.ic_launcher_foreground,
-            placeholderRes = R.drawable.ic_launcher_foreground,
+            logoRes = R.drawable.ic_brand_logo,
+            placeholderRes = R.drawable.ic_brand_logo,
             notificationIconRes = R.drawable.ic_stat_aicl
         )
 

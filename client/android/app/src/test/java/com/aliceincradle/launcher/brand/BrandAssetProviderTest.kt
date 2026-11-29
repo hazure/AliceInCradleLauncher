@@ -27,7 +27,7 @@ class BrandAssetProviderTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     private val knownValidValidator: (android.content.res.Resources, Int) -> Boolean = { _, resId ->
-        resId == R.drawable.ic_launcher_foreground ||
+        resId == R.drawable.ic_brand_logo ||
             resId == R.drawable.ic_stat_aicl ||
             resId == R.drawable.ic_brand_placeholder
     }
@@ -36,7 +36,7 @@ class BrandAssetProviderTest {
     fun defaultPackResolvesRealResources() {
         val provider = BrandAssetProvider(resourceValidator = knownValidValidator)
         val res = context.resources
-        assertEquals(R.drawable.ic_launcher_foreground, provider.resolveLogoRes(res))
+        assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(res))
         assertEquals(R.drawable.ic_stat_aicl, provider.resolveNotificationIconRes(res))
     }
 
@@ -46,7 +46,7 @@ class BrandAssetProviderTest {
         val res = context.resources
         provider.registerPack(BrandAssetPack("broken", "Broken", 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f))
         assertTrue(provider.setActivePack("broken"))
-        assertEquals(R.drawable.ic_launcher_foreground, provider.resolveLogoRes(res))
+        assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(res))
 
         provider.unregisterPack(BrandAssetProvider.DEFAULT_PACK_ID)
         assertEquals(BrandAssetProvider.SAFE_PLACEHOLDER_RES, provider.resolveLogoRes(res))
@@ -60,7 +60,7 @@ class BrandAssetProviderTest {
         assertTrue(provider.setActivePack("alt"))
         assertEquals(R.drawable.ic_brand_placeholder, provider.resolveLogoRes(context.resources))
         assertTrue(provider.unregisterPack("alt"))
-        assertEquals(R.drawable.ic_launcher_foreground, provider.resolveLogoRes(context.resources))
+        assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(context.resources))
         assertFalse(provider.setActivePack("missing"))
     }
 

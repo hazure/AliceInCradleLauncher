@@ -34,22 +34,29 @@ import com.aliceincradle.launcher.brand.BrandAssets
 import com.aliceincradle.launcher.brand.CreditsRepository
 import com.aliceincradle.launcher.capability.AppCapabilities
 
+enum class BrandLogoBackground { BLACK, WHITE }
+
 /** Brand image resolved through [com.aliceincradle.launcher.brand.BrandAssetProvider] (override > pack > safe vector). */
 @Composable
 fun BrandLogoImage(
     size: Dp,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    usePlaceholder: Boolean = false
+    usePlaceholder: Boolean = false,
+    background: BrandLogoBackground = BrandLogoBackground.BLACK
 ) {
     val context = LocalContext.current
     val provider = BrandAssets.provider
     val activeId by provider.activePackId.collectAsState()
     val custom = remember(activeId) { provider.loadCustomLogo()?.asImageBitmap() }
+    val bgColorRes = when (background) {
+        BrandLogoBackground.BLACK -> R.color.brand_surface_black
+        BrandLogoBackground.WHITE -> R.color.brand_surface_white
+    }
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(dimensionResource(R.dimen.brand_logo_corner_radius)),
-        color = colorResource(R.color.brand_surface)
+        color = colorResource(bgColorRes)
     ) {
         if (custom != null) {
             Image(bitmap = custom, contentDescription = contentDescription, contentScale = ContentScale.Fit)

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Generate the full Android brand icon set from a transparent logo master.
+"""Generate the full Android brand icon set from transparent logo masters.
 
-Idempotent and fully parameterised: no absolute path or file name is hardcoded.
+Strictly preserves original pixel dimensions and original canvas proportions
+(zero cropping, zero magnification).
 
   python3 scripts/generate_brand_icons.py \
       --input docs/brand/AICL_logo_1152_splash_transparent.png \
+      --foreground docs/brand/AICL_logo_432_foreground_transparent.png \
       --res-dir client/android/app/src/main/res \
-      --bg-color '#000000' --safe-zone-ratio 0.66
+      --bg-color '#000000'
 
 Add --verify-only to just validate an existing res tree (exit code 1 on violations).
 """
 import argparse
-import math
 import os
 import re
 import sys
@@ -19,10 +20,9 @@ import sys
 from PIL import Image, ImageDraw
 
 ADAPTIVE_CANVAS = 432          # 108dp @ xxxhdpi
-SPLASH_CANVAS = 576            # 288dp @ xxhdpi
+SPLASH_CANVAS = 1152           # original 1152x1152 splash master
 LEGACY_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
 STAT_SIZES = {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}
-STAT_FILL_RATIO = 0.92         # silhouette occupies at most this fraction of the icon box
 
 
 def parse_color(text):
@@ -37,38 +37,12 @@ def hex_color(rgb):
     return "#%02X%02X%02X" % rgb
 
 
-def crop_master(img):
-    img = img.convert("RGBA")
-    bbox = img.getchannel("A").point(lambda a: 255 if a > 0 else 0).getbbox()
-    if bbox is None:
-        raise SystemExit("input image is fully transparent")
-    return img.crop(bbox)
-
-
-def farthest_radius(img):
-    """Radius (px) of the smallest circle centred on the crop centre that encloses all visible pixels."""
-    w, h = img.size
-    cx, cy = w / 2.0, h / 2.0
-    alpha = img.getchannel("A").load()
-    best = 0.0
-    for y in range(h):
-        for x in range(w):
-            if alpha[x, y] > 0:
-                d = math.hypot(x + 0.5 - cx, y + 0.5 - cy)
-                if d > best:
-                    best = d
-    return best
-
-
-def place_in_circle(cropped, canvas, ratio, radius):
-    """Centre `cropped` on a transparent canvas so its bounding circle has diameter <= ratio*canvas."""
-    target_r = ratio * canvas / 2.0
-    scale = target_r / radius
-    size = (max(1, int(cropped.width * scale)), max(1, int(cropped.height * scale)))
-    resized = cropped.resize(size, Image.LANCZOS)
-    out = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    out.paste(resized, ((canvas - size[0]) // 2, (canvas - size[1]) // 2), resized)
-    return out
+def require_transparent_rgba(img, label):
+    rgba = img.convert("RGBA")
+    ext = rgba.getchannel("A").getextrema()
+    if ext[0] != 0 or ext[1] == 0:
+        raise SystemExit(f"{label} must be a non-empty transparent RGBA image (alpha extrema={ext})")
+    return rgba
 
 
 def to_white_silhouette(img):
@@ -76,16 +50,6 @@ def to_white_silhouette(img):
     white = Image.new("RGBA", img.size, (255, 255, 255, 0))
     white.putalpha(alpha)
     return white
-
-
-def fit_silhouette(cropped, size):
-    box = max(1, int(size * STAT_FILL_RATIO))
-    scale = min(box / cropped.width, box / cropped.height)
-    new = (max(1, round(cropped.width * scale)), max(1, round(cropped.height * scale)))
-    small = cropped.resize(new, Image.LANCZOS)
-    out = Image.new("RGBA", (size, size), (255, 255, 255, 0))
-    out.paste(to_white_silhouette(small), ((size - new[0]) // 2, (size - new[1]) // 2))
-    return out
 
 
 def pixels(img):
@@ -124,27 +88,31 @@ COLORS_XML = """<?xml version="1.0" encoding="utf-8"?>
 
 
 def generate(args):
-    master = Image.open(args.input)
-    cropped = crop_master(master)
-    radius = farthest_radius(cropped)
+    master = require_transparent_rgba(Image.open(args.input), "--input")
+    if args.foreground:
+        foreground = require_transparent_rgba(Image.open(args.foreground), "--foreground")
+        if foreground.size != (ADAPTIVE_CANVAS, ADAPTIVE_CANVAS):
+            raise SystemExit(f"--foreground must be {ADAPTIVE_CANVAS}x{ADAPTIVE_CANVAS}, got {foreground.size}")
+    else:
+        foreground = master.resize((ADAPTIVE_CANVAS, ADAPTIVE_CANVAS), Image.LANCZOS)
+
+    splash = master if master.size == (SPLASH_CANVAS, SPLASH_CANVAS) else master.resize((SPLASH_CANVAS, SPLASH_CANVAS), Image.LANCZOS)
     res = args.res_dir
     bg = args.bg_color
 
-    foreground = place_in_circle(cropped, ADAPTIVE_CANVAS, args.safe_zone_ratio, radius)
+    # Exact original size & proportion transparent assets (no cropping, no magnification).
     save(foreground, os.path.join(res, "drawable-nodpi", "ic_launcher_foreground.png"))
+    save(foreground, os.path.join(res, "drawable-nodpi", "ic_brand_logo.png"))
     save(to_white_silhouette(foreground), os.path.join(res, "drawable-nodpi", "ic_launcher_monochrome.png"))
-
-    splash = place_in_circle(cropped, SPLASH_CANVAS, args.safe_zone_ratio, radius)
     save(splash, os.path.join(res, "drawable-nodpi", "ic_splash_aicl.png"))
 
-    # Legacy (pre-API 26) icons: opaque bg + foreground, cropped to the visible 72/108 area.
-    visible = int(ADAPTIVE_CANVAS * 72 / 108)
-    off = (ADAPTIVE_CANVAS - visible) // 2
+    # Legacy (pre-API 26) icons: resize full canvas directly (preserving margins) onto opaque bg.
     for density, size in LEGACY_SIZES.items():
-        base = Image.new("RGBA", (ADAPTIVE_CANVAS, ADAPTIVE_CANVAS), bg + (255,))
-        base.alpha_composite(foreground)
-        square = base.crop((off, off, off + visible, off + visible)).resize((size, size), Image.LANCZOS)
+        fg_scaled = master.resize((size, size), Image.LANCZOS)
+        square = Image.new("RGBA", (size, size), bg + (255,))
+        square.alpha_composite(fg_scaled)
         save(square, os.path.join(res, "mipmap-" + density, "ic_launcher.png"))
+
         scale = 4
         mask = Image.new("L", (size * scale, size * scale), 0)
         ImageDraw.Draw(mask).ellipse((0, 0, size * scale - 1, size * scale - 1), fill=255)
@@ -153,13 +121,38 @@ def generate(args):
         round_img.putalpha(mask)
         save(round_img, os.path.join(res, "mipmap-" + density, "ic_launcher_round.png"))
 
+    # Status bar notification icons: resize full canvas directly (preserving margins), pure white.
     for density, size in STAT_SIZES.items():
-        save(fit_silhouette(cropped, size), os.path.join(res, "drawable-" + density, "ic_stat_aicl.png"))
+        fg_scaled = master.resize((size, size), Image.LANCZOS)
+        save(to_white_silhouette(fg_scaled), os.path.join(res, "drawable-" + density, "ic_stat_aicl.png"))
 
     write_text(os.path.join(res, "mipmap-anydpi-v26", "ic_launcher.xml"), ADAPTIVE_XML)
     write_text(os.path.join(res, "mipmap-anydpi-v26", "ic_launcher_round.xml"), ADAPTIVE_XML)
     write_text(os.path.join(res, "values", "colors.xml"), COLORS_XML.format(bg=hex_color(bg)))
-    print("generated brand icons into", res, "(bounding radius %.1fpx)" % radius)
+    print("generated brand icons into", res, "(exact original size & proportion)")
+
+
+def content_ratios(img):
+    bbox = img.getchannel("A").point(lambda a: 255 if a > 0 else 0).getbbox()
+    if bbox is None:
+        return 0.0, 0.0
+    w, h = img.size
+    return (bbox[2] - bbox[0]) / w, (bbox[3] - bbox[1]) / h
+
+
+def nonbg_ratios(img, bg):
+    w, h = img.size
+    px = img.load()
+    xs, ys = [], []
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a > 0 and (abs(r - bg[0]) > 15 or abs(g - bg[1]) > 15 or abs(b - bg[2]) > 15):
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return 0.0, 0.0
+    return (max(xs) + 1 - min(xs)) / w, (max(ys) + 1 - min(ys)) / h
 
 
 def verify(args):
@@ -173,65 +166,66 @@ def verify(args):
             return None
         return Image.open(p).convert("RGBA")
 
-    def max_radius(img):
-        w, h = img.size
-        a = img.getchannel("A").load()
-        r = 0.0
-        for y in range(h):
-            for x in range(w):
-                if a[x, y] > 0:
-                    r = max(r, math.hypot(x + 0.5 - w / 2.0, y + 0.5 - h / 2.0))
-        return r
+    splash = load("drawable-nodpi/ic_splash_aicl.png")
+    if splash is not None:
+        if splash.size != (SPLASH_CANVAS, SPLASH_CANVAS):
+            errors.append(f"ic_splash_aicl wrong size {splash.size}, expected {SPLASH_CANVAS}x{SPLASH_CANVAS}")
+        if splash.getchannel("A").getextrema()[0] != 0:
+            errors.append("ic_splash_aicl must have transparent background")
+        wr, hr = content_ratios(splash)
+        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+            errors.append(f"ic_splash_aicl proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
-    limit_fg = args.safe_zone_ratio * ADAPTIVE_CANVAS / 2.0 + 1.0
-    for name in ("ic_launcher_foreground", "ic_launcher_monochrome"):
-        img = load("drawable-nodpi/%s.png" % name)
+    for name in ("ic_launcher_foreground", "ic_brand_logo", "ic_launcher_monochrome"):
+        img = load(f"drawable-nodpi/{name}.png")
         if img is None:
             continue
-        if img.size != (ADAPTIVE_CANVAS,) * 2:
-            errors.append("%s wrong size %s" % (name, img.size))
-        if max_radius(img) > limit_fg:
-            errors.append("%s exceeds safe circle" % name)
+        if img.size != (ADAPTIVE_CANVAS, ADAPTIVE_CANVAS):
+            errors.append(f"{name} wrong size {img.size}, expected {ADAPTIVE_CANVAS}x{ADAPTIVE_CANVAS}")
+        if img.getchannel("A").getextrema()[0] != 0:
+            errors.append(f"{name} must have transparent background")
+        wr, hr = content_ratios(img)
+        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+            errors.append(f"{name} proportion out of range: {wr:.3f}w x {hr:.3f}h")
+
     mono = load("drawable-nodpi/ic_launcher_monochrome.png")
     if mono is not None:
-        if mono.getchannel("A").getextrema()[0] != 0:
-            errors.append("monochrome has no transparent background")
         for r, g, b, a in pixels(mono):
             if a > 0 and (r, g, b) != (255, 255, 255):
                 errors.append("monochrome contains non-white visible pixel")
                 break
 
-    splash = load("drawable-nodpi/ic_splash_aicl.png")
-    if splash is not None:
-        if splash.size != (SPLASH_CANVAS,) * 2:
-            errors.append("splash wrong size")
-        if max_radius(splash) > args.safe_zone_ratio * SPLASH_CANVAS / 2.0 + 1.0:
-            errors.append("splash exceeds safe circle")
-
     for density, size in LEGACY_SIZES.items():
         for name in ("ic_launcher", "ic_launcher_round"):
-            img = load("mipmap-%s/%s.png" % (density, name))
+            img = load(f"mipmap-{density}/{name}.png")
             if img is not None and img.size != (size, size):
-                errors.append("%s/%s wrong size %s" % (density, name, img.size))
-        sq = load("mipmap-%s/ic_launcher.png" % density)
+                errors.append(f"{density}/{name} wrong size {img.size}")
+        sq = load(f"mipmap-{density}/ic_launcher.png")
         if sq is not None and sq.getchannel("A").getextrema()[0] != 255:
-            errors.append("legacy %s icon has translucent pixels" % density)
+            errors.append(f"legacy {density} icon has translucent pixels")
+
+    xxxhdpi_sq = load("mipmap-xxxhdpi/ic_launcher.png")
+    if xxxhdpi_sq is not None:
+        wr, hr = nonbg_ratios(xxxhdpi_sq, args.bg_color)
+        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+            errors.append(f"mipmap-xxxhdpi/ic_launcher proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     for density, size in STAT_SIZES.items():
-        img = load("drawable-%s/ic_stat_aicl.png" % density)
+        img = load(f"drawable-{density}/ic_stat_aicl.png")
         if img is None:
             continue
         if img.size != (size, size):
-            errors.append("ic_stat_aicl %s wrong size" % density)
+            errors.append(f"ic_stat_aicl {density} wrong size {img.size}")
         if img.getchannel("A").getextrema()[0] != 0:
-            errors.append("ic_stat_aicl %s has no transparent background" % density)
+            errors.append(f"ic_stat_aicl {density} has no transparent background")
         for r, g, b, a in pixels(img):
             if a > 0 and (r, g, b) != (255, 255, 255):
-                errors.append("ic_stat_aicl %s has non-white pixel" % density)
+                errors.append(f"ic_stat_aicl {density} has non-white pixel")
                 break
-        bbox = img.getchannel("A").getbbox()
-        if bbox is not None and (bbox[0] < 0 or bbox[2] > size):
-            errors.append("ic_stat_aicl %s out of bounds" % density)
+        if density == "xxxhdpi":
+            wr, hr = content_ratios(img)
+            if not (0.70 <= wr <= 0.78 and 0.51 <= hr <= 0.60):
+                errors.append(f"drawable-xxxhdpi/ic_stat_aicl proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     colors = os.path.join(res, "values", "colors.xml")
     if not os.path.isfile(colors):
@@ -251,14 +245,12 @@ def verify(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--input", help="transparent RGBA logo master (PNG)")
+    p.add_argument("--input", help="transparent RGBA 1152x1152 logo master (PNG)")
+    p.add_argument("--foreground", help="optional transparent RGBA 432x432 foreground PNG")
     p.add_argument("--res-dir", required=True, help="Android res/ directory to write into")
     p.add_argument("--bg-color", type=parse_color, default=parse_color("#000000"), help="opaque background #RRGGBB")
-    p.add_argument("--safe-zone-ratio", type=float, default=0.635, help="max bounding-circle diameter / canvas")
     p.add_argument("--verify-only", action="store_true", help="only validate an existing res tree")
     args = p.parse_args(argv)
-    if not 0.2 <= args.safe_zone_ratio <= 1.0:
-        p.error("--safe-zone-ratio must be within [0.2, 1.0]")
     if not args.verify_only:
         if not args.input:
             p.error("--input is required unless --verify-only")

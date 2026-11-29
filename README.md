@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/AICL_logo_512_store_opaque.png" alt="AICL Logo" width="160" />
+  <img src="docs/brand/AICL_logo_1152_splash_transparent.png" alt="AICL Logo" width="160" />
 </p>
 
 # Alice In Cradle Launcher
