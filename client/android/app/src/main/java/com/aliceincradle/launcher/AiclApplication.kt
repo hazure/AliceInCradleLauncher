@@ -2,6 +2,7 @@ package com.aliceincradle.launcher
 
 import android.app.Application
 import android.util.Log
+import com.aliceincradle.launcher.brand.BrandAssets
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.EditionBootstrapFactory
 import java.io.File
@@ -13,6 +14,7 @@ class AiclApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashSummaryHandler()
+        BrandAssets.initialize(filesDir)
         initCapabilities()
     }
 

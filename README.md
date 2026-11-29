@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/brand/AICL_logo_512_store_opaque.png" alt="AICL Logo" width="160" />
+</p>
+
 # Alice In Cradle Launcher
 
 又名：AICL、AliceInCradle手机启动器、AIC启动器、AliceInCradle启动器等

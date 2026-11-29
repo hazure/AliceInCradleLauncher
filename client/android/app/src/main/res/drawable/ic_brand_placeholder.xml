@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Safe vector fallback used when no brand pack resolves; never depends on raster assets. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/brand_primary"
+        android:pathData="M26,54 L44,36 L48,40 L34,54 L48,68 L44,72 Z" />
+    <path
+        android:fillColor="@color/brand_on_surface"
+        android:pathData="M72,28 L98,54 L72,80 L46,54 Z M72,38 L56,54 L72,70 L88,54 Z"
+        android:fillType="evenOdd" />
+</vector>
