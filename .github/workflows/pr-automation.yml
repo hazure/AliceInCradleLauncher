@@ -21,10 +21,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Label PR from commits & diff via GitHub Models (with static fallback)
+      - name: Label PR from commits & diff via AI (with static fallback)
         uses: actions/github-script@v7
         env:
-          MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY || secrets.MODELS_TOKEN }}
+          AI_API_URL: ${{ vars.AI_API_URL }}
+          AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o-mini' }}
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
           script: |
@@ -73,7 +75,60 @@ jobs:
 
             const wanted = new Map();
 
+            const hasAppSrc = paths.some(p => p.startsWith('client/android/app/src/'));
+            const hasAndroidOther = paths.some(p => p.startsWith('client/android/') && !p.startsWith('client/android/app/src/'));
+            const hasScripts = paths.some(p => p.startsWith('scripts/'));
+            const hasTests = paths.some(p => p.startsWith('tests/'));
+            const hasBusinessCode = hasAppSrc || hasAndroidOther || hasScripts || hasTests;
+
+            const detectBusinessModuleLabels = filePaths => {
+              const mods = new Set();
+              if (filePaths.some(p => p.startsWith('client/android/app/src/'))) {
+                mods.add('android');
+                if (filePaths.some(p => p.includes('/ui/file/'))) {
+                  mods.add('file-manager');
+                  mods.add('ui');
+                } else if (filePaths.some(p => p.includes('/ui/'))) {
+                  mods.add('ui');
+                }
+                if (filePaths.some(p => p.includes('/bridge/'))) {
+                  mods.add('bridge');
+                  if (filePaths.some(p => /Download|Gecko|ShortCode|GameSource/.test(p))) {
+                    mods.add('download');
+                  }
+                }
+                if (filePaths.some(p => p.includes('/data/'))) {
+                  mods.add('core');
+                  if (filePaths.some(p => /Download|HttpError/.test(p))) {
+                    mods.add('download');
+                  }
+                }
+              } else if (filePaths.some(p => p.startsWith('client/android/'))) {
+                mods.add('android');
+              }
+              if (filePaths.some(p => p.startsWith('client/android/') && /gradle/i.test(p))) {
+                mods.add('build');
+              }
+              if (filePaths.some(p => p.startsWith('scripts/'))) {
+                mods.add('scripts');
+                if (filePaths.some(p => /regression|acceptance/.test(p))) {
+                  mods.add('test');
+                }
+              }
+              if (filePaths.some(p => p.startsWith('tests/'))) {
+                mods.add('test');
+              }
+              return [...mods];
+            };
+
             try {
+              const apiKey = (process.env.AI_API_KEY || '').trim();
+              const apiUrl = (process.env.AI_API_URL || '').trim();
+              const aiModel = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
+              if (!apiKey || !apiUrl) {
+                throw new Error('AI_API_KEY/AI_API_URL not configured (GitHub Models public endpoints are retired); using static fallback');
+              }
+
               const { data: rawDiff } = await github.rest.pulls.get({
                 owner,
                 repo,
@@ -88,7 +143,7 @@ jobs:
                 `Allowed labels: ${allowedKeys.join(', ')}.`,
                 'Rules:',
                 '1. Output ONLY a valid JSON array of 1 to 4 strings from the allowed labels (e.g. ["feat", "android", "ui"]).',
-                '2. Do NOT output any explanation, summary, markdown prose, or extra text.',
+                '2. Do NOT output any explanation, summary, markdown prose, or extra text, and do NOT wrap in Markdown code blocks.',
                 '3. Classify using PR title, commit messages, changed files, and diff together.',
                 '4. Prioritize business/application code (client/android/app/src/, scripts/, tests/, README.md) over incidental .github/ CI edits; NEVER output only ["ci"] when non-CI code is modified.',
                 '5. If the change cannot be classified into the allowed labels, output ["chore"].'
@@ -101,69 +156,55 @@ jobs:
                 `Diff (truncated to 8000 chars):\n${truncatedDiff}`
               ].join('\n\n');
 
-              const endpoints = [
-                { url: 'https://models.github.ai/inference/chat/completions', model: 'openai/gpt-4o-mini' },
-                { url: 'https://models.inference.ai.azure.com/chat/completions', model: 'gpt-4o-mini' }
-              ];
               const backoffDelays = [2000, 4000];
               let completion = null;
-              let lastErr = null;
-
-              for (const ep of endpoints) {
-                try {
-                  let response;
-                  for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
-                    response = await fetch(ep.url, {
-                      method: 'POST',
-                      headers: {
-                        Authorization: `Bearer ${process.env.MODELS_TOKEN}`,
-                        Accept: 'application/vnd.github+json',
-                        'X-GitHub-Api-Version': '2022-11-28',
-                        'Content-Type': 'application/json'
-                      },
-                      body: JSON.stringify({
-                        model: ep.model,
-                        temperature: 0.1,
-                        messages: [
-                          { role: 'system', content: systemPrompt },
-                          { role: 'user', content: userPrompt }
-                        ]
-                      })
-                    });
-                    if (response.status === 429 && attempt < backoffDelays.length) {
-                      const waitMs = backoffDelays[attempt];
-                      core.warning(`GitHub Models API (${ep.url}) rate-limited (429); retrying in ${waitMs}ms...`);
-                      await new Promise(resolve => setTimeout(resolve, waitMs));
-                      continue;
-                    }
-                    break;
-                  }
-
-                  const rawText = response ? await response.text() : '';
-                  if (!response || !response.ok) {
-                    throw new Error(`HTTP ${response?.status} from ${ep.url}: ${rawText.slice(0, 200)}`);
-                  }
-                  try {
-                    completion = JSON.parse(rawText);
-                  } catch (jsonErr) {
-                    throw new Error(`Non-JSON response from ${ep.url} (HTTP ${response.status}): ${rawText.slice(0, 200)}`);
+              let response;
+              try {
+                for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
+                  response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${apiKey}`,
+                      Accept: 'application/json',
+                      'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                      model: aiModel,
+                      temperature: 0.1,
+                      messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userPrompt }
+                      ]
+                    })
+                  });
+                  if (response.status === 429 && attempt < backoffDelays.length) {
+                    const waitMs = backoffDelays[attempt];
+                    core.warning(`AI API (${apiUrl}) rate-limited (429); retrying in ${waitMs}ms...`);
+                    await new Promise(resolve => setTimeout(resolve, waitMs));
+                    continue;
                   }
                   break;
-                } catch (epErr) {
-                  lastErr = epErr;
-                  core.warning(`Endpoint ${ep.url} failed: ${epErr.message}`);
                 }
-              }
 
-              if (!completion) {
-                throw lastErr || new Error('All GitHub Models endpoints failed.');
+                const rawText = response ? await response.text() : '';
+                if (!response || !response.ok) {
+                  throw new Error(`HTTP ${response?.status} from ${apiUrl}: ${rawText.slice(0, 200)}`);
+                }
+                try {
+                  completion = JSON.parse(rawText);
+                } catch (jsonErr) {
+                  throw new Error(`Non-JSON response from ${apiUrl} (HTTP ${response.status}): ${rawText.slice(0, 200)}`);
+                }
+              } catch (epErr) {
+                const cause = epErr?.cause ? `${epErr.cause.code || ''} ${epErr.cause.message || epErr.cause}`.trim() : epErr.message;
+                core.warning(`AI endpoint ${apiUrl} failed: ${epErr.message} (cause: ${cause})`);
+                throw new Error(`${epErr.message} (cause: ${cause})`);
               }
 
               const rawContent = completion?.choices?.[0]?.message?.content || '';
               const cleaned = rawContent
                 .trim()
-                .replace(/^```(?:json)?\s*/i, '')
-                .replace(/\s*```$/i, '')
+                .replace(/^```(?:json)?\s*|\s*```$/g, '')
                 .trim();
 
               const parsed = JSON.parse(cleaned);
@@ -171,13 +212,25 @@ jobs:
                 throw new Error(`Invalid AI label array: ${cleaned}`);
               }
 
-              const validLabels = [...new Set(
+              let validLabels = [...new Set(
                 parsed
                   .map(item => String(item).trim().toLowerCase())
                   .filter(item => Object.prototype.hasOwnProperty.call(labelPool, item))
               )];
               if (validLabels.length === 0) {
                 throw new Error(`No valid labels in AI output: ${cleaned}`);
+              }
+
+              // Hard guard: never allow ["ci"] alone when business/app code is modified
+              if (hasBusinessCode && validLabels.length === 1 && validLabels[0] === 'ci') {
+                validLabels = [...new Set(detectBusinessModuleLabels(paths))];
+              } else if (hasBusinessCode) {
+                validLabels = validLabels.filter(l => l !== 'ci');
+                for (const mod of detectBusinessModuleLabels(paths)) {
+                  if (!validLabels.includes(mod) && validLabels.length < 4) {
+                    validLabels.push(mod);
+                  }
+                }
               }
 
               for (const key of validLabels) {
@@ -197,12 +250,6 @@ jobs:
                   wanted.set(key, { label: key, color: meta.color, desc: meta.desc });
                 }
               };
-
-              const hasAppSrc = paths.some(p => p.startsWith('client/android/app/src/'));
-              const hasAndroidOther = paths.some(p => p.startsWith('client/android/') && !p.startsWith('client/android/app/src/'));
-              const hasScripts = paths.some(p => p.startsWith('scripts/'));
-              const hasTests = paths.some(p => p.startsWith('tests/'));
-              const hasBusinessCode = hasAppSrc || hasAndroidOther || hasScripts || hasTests;
 
               // 1. Conventional Commit type + scope classification across PR title & commits
               const texts = [pr.title || '', ...commitHeadlines];
@@ -225,41 +272,8 @@ jobs:
               }
 
               // 2. Prioritized path classification (business/app code before .github/)
-              if (hasAppSrc) {
-                addStatic('android');
-                if (paths.some(p => p.includes('/ui/file/'))) {
-                  addStatic('file-manager');
-                  addStatic('ui');
-                } else if (paths.some(p => p.includes('/ui/'))) {
-                  addStatic('ui');
-                }
-                if (paths.some(p => p.includes('/bridge/'))) {
-                  addStatic('bridge');
-                  if (paths.some(p => /Download|Gecko|ShortCode|GameSource/.test(p))) {
-                    addStatic('download');
-                  }
-                }
-                if (paths.some(p => p.includes('/data/'))) {
-                  addStatic('core');
-                  if (paths.some(p => /Download|HttpError/.test(p))) {
-                    addStatic('download');
-                  }
-                }
-              } else if (hasAndroidOther) {
-                addStatic('android');
-              }
-
-              if (paths.some(p => p.startsWith('client/android/') && /gradle/i.test(p))) {
-                addStatic('build');
-              }
-              if (hasScripts) {
-                addStatic('scripts');
-                if (paths.some(p => /regression|acceptance/.test(p))) {
-                  addStatic('test');
-                }
-              }
-              if (hasTests) {
-                addStatic('test');
+              for (const mod of detectBusinessModuleLabels(paths)) {
+                addStatic(mod);
               }
               if (paths.some(p => p === 'README.md' || p.startsWith('LICENSES/') || (p.endsWith('.md') && !p.startsWith('AGENTS/')))) {
                 addStatic('docs');
