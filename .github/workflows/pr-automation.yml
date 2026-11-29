@@ -231,7 +231,7 @@ jobs:
           PY
 
       - name: Post or update review comment
-        if: always()
+        if: always() && (steps.review.outcome == 'failure' || github.event.action == 'opened')
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
@@ -265,6 +265,33 @@ jobs:
             }
 
             // Rely on the sticky review comment + failed auto-review check run to gate merging; avoid posting REQUEST_CHANGES reviews that can permanently block PRs.
+
+      - name: Update stale failed review comment on recovery
+        if: steps.review.outcome == 'success' && github.event.action != 'opened'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('review_comment.md')) return;
+            const body = fs.readFileSync('review_comment.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100
+            });
+            const existing = comments.find(c => (c.body || '').includes('<!-- aicl-auto-review -->'));
+            if (existing && (existing.body || '').includes('❌ FAIL')) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body
+              });
+            }
 
   auto-merge:
     # On pull_request events, auto-merge waits for auto-review; on workflow_run events, auto-review is skipped and always() allows auto-merge to run and verify check runs via API.
