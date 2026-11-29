@@ -1,0 +1,298 @@
+name: PR Automation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main, dev, nocheck_dev]
+  workflow_run:
+    workflows: ["PR Build Check", "Android Build & Release"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+  actions: read
+  models: read
+
+jobs:
+  auto-label:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label PR via AI (with static fallback)
+        uses: actions/github-script@v7
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY || secrets.MODELS_TOKEN }}
+          AI_API_URL: ${{ vars.AI_API_URL }}
+          AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o-mini' }}
+        with:
+          github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prNumber = pr.number;
+
+            const [files, commits] = await Promise.all([
+              github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: prNumber, per_page: 100 }),
+              github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: prNumber, per_page: 100 })
+            ]);
+            const paths = files.map(f => f.filename);
+            const commitHeadlines = commits.map(c => (c.commit.message || '').split('\n')[0].trim()).filter(Boolean);
+
+            const labelPool = {
+              feat: { color: '0e8a16', desc: 'New feature' },
+              fix: { color: 'd73a4a', desc: 'Bug fix' },
+              refactor: { color: 'a2eeef', desc: 'Code refactoring' },
+              perf: { color: 'fbca04', desc: 'Performance improvement' },
+              docs: { color: '0075ca', desc: 'Documentation' },
+              test: { color: 'bfd4f2', desc: 'Tests & acceptance' },
+              ci: { color: '1d76db', desc: 'CI/CD workflows' },
+              build: { color: '006b75', desc: 'Gradle & build configuration' },
+              chore: { color: 'fef2c0', desc: 'Maintenance / chore' },
+              android: { color: '3ddc84', desc: 'Android client' },
+              ui: { color: 'f9d0c4', desc: 'Jetpack Compose UI/UX' },
+              core: { color: '5319e7', desc: 'Core data, settings & telemetry' },
+              bridge: { color: 'c2e0c6', desc: 'Runtime bridge, Gecko & probe' },
+              download: { color: '0e8a16', desc: 'Download queue & catalog' },
+              'file-manager': { color: 'd4c5f9', desc: 'Dual-pane file manager' },
+              scripts: { color: 'bfdadc', desc: 'Automation & gate scripts' },
+              agents: { color: '5319e7', desc: 'Agent rules and tasks' }
+            };
+
+            const wanted = new Map();
+            const hasAppSrc = paths.some(p => p.startsWith('client/android/app/src/'));
+            const hasAndroidOther = paths.some(p => p.startsWith('client/android/') && !p.startsWith('client/android/app/src/'));
+            const hasScripts = paths.some(p => p.startsWith('scripts/'));
+            const hasTests = paths.some(p => p.startsWith('tests/'));
+            const hasBusinessCode = hasAppSrc || hasAndroidOther || hasScripts || hasTests;
+
+            const detectBusinessModuleLabels = filePaths => {
+              const mods = new Set();
+              if (filePaths.some(p => p.startsWith('client/android/app/src/'))) {
+                mods.add('android');
+                if (filePaths.some(p => p.includes('/ui/file/'))) { mods.add('file-manager'); mods.add('ui'); }
+                else if (filePaths.some(p => p.includes('/ui/'))) { mods.add('ui'); }
+                if (filePaths.some(p => p.includes('/bridge/'))) {
+                  mods.add('bridge');
+                  if (filePaths.some(p => /Download|Gecko|ShortCode|GameSource/.test(p))) { mods.add('download'); }
+                }
+                if (filePaths.some(p => p.includes('/data/'))) {
+                  mods.add('core');
+                  if (filePaths.some(p => /Download|HttpError/.test(p))) { mods.add('download'); }
+                }
+              } else if (filePaths.some(p => p.startsWith('client/android/'))) {
+                mods.add('android');
+              }
+              if (filePaths.some(p => p.startsWith('client/android/') && /gradle/i.test(p))) { mods.add('build'); }
+              if (filePaths.some(p => p.startsWith('scripts/'))) {
+                mods.add('scripts');
+                if (filePaths.some(p => /regression|acceptance/.test(p))) { mods.add('test'); }
+              }
+              if (filePaths.some(p => p.startsWith('tests/'))) { mods.add('test'); }
+              return [...mods];
+            };
+
+            try {
+              const apiKey = (process.env.AI_API_KEY || '').trim();
+              const apiUrl = (process.env.AI_API_URL || '').trim();
+              const aiModel = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
+              if (!apiKey || !apiUrl) throw new Error('Missing config');
+
+              const { data: rawDiff } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber, mediaType: { format: 'diff' } });
+              const truncatedDiff = String(rawDiff || '').slice(0, 8000);
+
+              const systemPrompt = [
+                'You are a strict PR label classifier for AliceInCradleLauncher (AICL).',
+                `Allowed labels: ${Object.keys(labelPool).join(', ')}.`,
+                '1. Output ONLY a valid JSON array of 1 to 4 strings from the allowed labels.',
+                '2. Do NOT output any explanation, markdown prose, or code blocks.',
+                '3. Classify using PR title, commits, changed files, and diff together.',
+                '4. Prioritize business code (client/android/app/src/, scripts/, tests/) over .github/ CI edits; NEVER output only ["ci"] when non-CI code is modified.',
+                '5. If unclassifiable, output ["chore"].'
+              ].join('\n');
+
+              const userPrompt = [
+                `PR Title: ${pr.title || ''}`,
+                `Commits:\n${commitHeadlines.slice(0, 30).join('\n')}`,
+                `Changed Files:\n${paths.slice(0, 60).join('\n')}`,
+                `Diff (truncated):\n${truncatedDiff}`
+              ].join('\n\n');
+
+              const backoffDelays = [2000, 4000];
+              let completion = null;
+
+              for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
+                const response = await fetch(apiUrl, {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: aiModel, temperature: 0.1, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] })
+                });
+
+                if (response.status === 429 && attempt < backoffDelays.length) {
+                  await new Promise(r => setTimeout(r, backoffDelays[attempt]));
+                  continue;
+                }
+
+                const rawText = await response.text();
+                if (!response.ok) throw new Error('HTTP fail');
+                completion = JSON.parse(rawText);
+                break;
+              }
+
+              if (!completion) throw new Error('Retries exceeded');
+
+              const rawContent = completion?.choices?.[0]?.message?.content || '';
+              const cleaned = rawContent.trim().replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
+              const parsed = JSON.parse(cleaned);
+              if (!Array.isArray(parsed) || parsed.length === 0) throw new Error('Invalid array');
+
+              let validLabels = [...new Set(parsed.map(i => String(i).trim().toLowerCase()).filter(i => labelPool.hasOwnProperty(i)))];
+              if (validLabels.length === 0) throw new Error('No valid labels');
+
+              if (hasBusinessCode && validLabels.length === 1 && validLabels[0] === 'ci') {
+                validLabels = [...new Set(detectBusinessModuleLabels(paths))];
+              } else if (hasBusinessCode) {
+                validLabels = validLabels.filter(l => l !== 'ci');
+                for (const mod of detectBusinessModuleLabels(paths)) {
+                  if (!validLabels.includes(mod) && validLabels.length < 4) validLabels.push(mod);
+                }
+              }
+
+              for (const key of validLabels) {
+                const meta = labelPool[key];
+                wanted.set(`auto/${key}`, { label: `auto/${key}`, color: meta.color, desc: `AI: ${meta.desc}` });
+              }
+            } catch (aiErr) {
+              const addStatic = key => {
+                const meta = labelPool[key];
+                if (meta) wanted.set(key, { label: key, color: meta.color, desc: meta.desc });
+              };
+
+              const texts = [pr.title || '', ...commitHeadlines];
+              const ccRe = /^(feat|fix|refactor|perf|docs|test|ci|build|chore)(?:\(([^)]+)\))?:/m;
+              for (const t of texts) {
+                const m = t.trim().match(ccRe);
+                if (!m) continue;
+                const typeKey = m[1];
+                if (typeKey !== 'ci' || !hasBusinessCode) addStatic(typeKey);
+                if (m[2]) {
+                  for (const tok of m[2].split(/[,/\s]+/)) {
+                    const scopeKey = tok.trim().toLowerCase();
+                    if (labelPool.hasOwnProperty(scopeKey)) addStatic(scopeKey);
+                  }
+                }
+              }
+
+              for (const mod of detectBusinessModuleLabels(paths)) addStatic(mod);
+              if (paths.some(p => p === 'README.md' || p.startsWith('LICENSES/') || (p.endsWith('.md') && !p.startsWith('AGENTS/')))) addStatic('docs');
+              if (paths.some(p => p.startsWith('AGENTS/'))) addStatic('agents');
+              if (!hasBusinessCode && paths.some(p => p.startsWith('.github/'))) addStatic('ci');
+              if (hasBusinessCode && wanted.size > 1) wanted.delete('ci');
+              if (wanted.size === 0) addStatic('chore');
+            }
+
+            if (wanted.size === 0) return;
+
+            const existingLabels = await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 });
+            const existingNames = new Set(existingLabels.map(l => l.name.toLowerCase()));
+
+            for (const [name, meta] of wanted.entries()) {
+              if (!existingNames.has(name.toLowerCase())) {
+                try { await github.rest.issues.createLabel({ owner, repo, name: meta.label, color: meta.color, description: meta.desc }); } catch (e) {}
+              }
+            }
+
+            const currentLabels = new Set((pr.labels || []).map(l => l.name.toLowerCase()));
+            const toAdd = [...wanted.keys()].filter(l => !currentLabels.has(l.toLowerCase()));
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number: prNumber, labels: toAdd });
+            }
+
+  auto-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run deterministic static compliance checks
+        id: review
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          base_ref = os.environ["BASE_REF"]
+          base_sha = os.environ["BASE_SHA"]
+          subprocess.run(["git", "fetch", "origin", base_ref], check=True)
+          changed_files = subprocess.check_output(["git", "diff", "--name-only", f"{base_sha}..HEAD"], text=True).splitlines()
+          failed = False
+          if any(f.startswith("client/android/app/src/main/") for f in changed_files):
+              gradle_path = "client/android/app/build.gradle.kts"
+              if not os.path.exists(gradle_path): failed = True
+              else:
+                  txt = open(gradle_path, encoding="utf-8").read()
+                  if 'namespace = "com.aliceincradle.launcher"' not in txt: failed = True
+                  if 'applicationId = "com.aliceincradle.launcher"' not in txt: failed = True
+          if base_ref == "nocheck_dev":
+              if os.path.exists(".github/workflows/build.yml") or os.path.exists(".github/workflows/pr-build.yml"): failed = True
+          if failed: raise SystemExit(1)
+          PY
+
+  auto-merge:
+    needs: [auto-review]
+    if: >-
+      always() &&
+      (
+        (github.event_name == 'pull_request' && needs.auto-review.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conditional auto-merge for dev and nocheck_dev
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          script: |
+            const { owner, repo } = context.repo;
+            let pr = context.payload.pull_request;
+
+            if (!pr && context.eventName === 'workflow_run') {
+              const wr = context.payload.workflow_run;
+              const prs = wr.pull_requests || [];
+              let prNumber = prs.length > 0 ? prs[0].number : null;
+              if (!prNumber && wr.head_sha) {
+                const { data: assocPrs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: wr.head_sha });
+                const matched = assocPrs.find(p => p.state === 'open' && p.head.sha === wr.head_sha);
+                if (matched) prNumber = matched.number;
+              }
+              if (!prNumber) return;
+              const { data } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+              pr = data;
+            }
+
+            if (!pr || pr.base.ref === 'main' || (pr.base.ref !== 'dev' && pr.base.ref !== 'nocheck_dev')) return;
+            if (pr.state !== 'open' || pr.draft) return;
+            if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) return;
+
+            const { data: checks } = await github.rest.checks.listForRef({ owner, repo, ref: pr.head.sha, per_page: 100 });
+
+            const reviewRun = checks.check_runs.find(r => r.name === 'auto-review');
+            if (!reviewRun || reviewRun.conclusion !== 'success') return;
+
+            if (pr.base.ref === 'dev') {
+              const buildRun = checks.check_runs.find(r => r.name === 'pr-build-check');
+              if (!buildRun || buildRun.conclusion !== 'success') return;
+            }
+
+            try {
+              await github.rest.pulls.merge({ owner, repo, pull_number: pr.number, merge_method: 'merge', sha: pr.head.sha });
+              if (pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`) {
+                try { await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` }); } catch (e) {}
+              }
+            } catch (e) {}
