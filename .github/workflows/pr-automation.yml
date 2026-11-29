@@ -44,13 +44,13 @@ jobs:
 
             const texts = [pr.title || '', ...commits.map(c => c.commit.message || '')];
             const prefixMap = [
-              { re: /^feat(\([^)]+\))?:/im, label: 'feat', color: '0e8a16', desc: 'New feature' },
-              { re: /^fix(\([^)]+\))?:/im, label: 'fix', color: 'd73a4a', desc: 'Bug fix' },
-              { re: /^docs(\([^)]+\))?:/im, label: 'docs', color: '0075ca', desc: 'Documentation' },
-              { re: /^refactor(\([^)]+\))?:/im, label: 'refactor', color: 'a2eeef', desc: 'Code refactoring' },
-              { re: /^ci(\([^)]+\))?:/im, label: 'ci', color: '1d76db', desc: 'CI/CD workflows' },
-              { re: /^test(\([^)]+\))?:/im, label: 'test', color: 'bfd4f2', desc: 'Tests' },
-              { re: /^chore(\([^)]+\))?:/im, label: 'chore', color: 'fef2c0', desc: 'Maintenance / release' }
+              { re: /^feat(\([^)]+\))?:/m, label: 'feat', color: '0e8a16', desc: 'New feature' },
+              { re: /^fix(\([^)]+\))?:/m, label: 'fix', color: 'd73a4a', desc: 'Bug fix' },
+              { re: /^docs(\([^)]+\))?:/m, label: 'docs', color: '0075ca', desc: 'Documentation' },
+              { re: /^refactor(\([^)]+\))?:/m, label: 'refactor', color: 'a2eeef', desc: 'Code refactoring' },
+              { re: /^ci(\([^)]+\))?:/m, label: 'ci', color: '1d76db', desc: 'CI/CD workflows' },
+              { re: /^test(\([^)]+\))?:/m, label: 'test', color: 'bfd4f2', desc: 'Tests' },
+              { re: /^chore(\([^)]+\))?:/m, label: 'chore', color: 'fef2c0', desc: 'Maintenance / release' }
             ];
 
             const wanted = new Map();
@@ -100,6 +100,7 @@ jobs:
             }
 
             const currentLabels = new Set((pr.labels || []).map(l => l.name.toLowerCase()));
+            // Intentionally additive on PR edited events to avoid removing manually-added labels.
             const toAdd = [...wanted.keys()].filter(l => !currentLabels.has(l.toLowerCase()));
             if (toAdd.length > 0) {
               await github.rest.issues.addLabels({
@@ -123,16 +124,19 @@ jobs:
         id: review
         env:
           BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 - <<'PY'
           import os, re, subprocess
 
           base_ref = os.environ["BASE_REF"]
+          base_sha = os.environ["BASE_SHA"]
           subprocess.run(["git", "fetch", "origin", base_ref], check=True)
-          base_sha = subprocess.check_output(["git", "rev-parse", f"origin/{base_ref}"], text=True).strip()
+          if subprocess.run(["git", "cat-file", "-e", f"{base_sha}^{{commit}}"]).returncode != 0:
+              subprocess.run(["git", "fetch", "origin", base_sha], check=False)
           changed_files = subprocess.check_output(
-              ["git", "diff", "--name-only", f"{base_sha}...HEAD"], text=True
+              ["git", "diff", "--name-only", f"{base_sha}..HEAD"], text=True
           ).splitlines()
 
           results = []
@@ -149,7 +153,7 @@ jobs:
           bad_paths = []
           empty_catches = []
           for f in kt_java:
-              diff = subprocess.check_output(["git", "diff", "-U0", f"{base_sha}...HEAD", "--", f], text=True, errors="replace")
+              diff = subprocess.check_output(["git", "diff", "-U0", f"{base_sha}..HEAD", "--", f], text=True, errors="replace")
               added = [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
               joined = "\n".join(added)
               for pat in ["/sdcard/", "/storage/emulated/0/", "~/storage/"]:
@@ -204,9 +208,7 @@ jobs:
           # 5. nocheck_dev isolation check
           if base_ref == "nocheck_dev":
               has_build_yml = (
-                  ".github/workflows/build.yml" in changed_files
-                  or ".github/workflows/pr-build.yml" in changed_files
-                  or os.path.exists(".github/workflows/build.yml")
+                  os.path.exists(".github/workflows/build.yml")
                   or os.path.exists(".github/workflows/pr-build.yml")
               )
               record("5. nocheck_dev 隔离检查 (禁止 build.yml/pr-build.yml)", not has_build_yml, "OK" if not has_build_yml else "build.yml/pr-build.yml must NOT exist on nocheck_dev")
@@ -262,22 +264,10 @@ jobs:
               });
             }
 
-            if ('${{ steps.review.outcome }}' === 'failure' && context.payload.pull_request.base.ref !== 'main') {
-              try {
-                await github.rest.pulls.createReview({
-                  owner,
-                  repo,
-                  pull_number: prNumber,
-                  commit_id: context.payload.pull_request.head.sha,
-                  event: 'REQUEST_CHANGES',
-                  body
-                });
-              } catch (revErr) {
-                core.warning(`REQUEST_CHANGES review skipped: ${revErr.message}`);
-              }
-            }
+            // Rely on the sticky review comment + failed auto-review check run to gate merging; avoid posting REQUEST_CHANGES reviews that can permanently block PRs.
 
   auto-merge:
+    # On pull_request events, auto-merge waits for auto-review; on workflow_run events, auto-review is skipped and always() allows auto-merge to run and verify check runs via API.
     needs: [auto-review]
     if: >-
       always() &&
@@ -298,14 +288,24 @@ jobs:
             if (!pr && context.eventName === 'workflow_run') {
               const wr = context.payload.workflow_run;
               const prs = wr.pull_requests || [];
-              if (prs.length === 0) {
-                core.info('No pull_request attached to workflow_run.');
+              let prNumber = prs.length > 0 ? prs[0].number : null;
+              if (!prNumber && wr.head_sha) {
+                const { data: assocPrs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner,
+                  repo,
+                  commit_sha: wr.head_sha
+                });
+                const matched = assocPrs.find(p => p.state === 'open' && p.head.sha === wr.head_sha);
+                if (matched) prNumber = matched.number;
+              }
+              if (!prNumber) {
+                core.info(`No open pull_request found for workflow_run head_sha=${wr.head_sha}.`);
                 return;
               }
               const { data } = await github.rest.pulls.get({
                 owner,
                 repo,
-                pull_number: prs[0].number
+                pull_number: prNumber
               });
               pr = data;
             }
@@ -384,6 +384,7 @@ jobs:
                 owner,
                 repo,
                 pull_number: pr.number,
+                // Intentional merge commit style (update if linear history protection is enabled).
                 merge_method: 'merge',
                 sha: pr.head.sha
               });
