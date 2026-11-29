@@ -14,14 +14,17 @@ permissions:
   issues: write
   checks: read
   actions: read
+  models: read
 
 jobs:
   auto-label:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Label PR from title, commits, and changed paths
+      - name: Label PR from commits & diff via GitHub Models (with static fallback)
         uses: actions/github-script@v7
+        env:
+          MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
           script: |
@@ -29,46 +32,252 @@ jobs:
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
 
-            const commits = await github.paginate(github.rest.pulls.listCommits, {
-              owner,
-              repo,
-              pull_number: prNumber,
-              per_page: 100
-            });
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner,
-              repo,
-              pull_number: prNumber,
-              per_page: 100
-            });
+            const [files, commits] = await Promise.all([
+              github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 100
+              }),
+              github.paginate(github.rest.pulls.listCommits, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 100
+              })
+            ]);
+            const paths = files.map(f => f.filename);
+            const commitHeadlines = commits
+              .map(c => (c.commit.message || '').split('\n')[0].trim())
+              .filter(Boolean);
 
-            const texts = [pr.title || '', ...commits.map(c => c.commit.message || '')];
-            const prefixMap = [
-              { re: /^feat(\([^)]+\))?:/m, label: 'feat', color: '0e8a16', desc: 'New feature' },
-              { re: /^fix(\([^)]+\))?:/m, label: 'fix', color: 'd73a4a', desc: 'Bug fix' },
-              { re: /^docs(\([^)]+\))?:/m, label: 'docs', color: '0075ca', desc: 'Documentation' },
-              { re: /^refactor(\([^)]+\))?:/m, label: 'refactor', color: 'a2eeef', desc: 'Code refactoring' },
-              { re: /^ci(\([^)]+\))?:/m, label: 'ci', color: '1d76db', desc: 'CI/CD workflows' },
-              { re: /^test(\([^)]+\))?:/m, label: 'test', color: 'bfd4f2', desc: 'Tests' },
-              { re: /^chore(\([^)]+\))?:/m, label: 'chore', color: 'fef2c0', desc: 'Maintenance / release' }
-            ];
+            const labelPool = {
+              feat: { color: '0e8a16', desc: 'New feature' },
+              fix: { color: 'd73a4a', desc: 'Bug fix' },
+              refactor: { color: 'a2eeef', desc: 'Code refactoring' },
+              perf: { color: 'fbca04', desc: 'Performance improvement' },
+              docs: { color: '0075ca', desc: 'Documentation' },
+              test: { color: 'bfd4f2', desc: 'Tests & acceptance' },
+              ci: { color: '1d76db', desc: 'CI/CD workflows' },
+              build: { color: '006b75', desc: 'Gradle & build configuration' },
+              chore: { color: 'fef2c0', desc: 'Maintenance / chore' },
+              android: { color: '3ddc84', desc: 'Android client' },
+              ui: { color: 'f9d0c4', desc: 'Jetpack Compose UI/UX' },
+              core: { color: '5319e7', desc: 'Core data, settings & telemetry' },
+              bridge: { color: 'c2e0c6', desc: 'Runtime bridge, Gecko & probe' },
+              download: { color: '0e8a16', desc: 'Download queue & catalog' },
+              'file-manager': { color: 'd4c5f9', desc: 'Dual-pane file manager' },
+              scripts: { color: 'bfdadc', desc: 'Automation & gate scripts' },
+              agents: { color: '5319e7', desc: 'Agent rules and tasks' }
+            };
 
             const wanted = new Map();
-            for (const rule of prefixMap) {
-              if (texts.some(t => rule.re.test(t.trim()))) {
-                wanted.set(rule.label, rule);
-              }
-            }
 
-            const paths = files.map(f => f.filename);
-            if (paths.some(p => p.startsWith('client/android/'))) {
-              wanted.set('android', { label: 'android', color: '3ddc84', desc: 'Android client' });
-            }
-            if (paths.some(p => p.startsWith('.github/'))) {
-              wanted.set('ci', { label: 'ci', color: '1d76db', desc: 'CI/CD workflows' });
-            }
-            if (paths.some(p => p.startsWith('AGENTS/'))) {
-              wanted.set('agents', { label: 'agents', color: '5319e7', desc: 'Agent rules and tasks' });
+            try {
+              const { data: rawDiff } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+                mediaType: { format: 'diff' }
+              });
+              const truncatedDiff = String(rawDiff || '').slice(0, 8000);
+              const allowedKeys = Object.keys(labelPool);
+
+              const systemPrompt = [
+                'You are a strict PR & commit label classifier for AliceInCradleLauncher (AICL).',
+                `Allowed labels: ${allowedKeys.join(', ')}.`,
+                'Rules:',
+                '1. Output ONLY a valid JSON array of 1 to 4 strings from the allowed labels (e.g. ["feat", "android", "ui"]).',
+                '2. Do NOT output any explanation, summary, markdown prose, or extra text.',
+                '3. Classify using PR title, commit messages, changed files, and diff together.',
+                '4. Prioritize business/application code (client/android/app/src/, scripts/, tests/, README.md) over incidental .github/ CI edits; NEVER output only ["ci"] when non-CI code is modified.',
+                '5. If the change cannot be classified into the allowed labels, output ["chore"].'
+              ].join('\n');
+
+              const userPrompt = [
+                `PR Title: ${pr.title || ''}`,
+                `Commit Messages (${commitHeadlines.length}):\n${commitHeadlines.slice(0, 30).join('\n')}`,
+                `Changed Files (${paths.length}):\n${paths.slice(0, 60).join('\n')}`,
+                `Diff (truncated to 8000 chars):\n${truncatedDiff}`
+              ].join('\n\n');
+
+              const endpoints = [
+                { url: 'https://models.github.ai/inference/chat/completions', model: 'openai/gpt-4o-mini' },
+                { url: 'https://models.inference.ai.azure.com/chat/completions', model: 'gpt-4o-mini' }
+              ];
+              const backoffDelays = [2000, 4000];
+              let completion = null;
+              let lastErr = null;
+
+              for (const ep of endpoints) {
+                try {
+                  let response;
+                  for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
+                    response = await fetch(ep.url, {
+                      method: 'POST',
+                      headers: {
+                        Authorization: `Bearer ${process.env.MODELS_TOKEN}`,
+                        Accept: 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                        'Content-Type': 'application/json'
+                      },
+                      body: JSON.stringify({
+                        model: ep.model,
+                        temperature: 0.1,
+                        messages: [
+                          { role: 'system', content: systemPrompt },
+                          { role: 'user', content: userPrompt }
+                        ]
+                      })
+                    });
+                    if (response.status === 429 && attempt < backoffDelays.length) {
+                      const waitMs = backoffDelays[attempt];
+                      core.warning(`GitHub Models API (${ep.url}) rate-limited (429); retrying in ${waitMs}ms...`);
+                      await new Promise(resolve => setTimeout(resolve, waitMs));
+                      continue;
+                    }
+                    break;
+                  }
+
+                  const rawText = response ? await response.text() : '';
+                  if (!response || !response.ok) {
+                    throw new Error(`HTTP ${response?.status} from ${ep.url}: ${rawText.slice(0, 200)}`);
+                  }
+                  try {
+                    completion = JSON.parse(rawText);
+                  } catch (jsonErr) {
+                    throw new Error(`Non-JSON response from ${ep.url} (HTTP ${response.status}): ${rawText.slice(0, 200)}`);
+                  }
+                  break;
+                } catch (epErr) {
+                  lastErr = epErr;
+                  core.warning(`Endpoint ${ep.url} failed: ${epErr.message}`);
+                }
+              }
+
+              if (!completion) {
+                throw lastErr || new Error('All GitHub Models endpoints failed.');
+              }
+
+              const rawContent = completion?.choices?.[0]?.message?.content || '';
+              const cleaned = rawContent
+                .trim()
+                .replace(/^```(?:json)?\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+
+              const parsed = JSON.parse(cleaned);
+              if (!Array.isArray(parsed) || parsed.length === 0) {
+                throw new Error(`Invalid AI label array: ${cleaned}`);
+              }
+
+              const validLabels = [...new Set(
+                parsed
+                  .map(item => String(item).trim().toLowerCase())
+                  .filter(item => Object.prototype.hasOwnProperty.call(labelPool, item))
+              )];
+              if (validLabels.length === 0) {
+                throw new Error(`No valid labels in AI output: ${cleaned}`);
+              }
+
+              for (const key of validLabels) {
+                const meta = labelPool[key];
+                wanted.set(`auto/${key}`, {
+                  label: `auto/${key}`,
+                  color: meta.color,
+                  desc: `AI: ${meta.desc}`
+                });
+              }
+            } catch (aiErr) {
+              core.warning(`AI auto-label failed, falling back to static rules: ${aiErr.message}`);
+
+              const addStatic = key => {
+                const meta = labelPool[key];
+                if (meta) {
+                  wanted.set(key, { label: key, color: meta.color, desc: meta.desc });
+                }
+              };
+
+              const hasAppSrc = paths.some(p => p.startsWith('client/android/app/src/'));
+              const hasAndroidOther = paths.some(p => p.startsWith('client/android/') && !p.startsWith('client/android/app/src/'));
+              const hasScripts = paths.some(p => p.startsWith('scripts/'));
+              const hasTests = paths.some(p => p.startsWith('tests/'));
+              const hasBusinessCode = hasAppSrc || hasAndroidOther || hasScripts || hasTests;
+
+              // 1. Conventional Commit type + scope classification across PR title & commits
+              const texts = [pr.title || '', ...commitHeadlines];
+              const ccRe = /^(feat|fix|refactor|perf|docs|test|ci|build|chore)(?:\(([^)]+)\))?:/m;
+              for (const t of texts) {
+                const m = t.trim().match(ccRe);
+                if (!m) continue;
+                const typeKey = m[1];
+                if (typeKey !== 'ci' || !hasBusinessCode) {
+                  addStatic(typeKey);
+                }
+                if (m[2]) {
+                  for (const tok of m[2].split(/[,/\s]+/)) {
+                    const scopeKey = tok.trim().toLowerCase();
+                    if (Object.prototype.hasOwnProperty.call(labelPool, scopeKey)) {
+                      addStatic(scopeKey);
+                    }
+                  }
+                }
+              }
+
+              // 2. Prioritized path classification (business/app code before .github/)
+              if (hasAppSrc) {
+                addStatic('android');
+                if (paths.some(p => p.includes('/ui/file/'))) {
+                  addStatic('file-manager');
+                  addStatic('ui');
+                } else if (paths.some(p => p.includes('/ui/'))) {
+                  addStatic('ui');
+                }
+                if (paths.some(p => p.includes('/bridge/'))) {
+                  addStatic('bridge');
+                  if (paths.some(p => /Download|Gecko|ShortCode|GameSource/.test(p))) {
+                    addStatic('download');
+                  }
+                }
+                if (paths.some(p => p.includes('/data/'))) {
+                  addStatic('core');
+                  if (paths.some(p => /Download|HttpError/.test(p))) {
+                    addStatic('download');
+                  }
+                }
+              } else if (hasAndroidOther) {
+                addStatic('android');
+              }
+
+              if (paths.some(p => p.startsWith('client/android/') && /gradle/i.test(p))) {
+                addStatic('build');
+              }
+              if (hasScripts) {
+                addStatic('scripts');
+                if (paths.some(p => /regression|acceptance/.test(p))) {
+                  addStatic('test');
+                }
+              }
+              if (hasTests) {
+                addStatic('test');
+              }
+              if (paths.some(p => p === 'README.md' || p.startsWith('LICENSES/') || (p.endsWith('.md') && !p.startsWith('AGENTS/')))) {
+                addStatic('docs');
+              }
+              if (paths.some(p => p.startsWith('AGENTS/'))) {
+                addStatic('agents');
+              }
+
+              // Lowest priority: only label 'ci' when no business/app code is touched
+              if (!hasBusinessCode && paths.some(p => p.startsWith('.github/'))) {
+                addStatic('ci');
+              }
+              if (hasBusinessCode && wanted.size > 1) {
+                wanted.delete('ci');
+              }
+              if (wanted.size === 0) {
+                addStatic('chore');
+              }
             }
 
             if (wanted.size === 0) {
@@ -231,7 +440,7 @@ jobs:
           PY
 
       - name: Post or update review comment
-        if: always()
+        if: always() && (steps.review.outcome == 'failure' || github.event.action == 'opened')
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
@@ -265,6 +474,33 @@ jobs:
             }
 
             // Rely on the sticky review comment + failed auto-review check run to gate merging; avoid posting REQUEST_CHANGES reviews that can permanently block PRs.
+
+      - name: Update stale failed review comment on recovery
+        if: steps.review.outcome == 'success' && github.event.action != 'opened'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('review_comment.md')) return;
+            const body = fs.readFileSync('review_comment.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100
+            });
+            const existing = comments.find(c => (c.body || '').includes('<!-- aicl-auto-review -->'));
+            if (existing && (existing.body || '').includes('❌ FAIL')) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body
+              });
+            }
 
   auto-merge:
     # On pull_request events, auto-merge waits for auto-review; on workflow_run events, auto-review is skipped and always() allows auto-merge to run and verify check runs via API.
