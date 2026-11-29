@@ -21,7 +21,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Label PR from commits & diff via AI (with static fallback)
+      - name: Label PR via AI (with static fallback)
         uses: actions/github-script@v7
         env:
           AI_API_KEY: ${{ secrets.AI_API_KEY || secrets.MODELS_TOKEN }}
@@ -34,21 +34,13 @@ jobs:
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
 
-            // 1. Fetch PR files and commits concurrently
             const [files, commits] = await Promise.all([
-              github.paginate(github.rest.pulls.listFiles, {
-                owner, repo, pull_number: prNumber, per_page: 100
-              }),
-              github.paginate(github.rest.pulls.listCommits, {
-                owner, repo, pull_number: prNumber, per_page: 100
-              })
+              github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: prNumber, per_page: 100 }),
+              github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: prNumber, per_page: 100 })
             ]);
             const paths = files.map(f => f.filename);
-            const commitHeadlines = commits
-              .map(c => (c.commit.message || '').split('\n')[0].trim())
-              .filter(Boolean);
+            const commitHeadlines = commits.map(c => (c.commit.message || '').split('\n')[0].trim()).filter(Boolean);
 
-            // 2. Label Configs
             const labelPool = {
               feat: { color: '0e8a16', desc: 'New feature' },
               fix: { color: 'd73a4a', desc: 'Bug fix' },
@@ -70,7 +62,6 @@ jobs:
             };
 
             const wanted = new Map();
-
             const hasAppSrc = paths.some(p => p.startsWith('client/android/app/src/'));
             const hasAndroidOther = paths.some(p => p.startsWith('client/android/') && !p.startsWith('client/android/app/src/'));
             const hasScripts = paths.some(p => p.startsWith('scripts/'));
@@ -103,18 +94,13 @@ jobs:
               return [...mods];
             };
 
-            // 3. AI processing with backoff retry
             try {
               const apiKey = (process.env.AI_API_KEY || '').trim();
               const apiUrl = (process.env.AI_API_URL || '').trim();
               const aiModel = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
-              if (!apiKey || !apiUrl) {
-                throw new Error('AI_API_KEY/AI_API_URL not configured; using static fallback.');
-              }
+              if (!apiKey || !apiUrl) throw new Error('Missing config');
 
-              const { data: rawDiff } = await github.rest.pulls.get({
-                owner, repo, pull_number: prNumber, mediaType: { format: 'diff' }
-              });
+              const { data: rawDiff } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber, mediaType: { format: 'diff' } });
               const truncatedDiff = String(rawDiff || '').slice(0, 8000);
 
               const systemPrompt = [
@@ -140,16 +126,8 @@ jobs:
               for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
                 const response = await fetch(apiUrl, {
                   method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${apiKey}`,
-                    Accept: 'application/json',
-                    'Content-Type': 'application/json'
-                  },
-                  body: JSON.stringify({
-                    model: aiModel,
-                    temperature: 0.1,
-                    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }]
-                  })
+                  headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: aiModel, temperature: 0.1, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] })
                 });
 
                 if (response.status === 429 && attempt < backoffDelays.length) {
@@ -158,26 +136,21 @@ jobs:
                 }
 
                 const rawText = await response.text();
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                if (!response.ok) throw new Error('HTTP fail');
                 completion = JSON.parse(rawText);
                 break;
               }
 
-              if (!completion) throw new Error('Max retries exceeded');
+              if (!completion) throw new Error('Retries exceeded');
 
               const rawContent = completion?.choices?.[0]?.message?.content || '';
               const cleaned = rawContent.trim().replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
               const parsed = JSON.parse(cleaned);
-              if (!Array.isArray(parsed) || parsed.length === 0) throw new Error('Invalid AI label array');
+              if (!Array.isArray(parsed) || parsed.length === 0) throw new Error('Invalid array');
 
-              let validLabels = [...new Set(
-                parsed.map(i => String(i).trim().toLowerCase())
-                      .filter(i => labelPool.hasOwnProperty(i))
-              )];
+              let validLabels = [...new Set(parsed.map(i => String(i).trim().toLowerCase()).filter(i => labelPool.hasOwnProperty(i)))];
+              if (validLabels.length === 0) throw new Error('No valid labels');
 
-              if (validLabels.length === 0) throw new Error('No valid labels in AI output');
-
-              // Hard guard against AI hallucinating ["ci"] on business code
               if (hasBusinessCode && validLabels.length === 1 && validLabels[0] === 'ci') {
                 validLabels = [...new Set(detectBusinessModuleLabels(paths))];
               } else if (hasBusinessCode) {
@@ -192,7 +165,6 @@ jobs:
                 wanted.set(`auto/${key}`, { label: `auto/${key}`, color: meta.color, desc: `AI: ${meta.desc}` });
               }
             } catch (aiErr) {
-              // Silent fallback to static rules (no core.warning here to keep logs quiet)
               const addStatic = key => {
                 const meta = labelPool[key];
                 if (meta) wanted.set(key, { label: key, color: meta.color, desc: meta.desc });
@@ -216,7 +188,6 @@ jobs:
               for (const mod of detectBusinessModuleLabels(paths)) addStatic(mod);
               if (paths.some(p => p === 'README.md' || p.startsWith('LICENSES/') || (p.endsWith('.md') && !p.startsWith('AGENTS/')))) addStatic('docs');
               if (paths.some(p => p.startsWith('AGENTS/'))) addStatic('agents');
-              
               if (!hasBusinessCode && paths.some(p => p.startsWith('.github/'))) addStatic('ci');
               if (hasBusinessCode && wanted.size > 1) wanted.delete('ci');
               if (wanted.size === 0) addStatic('chore');
@@ -224,15 +195,12 @@ jobs:
 
             if (wanted.size === 0) return;
 
-            // 4. Apply Labels
             const existingLabels = await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 });
             const existingNames = new Set(existingLabels.map(l => l.name.toLowerCase()));
 
             for (const [name, meta] of wanted.entries()) {
               if (!existingNames.has(name.toLowerCase())) {
-                try {
-                  await github.rest.issues.createLabel({ owner, repo, name: meta.label, color: meta.color, description: meta.desc });
-                } catch (e) {} // Silent catch
+                try { await github.rest.issues.createLabel({ owner, repo, name: meta.label, color: meta.color, description: meta.desc }); } catch (e) {}
               }
             }
 
@@ -264,8 +232,6 @@ jobs:
           subprocess.run(["git", "fetch", "origin", base_ref], check=True)
           changed_files = subprocess.check_output(["git", "diff", "--name-only", f"{base_sha}..HEAD"], text=True).splitlines()
           failed = False
-          
-          # Silent checks
           if any(f.startswith("client/android/app/src/main/") for f in changed_files):
               gradle_path = "client/android/app/build.gradle.kts"
               if not os.path.exists(gradle_path): failed = True
@@ -273,13 +239,9 @@ jobs:
                   txt = open(gradle_path, encoding="utf-8").read()
                   if 'namespace = "com.aliceincradle.launcher"' not in txt: failed = True
                   if 'applicationId = "com.aliceincradle.launcher"' not in txt: failed = True
-          
           if base_ref == "nocheck_dev":
-              if os.path.exists(".github/workflows/build.yml") or os.path.exists(".github/workflows/pr-build.yml"):
-                  failed = True
-
-          if failed:
-              raise SystemExit(1)
+              if os.path.exists(".github/workflows/build.yml") or os.path.exists(".github/workflows/pr-build.yml"): failed = True
+          if failed: raise SystemExit(1)
           PY
 
   auto-merge:
@@ -329,20 +291,8 @@ jobs:
             }
 
             try {
-              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: pr.number, per_page: 100 });
-              if (!reviews.some(r => r.commit_id === pr.head.sha && r.state === 'APPROVED')) {
-                await github.rest.pulls.createReview({
-                  owner, repo, pull_number: pr.number, commit_id: pr.head.sha,
-                  event: 'APPROVE', body: 'Auto-approved by AICL workflow.'
-                });
-              }
-            } catch (e) {} // Silent catch
-
-            try {
               await github.rest.pulls.merge({ owner, repo, pull_number: pr.number, merge_method: 'merge', sha: pr.head.sha });
               if (pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`) {
-                try {
-                  await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` });
-                } catch (e) {} // Silent catch
+                try { await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` }); } catch (e) {}
               }
-            } catch (e) {} // Silent catch
+            } catch (e) {}
