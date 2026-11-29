@@ -1,0 +1,219 @@
+name: Android Build & Release
+
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and assemble Debug (offline full) + Release (online lite)
+        run: |
+          INIT_SCRIPT="${RUNNER_TEMP:-/tmp}/maven-mirror.init.gradle"
+          cat <<'EOF' > "$INIT_SCRIPT"
+          beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven {
+                          name = "GoogleMavenCentralMirror"
+                          url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+              settings.dependencyResolutionManagement {
+                  repositories {
+                      maven {
+                          name = "GoogleMavenCentralMirror"
+                          url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          EOF
+          chmod +x client/android/gradlew
+          set -o pipefail
+          cd client/android
+          attempt=0
+          max_retries=2
+          while true; do
+            if ./gradlew --init-script "$INIT_SCRIPT" testDebugUnitTest testReleaseUnitTest assembleDebug assembleRelease --stacktrace 2>&1 | tee ../../build_output.log; then
+              break
+            fi
+            if [ "$attempt" -lt "$max_retries" ] && grep -qE "429|Too Many Requests|Connection reset|Read timed out|Connect timed out|UnknownHostException|Could not GET|Could not HEAD|SocketTimeoutException|502|503|504" ../../build_output.log; then
+              attempt=$((attempt + 1))
+              echo "Transient network/429 error detected. Retrying ($attempt/$max_retries) in 10s..."
+              sleep 10
+            else
+              exit 1
+            fi
+          done
+
+      - name: Upload Debug (offline full) APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: client/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Release (online lite) APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: client/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: success() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, re, shutil, subprocess, sys
+
+          editions = [
+              ("offline_full", "client/android/app/build/outputs/apk/debug/app-debug.apk"),
+              ("online_lite", None),
+          ]
+          release_candidates = sorted(glob.glob("client/android/app/build/outputs/apk/release/*.apk"))
+          if not release_candidates:
+              raise RuntimeError("Release (online lite) APK not found under outputs/apk/release")
+          editions[1] = ("online_lite", release_candidates[0])
+          gradle_file = "client/android/app/build.gradle.kts"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          head_sha = os.environ["GITHUB_SHA"]
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+          before_sha = os.environ.get("BEFORE_SHA", "")
+
+          def parse_gradle_ver(txt):
+              vc_m = re.search(r"versionCode\s*=\s*(\d+)", txt)
+              vn_m = re.search(r'versionName\s*=\s*"([^"]+)"', txt)
+              return (int(vc_m.group(1)) if vc_m else 0, vn_m.group(1) if vn_m else "")
+
+          cur_gradle = open(gradle_file, encoding="utf-8").read()
+          gradle_vc, gradle_vn = parse_gradle_ver(cur_gradle)
+
+          # On push, only release when client/android/ changed AND versionCode increased
+          if event_name == "push":
+              if not before_sha or set(before_sha) == {"0"}:
+                  before_sha = subprocess.check_output(["git", "rev-parse", "HEAD~1"], text=True).strip()
+              changed = subprocess.check_output(
+                  ["git", "diff", "--name-only", before_sha, head_sha], text=True
+              ).splitlines()
+              if not any(p.startswith("client/android/") for p in changed):
+                  print("Skip release: no changes under client/android/.")
+                  sys.exit(0)
+              prev_gradle = subprocess.check_output(
+                  ["git", "show", f"{before_sha}:{gradle_file}"], text=True
+              )
+              prev_vc, _ = parse_gradle_ver(prev_gradle)
+              if gradle_vc <= prev_vc:
+                  print(f"Skip release: versionCode did not advance ({prev_vc} -> {gradle_vc}).")
+                  sys.exit(0)
+
+          # Read real versionName/versionCode from built APK via aapt2 dump badging
+          sdk_root = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or "/usr/local/lib/android/sdk"
+          aapt2_candidates = sorted(glob.glob(os.path.join(sdk_root, "build-tools", "*", "aapt2")))
+          if not aapt2_candidates:
+              raise RuntimeError(f"aapt2 not found under {sdk_root}/build-tools")
+          aapt2 = aapt2_candidates[-1]
+          def read_badging(apk_path):
+              badging = subprocess.check_output([aapt2, "dump", "badging", apk_path], text=True)
+              m_pkg = re.search(r"package: name='([^']+)'", badging)
+              m_vc = re.search(r"versionCode='(\d+)'", badging)
+              m_vn = re.search(r"versionName='([^']+)'", badging)
+              if not m_pkg or not m_vc or not m_vn:
+                  raise RuntimeError(f"Failed parsing badging of {apk_path}:\n{badging[:500]}")
+              return m_pkg.group(1), int(m_vc.group(1)), m_vn.group(1)
+
+          badges = {tag_: read_badging(path_) for tag_, path_ in editions}
+          if len(set(badges.values())) != 1:
+              raise RuntimeError(f"Edition metadata mismatch between APKs (applicationId/versionCode/versionName): {badges}")
+          _app_id, apk_vc, apk_vn = next(iter(badges.values()))
+
+          if apk_vc != gradle_vc or apk_vn != gradle_vn:
+              raise RuntimeError(
+                  f"APK metadata mismatch: aapt2=({apk_vn}, {apk_vc}) vs build.gradle.kts=({gradle_vn}, {gradle_vc})"
+              )
+
+          clean_vn = apk_vn[1:] if apk_vn.startswith("v") else apk_vn
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[a-z]", clean_vn):
+              raise RuntimeError(
+                  f"Non-compliant versionName '{apk_vn}' (normalized '{clean_vn}'): must match ^[0-9]+\\.[0-9]+\\.[0-9]+[a-z]$"
+              )
+
+          # Prevent lower versionCode from superseding existing releases
+          releases_raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/releases?per_page=100"], text=True
+          )
+          releases = json.loads(releases_raw)
+          max_vc = 0
+          existing_tags = set()
+          for rel in releases:
+              t = rel.get("tag_name") or ""
+              existing_tags.add(t)
+              m_t = re.search(r"-vc(\d+)$", t)
+              if m_t:
+                  max_vc = max(max_vc, int(m_t.group(1)))
+              for asset in rel.get("assets", []):
+                  m_a = re.search(r"_vc(\d+)(?:_dev)?(?:_offline_full|_online_lite)?\.apk$", asset.get("name", ""))
+                  if m_a:
+                      max_vc = max(max_vc, int(m_a.group(1)))
+          if apk_vc < max_vc:
+              raise RuntimeError(f"Anti-downgrade guard: apk versionCode {apk_vc} < max released vc{max_vc}")
+
+          remote_tags = subprocess.check_output(["git", "ls-remote", "--tags", "origin"], text=True)
+          github_ref = os.environ.get("GITHUB_REF", "")
+          if github_ref == "refs/heads/dev":
+              tag = f"v{clean_vn}-dev.{apk_vc}"
+              apk_base = f"AICL_v{clean_vn}_vc{apk_vc}_dev"
+              release_flags = ["--prerelease", "--latest=false"]
+          else:
+              tag = f"v{clean_vn}"
+              if tag in existing_tags or f"refs/tags/{tag}" in remote_tags:
+                  tag = f"v{clean_vn}-vc{apk_vc}"
+              apk_base = f"AICL_v{clean_vn}_vc{apk_vc}"
+              release_flags = ["--prerelease=false", "--latest"]
+
+          apk_names = []
+          for edition_tag, edition_path in editions:
+              name_ = f"{apk_base}_{edition_tag}.apk"
+              shutil.copy2(edition_path, name_)
+              apk_names.append(name_)
+
+          if tag in existing_tags:
+              subprocess.run(["gh", "release", "upload", tag, *apk_names, "--clobber"], check=True)
+          else:
+              subprocess.run(
+                  [
+                      "gh", "release", "create", tag, *apk_names,
+                      "--title", f"AICLauncher {tag}",
+                      "--target", head_sha,
+                      "--generate-notes",
+                      *release_flags,
+                  ],
+                  check=True,
+              )
+          print(f"Published release {tag} ({'prerelease' if github_ref == 'refs/heads/dev' else 'latest'}) with {', '.join(apk_names)}")
+          PY

@@ -1,6 +1,10 @@
 package com.aliceincradle.launcher.ui
 
 import android.content.ActivityNotFoundException
+import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.CaptureCallbacks
+import com.aliceincradle.launcher.capability.CaptureEngineProvider
+import com.aliceincradle.launcher.capability.CapabilityType
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -287,6 +291,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 onMemLimitSelect = { viewModel.selectMemLimitMB(it) },
                 onOpenResetContainerDialog = { viewModel.openResetContainerDialog() },
                 onConfirmResetContainer = { viewModel.confirmResetContainerSettings() },
+                moduleManagementContent = { ModuleManagementCard() },
                 onDismissResetContainerDialog = { viewModel.dismissResetContainerDialog() },
                 onOpenEnvVarsDialog = { viewModel.openEnvVarsDialog() },
                 onEnvVarsDraftChange = { viewModel.updateEnvVarsDraft(it) },
@@ -358,13 +363,19 @@ fun MainScreen(viewModel: MainViewModel) {
         var useExternalRelayFallback by remember(uiState.downloadPage.pendingCaptureItemId) {
             mutableStateOf(false)
         }
-        if (!useExternalRelayFallback) {
-            GeckoCaptureDialog(
-                onCaptured = { code, fileName -> viewModel.onShortCodeCaptured(code, fileName) },
-                onDirectDownloadUrl = { url, fileName -> viewModel.onDirectDownloadUrlCaptured(url, fileName) },
-                onFallbackExternalRelay = { useExternalRelayFallback = true },
-                onFallbackManual = { viewModel.onShortCodeCaptureCancelled(openManualDialog = true) },
-                onDismiss = { viewModel.onShortCodeCaptureCancelled(openManualDialog = false) }
+        val captureStatuses by AppCapabilities.registry.statuses.collectAsState()
+        val captureProvider = remember(captureStatuses) {
+            AppCapabilities.registry.resolve(CapabilityType.CAPTURE_ENGINE) as? CaptureEngineProvider
+        }
+        if (!useExternalRelayFallback && captureProvider != null) {
+            captureProvider.CaptureContent(
+                CaptureCallbacks(
+                    onCaptured = { code, fileName -> viewModel.onShortCodeCaptured(code, fileName) },
+                    onDirectDownloadUrl = { url, fileName -> viewModel.onDirectDownloadUrlCaptured(url, fileName) },
+                    onFallbackExternalRelay = { useExternalRelayFallback = true },
+                    onFallbackManual = { viewModel.onShortCodeCaptureCancelled(openManualDialog = true) },
+                    onDismiss = { viewModel.onShortCodeCaptureCancelled(openManualDialog = false) }
+                )
             )
         } else {
             ExternalShortCodeRelayDialog(

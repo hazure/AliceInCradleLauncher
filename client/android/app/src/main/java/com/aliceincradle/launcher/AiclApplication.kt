@@ -2,6 +2,8 @@ package com.aliceincradle.launcher
 
 import android.app.Application
 import android.util.Log
+import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.EditionBootstrapFactory
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -11,6 +13,16 @@ class AiclApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashSummaryHandler()
+        initCapabilities()
+    }
+
+    private fun initCapabilities() {
+        try {
+            AppCapabilities.initialize(this, EditionBootstrapFactory.create())
+            AppCapabilities.componentManager?.requestRestore()
+        } catch (t: Exception) {
+            Log.e("AICL_CAPABILITY", "Capability bootstrap failed; falling back to relay-only", t)
+        }
     }
 
     private fun installCrashSummaryHandler() {
