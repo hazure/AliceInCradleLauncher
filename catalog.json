@@ -1,0 +1,19 @@
+{
+  "resources": [
+    {
+      "id": "aic-win-latest",
+      "title": "Alice In Cradle (Windows 版)",
+      "tags": ["游戏本体", "稳定版"],
+      "sizeLabel": "以远端实际包体为准",
+      "appName": "AIC",
+      "versionChannel": "稳定版",
+      "category": "游戏本体",
+      "isCompatibleVersion": true,
+      "isFeatured": true,
+      "author": "NanameHacha@Cicini",
+      "description": "《Alice In Cradle》Windows 本体压缩包（通过内置浏览器或外部短码接力获取最新直链）。",
+      "fileName": "AliceInCradle.7z"
+    }
+  ],
+  "components": []
+}
