@@ -139,24 +139,29 @@ fun DownloadScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
                             onClick = onRefreshCatalog,
                             modifier = Modifier.testTag("download_retry_catalog_button")
                         ) {
-                            Text(text = "重试")
+                            Text(text = "重试", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onOpenCienFallback,
                             modifier = Modifier.testTag("download_cien_fallback_button")
                         ) {
-                            Text(text = "前往官方 ci-en 发布页")
+                            Text(text = "前往官方 ci-en 发布页", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onOpenManualShortCode,
                             modifier = Modifier.testTag("download_manual_shortcode_button")
                         ) {
-                            Text(text = "手动填入短码")
+                            Text(text = "手动填入短码", maxLines = 1)
                         }
                     }
                 }
@@ -440,9 +445,11 @@ private fun DownloadCatalogRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val canOpenDownloaded = item.status == DownloadContentStatus.DOWNLOADED && !item.localFilePath.isNullOrBlank()
                     val actionEnabled = item.status == DownloadContentStatus.AVAILABLE ||
@@ -474,7 +481,6 @@ private fun DownloadCatalogRowCard(
                             maxLines = 1
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
                     TextButton(
                         onClick = { onDetailClick(item) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -486,7 +492,6 @@ private fun DownloadCatalogRowCard(
                             maxLines = 1
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = item.sizeLabel,
                         style = MaterialTheme.typography.labelMedium,

@@ -880,10 +880,14 @@ private fun PropertiesDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                PlaceholderLogoBox(
-                    text = item.logoText,
-                    size = 44.dp,
-                    modifier = Modifier.testTag("dialog_properties_logo")
+                val iconSpec = FileIconResolver.resolve(item)
+                Icon(
+                    imageVector = FileIcons.iconFor(iconSpec),
+                    contentDescription = FileIcons.contentDescriptionFor(iconSpec),
+                    tint = FileIcons.tintFor(iconSpec),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("dialog_properties_logo")
                 )
                 Text(
                     text = item.name,
