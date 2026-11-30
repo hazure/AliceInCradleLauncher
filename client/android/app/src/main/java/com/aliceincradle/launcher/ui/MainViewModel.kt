@@ -259,6 +259,7 @@ class MainViewModel @JvmOverloads constructor(
                         (item.fileName.endsWith(".7z", ignoreCase = true) || item.fileName.endsWith(".zip", ignoreCase = true))
                     ) {
                         val fallback = com.aliceincradle.launcher.runtime.GameInstallScanner.findFallbackArchive(
+                            appContext,
                             downloadDir,
                             item.fileName
                         )

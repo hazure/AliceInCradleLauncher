@@ -127,22 +127,42 @@ object GameInstallScanner {
     }
 
     /**
-     * Scans [downloadDir] for completed (non-.part) archive files matching game packages
-     * when catalog itemIds or filenames shift across app/catalog updates.
+     * Scans [downloadDir] and app data directories (filesDir, externalFilesDir) for completed
+     * (non-.part) archive files when catalog itemIds, filenames, or hash records are missing.
      */
-    fun findFallbackArchive(downloadDir: File?, expectedFileName: String): File? {
-        if (downloadDir == null || !downloadDir.isDirectory) return null
+    fun findFallbackArchive(
+        context: Context?,
+        downloadDir: File?,
+        expectedFileName: String
+    ): File? {
+        val searchRoots = buildList {
+            if (downloadDir != null) add(downloadDir)
+            if (context != null) {
+                add(context.filesDir)
+                add(File(context.filesDir, "downloads"))
+                runCatching { context.getExternalFilesDir(null) }.getOrNull()?.let { add(it) }
+                runCatching { context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { add(it) }
+            }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
         return runCatching {
-            val exact = File(downloadDir, expectedFileName)
-            if (exact.isFile && exact.length() > 0L) return@runCatching exact
-            val candidates = downloadDir.listFiles()?.filter { file ->
-                file.isFile &&
-                    file.length() > 0L &&
-                    !file.name.endsWith(".part", ignoreCase = true) &&
-                    (file.name.endsWith(".7z", ignoreCase = true) || file.name.endsWith(".zip", ignoreCase = true))
-            }.orEmpty()
-            candidates.firstOrNull { it.name.contains("AliceInCradle", ignoreCase = true) }
-                ?: candidates.maxByOrNull { it.lastModified() }
+            val allCandidates = mutableListOf<File>()
+            for (root in searchRoots) {
+                if (!root.isDirectory) continue
+                val exact = File(root, expectedFileName)
+                if (exact.isFile && exact.length() > 0L) return@runCatching exact
+                root.listFiles()?.forEach { child ->
+                    if (child.isFile &&
+                        child.length() > 0L &&
+                        !child.name.endsWith(".part", ignoreCase = true) &&
+                        (child.name.endsWith(".7z", ignoreCase = true) || child.name.endsWith(".zip", ignoreCase = true))
+                    ) {
+                        allCandidates.add(child)
+                    }
+                }
+            }
+            allCandidates.firstOrNull { it.name.contains("AliceInCradle", ignoreCase = true) }
+                ?: allCandidates.maxByOrNull { it.length() }
         }.getOrNull()
     }
 }
