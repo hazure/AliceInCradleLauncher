@@ -12,7 +12,15 @@
 
 ### 方案一 直接下载＆安装预编译版本
 
-直接在仓库的Releases页面获取最新构建的 `AICL.apk`并安装。
+直接在仓库的Releases页面获取安装包并安装。
+
+Windows/Linux → 
+aicl-版本号-windows/linux-x86_64.zip（Intel）/
+aicl-版本号-windows/linux-amd64.zip（AMD）
+
+Android → aicl-版本号-android-universal.apk
+
+MacOS → aicl-版本号-macos-universal.dmg
 
 ### 方案二 本地编译
 贡献者测试代码或愿意折腾的用户，可使用 Android SDK / Gradle 构建，没搭环境请自行搭建，这里不出教程：
