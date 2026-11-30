@@ -123,46 +123,126 @@ open class RemoteCatalogFetcher(
         }
     }
 
-    internal open fun parseCatalogJson(rawJson: String, downloadDir: File?): List<DownloadCatalogItem> {
+    internal open fun parseCatalogJson(
+        rawJson: String,
+        downloadDir: File?
+    ): List<DownloadCatalogItem> = parseCatalogJson(rawJson, downloadDir, CatalogParserConfig())
+
+    internal fun parseCatalogJson(
+        rawJson: String,
+        downloadDir: File?,
+        parserConfig: CatalogParserConfig
+    ): List<DownloadCatalogItem> {
         val trimmed = rawJson.trim()
-        val array = if (trimmed.startsWith("[")) {
-            JSONArray(trimmed)
+        val rootObj: JSONObject?
+        val array: JSONArray
+        if (trimmed.startsWith("[")) {
+            rootObj = null
+            array = JSONArray(trimmed)
         } else {
-            val obj = JSONObject(trimmed)
-            obj.optJSONArray("resources") ?: obj.optJSONArray("items") ?: JSONArray()
+            rootObj = JSONObject(trimmed)
+            array = rootObj.optJSONArray("items") ?: rootObj.optJSONArray("resources") ?: JSONArray()
         }
+        val schemaVersion = rootObj?.optInt("schemaVersion", 1) ?: 1
         val result = mutableListOf<DownloadCatalogItem>()
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            val id = obj.optString("id").ifBlank { "remote-item-$i" }
-            val title = obj.optString("name", obj.optString("title")).ifBlank { id }
-            val downloadUrl = obj.optString("download_url", obj.optString("downloadUrl", obj.optString("url", "")))
-            val rawFileName = obj.optString("fileName").ifBlank {
-                downloadUrl.substringAfterLast('/').substringBefore('?').ifBlank { "$id.zip" }
-            }
+            val id = optCleanString(obj, "id")?.takeIf { it.isNotBlank() } ?: "remote-item-$i"
+            val title = optCleanString(obj, "name", "title")?.takeIf { it.isNotBlank() } ?: id
+            val version = optCleanString(obj, "version").orEmpty()
+            val summary = optCleanString(obj, "summary", "description").orEmpty()
+            val iconUrl = optCleanString(obj, "iconUrl", "icon_url")?.takeIf { it.isNotBlank() }
+            val downloadUrl = optCleanString(obj, "downloadUrl", "download_url", "url").orEmpty()
+            val sourceUrl = optCleanString(obj, "sourceUrl", "source_url")?.takeIf { it.isNotBlank() }
+            val originalUrl = optCleanString(obj, "originalUrl", "original_url")?.takeIf { it.isNotBlank() }
+            val repostNote = optCleanString(obj, "repostNote", "repost_note")?.takeIf { it.isNotBlank() }
+            val rawFileName = optCleanString(obj, "fileName", "file_name")?.takeIf { it.isNotBlank() }
+                ?: downloadUrl.substringAfterLast('/').substringBefore('?').ifBlank { "$id.zip" }
             val fileName = runCatching { URLDecoder.decode(rawFileName, "UTF-8") }.getOrDefault(rawFileName)
-            val sizeBytes = obj.optLong("sizeBytes", 0L)
-            val sizeText = obj.optString("size", obj.optString("sizeLabel", ""))
-            val version = obj.optString("version", "")
+
+            val rawCategory = optCleanString(obj, "category")
+                ?.takeIf { it.isNotBlank() }
+                ?: if (schemaVersion < 2) "VANILLA_GAME" else ""
+            val categoryEnum = if (parserConfig.coerceInputValues) {
+                CatalogCategory.fromRaw(rawCategory)
+            } else {
+                runCatching { CatalogCategory.valueOf(rawCategory.uppercase(Locale.ROOT)) }.getOrDefault(CatalogCategory.UNKNOWN)
+            }
+
+            val rawChannel = optCleanString(obj, "channel", "versionChannel", "stability")
+                ?.takeIf { it.isNotBlank() }
+                ?: if (schemaVersion < 2) "STABLE" else ""
+            val channelEnum = if (parserConfig.coerceInputValues) {
+                CatalogChannel.fromRaw(rawChannel)
+            } else {
+                runCatching { CatalogChannel.valueOf(rawChannel.uppercase(Locale.ROOT)) }.getOrDefault(CatalogChannel.UNKNOWN)
+            }
+
+            val rawSourceType = optCleanString(obj, "sourceType", "source_type").orEmpty()
+            val parsedSourceType = if (parserConfig.coerceInputValues) {
+                CatalogSourceType.fromRaw(rawSourceType)
+            } else {
+                runCatching { CatalogSourceType.valueOf(rawSourceType.uppercase(Locale.ROOT)) }.getOrDefault(CatalogSourceType.UNKNOWN)
+            }
+            val effectiveSourceType = if (rawSourceType.isBlank() && schemaVersion < 2) {
+                if (categoryEnum == CatalogCategory.VANILLA_GAME || downloadUrl.isBlank()) {
+                    CatalogSourceType.OFFICIAL_WEB
+                } else {
+                    CatalogSourceType.MIRROR_WEB
+                }
+            } else {
+                parsedSourceType
+            }
+
+            val rawOriginType = optCleanString(obj, "originType", "origin_type").orEmpty()
+            val originTypeEnum = if (parserConfig.coerceInputValues) {
+                CatalogOriginType.fromRaw(rawOriginType)
+            } else {
+                runCatching { CatalogOriginType.valueOf(rawOriginType.uppercase(Locale.ROOT)) }.getOrDefault(CatalogOriginType.UNKNOWN)
+            }
+
+            val license = optCleanString(obj, "license").orEmpty()
+            val author = optCleanString(obj, "author")?.takeIf { it.isNotBlank() }
+                ?: if (schemaVersion < 2) "NanameHacha@Cicini" else "未知作者"
+            val releaseDate = optCleanString(obj, "releaseDate", "release_date").orEmpty()
+            val sha256 = optCleanString(obj, "sha256", "expectedSha256", "manifestSha256")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.lowercase(Locale.ROOT)
+            val sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L)
+            val sizeText = optCleanString(obj, "sizeLabel", "size").orEmpty()
+
+            val compatibleVersions = buildList {
+                val arr = obj.optJSONArray("compatibleGameVersions")
+                if (arr != null) {
+                    for (idx in 0 until arr.length()) {
+                        if (!arr.isNull(idx)) {
+                            arr.optString(idx)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }
+                }
+            }
+
             val tagsArray = obj.optJSONArray("tags")
             val tags = buildList {
                 if (tagsArray != null) {
                     for (t in 0 until tagsArray.length()) {
-                        tagsArray.optString(t).takeIf { it.isNotBlank() }?.let(::add)
+                        if (!tagsArray.isNull(t)) {
+                            tagsArray.optString(t)?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                        }
                     }
                 }
                 if (isEmpty()) {
-                    add("游戏本体")
+                    add(categoryEnum.displayLabel(rawCategory))
                     if (version.isNotBlank()) add("v$version")
-                    add("稳定版")
+                    add(channelEnum.displayLabel(rawChannel))
                 }
             }
+
             val localFile = downloadDir?.let { File(it, fileName) }
             val isDownloaded = localFile != null && localFile.exists() && localFile.length() > 0L
-            val status = when {
-                isDownloaded -> DownloadContentStatus.DOWNLOADED
-                else -> DownloadContentStatus.AVAILABLE
-            }
+            val status = if (isDownloaded) DownloadContentStatus.DOWNLOADED else DownloadContentStatus.AVAILABLE
+
             result += DownloadCatalogItem(
                 id = id,
                 title = title,
@@ -174,20 +254,50 @@ open class RemoteCatalogFetcher(
                 },
                 sizeBytes = sizeBytes,
                 status = status,
-                appName = obj.optString("appName", "AIC"),
-                versionChannel = obj.optString("versionChannel", "稳定版"),
-                category = obj.optString("category", "游戏本体"),
+                iconUrl = iconUrl,
+                appName = optCleanString(obj, "appName") ?: "AIC",
+                versionChannel = channelEnum.displayLabel(rawChannel),
+                category = categoryEnum.displayLabel(rawCategory),
                 isCompatibleVersion = obj.optBoolean("isCompatibleVersion", true),
                 isFeatured = obj.optBoolean("isFeatured", true),
-                author = obj.optString("author", "NanameHacha@Cicini"),
-                description = obj.optString("description", ""),
+                author = author,
+                description = summary,
                 downloadUrl = downloadUrl,
                 fileName = fileName,
                 localFilePath = if (isDownloaded) localFile?.absolutePath else null,
-                progressPercent = if (isDownloaded) 100 else 0
+                progressPercent = if (isDownloaded) 100 else 0,
+                version = version,
+                summary = summary,
+                categoryEnum = categoryEnum,
+                channelEnum = channelEnum,
+                sourceTypeEnum = effectiveSourceType,
+                originTypeEnum = originTypeEnum,
+                rawCategory = rawCategory,
+                rawChannel = rawChannel,
+                rawSourceType = rawSourceType,
+                rawOriginType = rawOriginType,
+                sourceUrl = sourceUrl,
+                originalUrl = originalUrl,
+                repostNote = repostNote,
+                license = license,
+                releaseDate = releaseDate,
+                sha256 = sha256,
+                compatibleGameVersions = compatibleVersions
             )
         }
         return result
+    }
+
+    private fun optCleanString(obj: JSONObject, vararg keys: String): String? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val raw = obj.optString(key, "").trim()
+                if (raw.isNotEmpty() && !raw.equals("null", ignoreCase = true)) {
+                    return raw
+                }
+            }
+        }
+        return null
     }
 
     companion object {
@@ -219,7 +329,8 @@ data class DownloadRequest(
     val sourceChannel: DownloadSourceChannel = DownloadSourceChannel.HTTP_FALLBACK,
     val reResolveUrl: (suspend () -> String?)? = null,
     val preOpenedStream: InputStream? = null,
-    val preOpenedContentLength: Long = -1L
+    val preOpenedContentLength: Long = -1L,
+    val requireArchiveMagic: Boolean = true
 )
 
 interface DownloadProgressListener {
@@ -370,7 +481,8 @@ class DownloadQueueManager(
                 partFile = partFile,
                 destFile = request.destFile,
                 expectedSha256 = request.expectedSha256,
-                fp = ""
+                fp = "",
+                requireArchiveMagic = request.requireArchiveMagic
             ).getOrThrow()
             listener.onProgress(request.itemId, downloaded, totalBytes.coerceAtLeast(downloaded), 100)
             listener.onCompleted(request.itemId, request.destFile)
@@ -449,7 +561,8 @@ class DownloadQueueManager(
                             partFile = partFile,
                             destFile = request.destFile,
                             expectedSha256 = request.expectedSha256,
-                            fp = currentFp
+                            fp = currentFp,
+                            requireArchiveMagic = request.requireArchiveMagic
                         ).getOrThrow()
                         listener.onProgress(request.itemId, downloaded, totalBytes.coerceAtLeast(downloaded), 100)
                         listener.onCompleted(request.itemId, request.destFile)
@@ -523,7 +636,8 @@ class DownloadQueueManager(
             destFile: File,
             expectedSha256: String?,
             fp: String,
-            magicDetector: ArchiveMagicDetector = ArchiveMagicDetector()
+            magicDetector: ArchiveMagicDetector = ArchiveMagicDetector(),
+            requireArchiveMagic: Boolean = true
         ): Result<File> {
             return runCatching {
                 val container = magicDetector.detectContainer(partFile)
@@ -537,7 +651,7 @@ class DownloadQueueManager(
                     partFile.delete()
                     throw IOException("CF_CHALLENGE_HTML: 命中 Cloudflare 挑战页，非压缩包文件")
                 }
-                if (container == ArchiveContainer.UNKNOWN) {
+                if (container == ArchiveContainer.UNKNOWN && requireArchiveMagic) {
                     partFile.delete()
                     throw IOException("NOT_ARCHIVE: 下载产物非有效 7z/zip 压缩包")
                 }

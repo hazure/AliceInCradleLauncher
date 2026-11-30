@@ -11,6 +11,11 @@ import com.aliceincradle.launcher.bridge.InjectionPhase
 import com.aliceincradle.launcher.bridge.InjectionUiState
 import com.aliceincradle.launcher.bridge.ResolveOutcome
 import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
+import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
+import com.aliceincradle.launcher.data.CatalogCategory
+import com.aliceincradle.launcher.data.CatalogChannel
+import com.aliceincradle.launcher.data.CatalogOriginType
+import com.aliceincradle.launcher.data.CatalogSourceType
 import com.aliceincradle.launcher.data.DefaultPathProvider
 import com.aliceincradle.launcher.data.DeviceInfo
 import com.aliceincradle.launcher.data.DeviceInfoProvider
@@ -36,6 +41,15 @@ import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.data.SettingsPageState
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.data.validateEnvVars
+import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.runtime.CatalogInstallRouter
+import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.GameInstallScanner
+import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
+import com.aliceincradle.launcher.runtime.GameScanResult
+import com.aliceincradle.launcher.runtime.InstallTargetKind
+import com.aliceincradle.launcher.runtime.InstalledGameInstance
+import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
 import com.aliceincradle.launcher.ui.file.ConfigTemplateRegistry
 import com.aliceincradle.launcher.ui.file.FileClickRouter
 import com.aliceincradle.launcher.ui.file.FileOpenAction
@@ -44,7 +58,9 @@ import com.aliceincradle.launcher.ui.file.NavOutcome
 import com.aliceincradle.launcher.ui.file.PaneNavState
 import com.aliceincradle.launcher.ui.file.PathNavigator
 import java.io.File
+import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +103,7 @@ class MainViewModel @JvmOverloads constructor(
     private val catalogFetcher: RemoteCatalogFetcher = RemoteCatalogFetcher(),
     private val maintenanceManager: MaintenanceManager = MaintenanceManager(),
     downloadQueueManagerOverride: DownloadQueueManager? = null,
-    autoFetchCatalog: Boolean = true,
+    private val autoFetchCatalog: Boolean = true,
     private val injectionBridge: InjectionBridge = InjectionBridge(),
     private val gameSourceResolverOverride: GameSourceResolver? = null,
     private val shortCodeStoreOverride: ShortCodeCacheStore? = null,
@@ -102,6 +118,8 @@ class MainViewModel @JvmOverloads constructor(
     private var hasLoadedContext = false
     private val probeScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val refreshMutex = Mutex()
+    private val extractMutex = Mutex()
+    private var catalogFetchJob: Job? = null
     private var fileOpJob: Job? = null
 
     private val downloadQueueManager: DownloadQueueManager = downloadQueueManagerOverride
@@ -196,6 +214,9 @@ class MainViewModel @JvmOverloads constructor(
             refreshCacheSizeSync()
             refreshInjectionStateSync()
         }
+        if (autoFetchCatalog) {
+            refreshDownloadCatalog()
+        }
     }
 
     suspend fun refreshDeviceInfoAndEnv(procRoot: File = File("/proc")) {
@@ -247,43 +268,29 @@ class MainViewModel @JvmOverloads constructor(
                 )
             )
         }
-        probeScope.launch {
+        catalogFetchJob?.cancel()
+        catalogFetchJob = probeScope.launch {
             val startMs = System.currentTimeMillis()
             val result = catalogFetcher.fetchCatalog(downloadDir)
             val elapsedSec = (System.currentTimeMillis() - startMs).coerceAtLeast(1L) / 1000.0
             result.onSuccess { fetched ->
+                val storageProvider = appContext?.let { CapabilityStoragePathProvider(it) }
                 val reconciledItems = fetched.map { item ->
-                    if (item.status != DownloadContentStatus.DOWNLOADED &&
-                        item.localFilePath.isNullOrBlank() &&
-                        (item.fileName.endsWith(".7z", ignoreCase = true) || item.fileName.endsWith(".zip", ignoreCase = true))
-                    ) {
-                        val fallback = com.aliceincradle.launcher.runtime.GameInstallScanner.findFallbackArchive(
-                            appContext,
-                            downloadDir,
-                            item.fileName
-                        )
-                        if (fallback != null) {
-                            item.copy(
-                                status = DownloadContentStatus.DOWNLOADED,
-                                progressPercent = 100,
-                                localFilePath = fallback.absolutePath
-                            )
-                        } else {
-                            item
-                        }
-                    } else {
-                        item
-                    }
+                    reconcileItemDiskState(item, downloadDir, storageProvider)
                 }
                 appContext?.let { ctx ->
-                    val reconciledGame = com.aliceincradle.launcher.runtime.GameInstallScanner.reconcileInstalledGame(ctx)
+                    val reconciledGame = GameInstallScanner.reconcileInstalledGame(ctx)
                     if (reconciledGame != null) {
-                        _acquisitionState.value = _acquisitionState.value.copy(
-                            phase = AcquisitionPhase.READY,
-                            progressPercent = 100,
-                            statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
-                            resolvedGameDir = File(reconciledGame.installDirPath)
-                        )
+                        val currentPhase = _acquisitionState.value.phase
+                        if (currentPhase == AcquisitionPhase.IDLE || currentPhase == AcquisitionPhase.GAME_NOT_FOUND) {
+                            _acquisitionState.value = _acquisitionState.value.copy(
+                                phase = AcquisitionPhase.READY,
+                                progressPercent = 100,
+                                statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
+                                resolvedGameDir = File(reconciledGame.installDirPath),
+                                showCompletionDialog = false
+                            )
+                        }
                     }
                 }
                 _uiState.update { state ->
@@ -299,6 +306,7 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val msg = err.message ?: "索引获取失败，请检查网络或稍后重试"
                 _uiState.update { state ->
                     state.copy(
@@ -313,6 +321,78 @@ class MainViewModel @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    private fun reconcileItemDiskState(
+        item: DownloadCatalogItem,
+        downloadDir: File,
+        storageProvider: CapabilityStoragePathProvider?
+    ): DownloadCatalogItem {
+        val localFile = when {
+            !item.localFilePath.isNullOrBlank() -> File(item.localFilePath).takeIf { it.isFile && it.length() > 0L }
+            item.fileName.isNotBlank() -> {
+                val exact = File(downloadDir, item.fileName).takeIf { it.isFile && it.length() > 0L }
+                exact ?: if (item.fileName.endsWith(".7z", ignoreCase = true) || item.fileName.endsWith(".zip", ignoreCase = true)) {
+                    GameInstallScanner.findFallbackArchive(appContext, downloadDir, item.fileName)
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+        val installedDir = storageProvider?.let { peekExistingInstallDir(item, it, localFile) }
+        return item.copy(
+            status = if (localFile != null && item.status != DownloadContentStatus.DISABLED) {
+                DownloadContentStatus.DOWNLOADED
+            } else {
+                item.status
+            },
+            progressPercent = if (localFile != null) 100 else item.progressPercent,
+            localFilePath = localFile?.absolutePath ?: item.localFilePath,
+            isInstalled = installedDir != null,
+            installedPath = installedDir?.absolutePath
+        )
+    }
+
+    private fun peekExistingInstallDir(
+        item: DownloadCatalogItem,
+        storageProvider: CapabilityStoragePathProvider,
+        payloadFile: File?
+    ): File? {
+        val candidate = when (item.categoryEnum) {
+            CatalogCategory.VANILLA_GAME,
+            CatalogCategory.MODPACK -> {
+                val ver = CapabilityStoragePathProvider.resolveGameVersion(
+                    itemVersion = item.version,
+                    tags = item.tags,
+                    fileName = payloadFile?.name ?: item.fileName,
+                    title = item.title,
+                    fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest"
+                )
+                File(File(storageProvider.gameBaseDir, CapabilityStoragePathProvider.GAMES_DIR), "$ver-${CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME}")
+            }
+            CatalogCategory.MOD,
+            CatalogCategory.AICP -> {
+                val sub = if (item.categoryEnum == CatalogCategory.AICP) "aicp" else "mod"
+                val idSeg = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "item")
+                File(File(File(storageProvider.gameBaseDir, CapabilityStoragePathProvider.MODS_DIR), sub), idSeg)
+            }
+            CatalogCategory.PYTHON,
+            CatalogCategory.DRIVER_PACK,
+            CatalogCategory.UNKNOWN -> {
+                val sub = when (item.categoryEnum) {
+                    CatalogCategory.PYTHON -> "python"
+                    CatalogCategory.DRIVER_PACK -> "driver_pack"
+                    else -> "unknown"
+                }
+                val idSeg = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "item")
+                val verSeg = item.version.trim().takeIf { it.isNotEmpty() }
+                    ?.let { CapabilityStoragePathProvider.sanitizePathSegment(it, "") }
+                val folder = if (!verSeg.isNullOrEmpty()) "$idSeg-$verSeg" else idSeg
+                File(File(storageProvider.componentsRoot, sub), folder)
+            }
+        }
+        return candidate.takeIf { it.isDirectory && !it.listFiles().isNullOrEmpty() }
     }
 
     fun updateDownloadQuery(query: String) {
@@ -331,6 +411,32 @@ class MainViewModel @JvmOverloads constructor(
         updateDownloadFilter { it.copy(selectedCategory = category, isCategoryFilterApplied = true) }
     }
 
+    fun selectCategoryFilter(category: CatalogCategory?) {
+        updateDownloadFilter {
+            it.copy(
+                selectedCategoryEnum = category,
+                isCategoryFilterApplied = false
+            )
+        }
+    }
+
+    fun selectChannelFilter(channel: CatalogChannel?) {
+        updateDownloadFilter {
+            it.copy(
+                selectedChannelEnum = channel,
+                isVersionFilterApplied = false
+            )
+        }
+    }
+
+    fun selectSourceTypeFilter(sourceType: CatalogSourceType?) {
+        updateDownloadFilter { it.copy(selectedSourceTypeEnum = sourceType) }
+    }
+
+    fun selectOriginTypeFilter(originType: CatalogOriginType?) {
+        updateDownloadFilter { it.copy(selectedOriginTypeEnum = originType) }
+    }
+
     fun toggleIncludeCompatibleMods(checked: Boolean) {
         updateDownloadFilter { it.copy(includeCompatibleMods = checked) }
     }
@@ -343,12 +449,84 @@ class MainViewModel @JvmOverloads constructor(
         val target = _uiState.value.downloadPage.allItems.find { it.id == itemId } ?: return
         if (target.status == DownloadContentStatus.DISABLED ||
             target.status == DownloadContentStatus.QUEUED ||
-            target.status == DownloadContentStatus.DOWNLOADING
+            target.status == DownloadContentStatus.DOWNLOADING ||
+            target.isInstalling
         ) {
             return
         }
 
         val downloadDir = DownloadQueueManager.resolveDownloadDirectory(appContext)
+        val route = CatalogSourceRouter.decide(target)
+        when (route.strategy) {
+            SourceDownloadStrategy.EXTERNAL_NETDISK_PAGE -> {
+                val externalUrl = route.targetUrl
+                if (externalUrl.isNullOrBlank()) {
+                    updateCatalogItem(itemId) {
+                        it.copy(
+                            status = DownloadContentStatus.FAILED,
+                            errorMessage = "缺少可用的网盘或来源页面链接"
+                        )
+                    }
+                } else {
+                    updateCatalogItem(itemId) {
+                        it.copy(status = DownloadContentStatus.AVAILABLE, errorMessage = null)
+                    }
+                    _acquisitionState.update { state ->
+                        state.copy(
+                            statusMessage = route.reason,
+                            pendingExternalUrl = externalUrl,
+                            noticeToken = state.noticeToken + 1L
+                        )
+                    }
+                }
+                return
+            }
+            SourceDownloadStrategy.DIRECT_HTTP -> {
+                val directUrl = route.targetUrl
+                if (directUrl.isNullOrBlank()) {
+                    updateCatalogItem(itemId) {
+                        it.copy(
+                            status = DownloadContentStatus.FAILED,
+                            errorMessage = "直链 URL 缺失"
+                        )
+                    }
+                    return
+                }
+                updateCatalogItem(itemId) {
+                    it.copy(
+                        status = DownloadContentStatus.QUEUED,
+                        progressPercent = 0,
+                        downloadedBytes = 0L,
+                        errorMessage = null
+                    )
+                }
+                val urlFileName = directUrl.substringBefore('?').substringBefore('#').substringAfterLast('/').trim()
+                val fallbackExt = if (target.categoryEnum == CatalogCategory.VANILLA_GAME || target.categoryEnum == CatalogCategory.MODPACK) {
+                    ".7z"
+                } else {
+                    ".bin"
+                }
+                val resolvedName = target.fileName.ifBlank { urlFileName.ifBlank { "${target.id}$fallbackExt" } }
+                val requireMagic = target.categoryEnum == CatalogCategory.VANILLA_GAME ||
+                    target.categoryEnum == CatalogCategory.MODPACK ||
+                    resolvedName.endsWith(".7z", ignoreCase = true) ||
+                    resolvedName.endsWith(".zip", ignoreCase = true)
+                downloadQueueManager.enqueue(
+                    DownloadRequest(
+                        itemId = itemId,
+                        url = directUrl,
+                        destFile = File(downloadDir, resolvedName),
+                        expectedBytes = target.sizeBytes,
+                        expectedSha256 = target.sha256,
+                        sourceChannel = com.aliceincradle.launcher.data.DownloadSourceChannel.HTTP_FALLBACK,
+                        requireArchiveMagic = requireMagic
+                    )
+                )
+                return
+            }
+            SourceDownloadStrategy.IN_APP_CAPTURE -> Unit
+        }
+
         updateCatalogItem(itemId) {
             it.copy(
                 status = DownloadContentStatus.QUEUED,
@@ -382,17 +560,22 @@ class MainViewModel @JvmOverloads constructor(
                         target.fileName.ifBlank { "${target.id}.7z" }
                     }
                     val destFile = File(downloadDir, fileName)
+                    val requireMagic = target.categoryEnum == CatalogCategory.VANILLA_GAME ||
+                        target.categoryEnum == CatalogCategory.MODPACK ||
+                        fileName.endsWith(".7z", ignoreCase = true) ||
+                        fileName.endsWith(".zip", ignoreCase = true)
                     downloadQueueManager.enqueue(
                         DownloadRequest(
                             itemId = itemId,
                             url = outcome.source.url,
                             destFile = destFile,
                             expectedBytes = outcome.source.sizeBytes ?: target.sizeBytes,
-                            expectedSha256 = outcome.source.sha256,
+                            expectedSha256 = outcome.source.sha256?.takeIf { it.isNotBlank() } ?: target.sha256,
                             sourceChannel = com.aliceincradle.launcher.data.DownloadSourceChannel.HTTP_FALLBACK,
                             reResolveUrl = {
                                 (coordinator.start(oldFp = outcome.fp) as? ResolveOutcome.Ready)?.source?.url
-                            }
+                            },
+                            requireArchiveMagic = requireMagic
                         )
                     )
                 }
@@ -429,15 +612,22 @@ class MainViewModel @JvmOverloads constructor(
         val target = _uiState.value.downloadPage.allItems.find { it.id == pendingItemId }
         val cleanName = fileName.ifBlank { target?.fileName?.ifBlank { "$pendingItemId.7z" } ?: "$pendingItemId.7z" }
         val downloadDir = DownloadQueueManager.resolveDownloadDirectory(appContext)
+        val requireMagic = target == null ||
+            target.categoryEnum == CatalogCategory.VANILLA_GAME ||
+            target.categoryEnum == CatalogCategory.MODPACK ||
+            cleanName.endsWith(".7z", ignoreCase = true) ||
+            cleanName.endsWith(".zip", ignoreCase = true)
         downloadQueueManager.enqueue(
             DownloadRequest(
                 itemId = pendingItemId,
                 url = url,
                 destFile = File(downloadDir, cleanName),
                 expectedBytes = target?.sizeBytes ?: 0L,
+                expectedSha256 = target?.sha256,
                 sourceChannel = com.aliceincradle.launcher.data.DownloadSourceChannel.HTTP_FALLBACK,
                 preOpenedStream = preOpenedStream,
-                preOpenedContentLength = contentLength
+                preOpenedContentLength = contentLength,
+                requireArchiveMagic = requireMagic
             )
         )
     }
@@ -490,13 +680,23 @@ class MainViewModel @JvmOverloads constructor(
         transform: (DownloadCatalogItem) -> DownloadCatalogItem
     ) {
         _uiState.update { state ->
+            var updatedSelected = state.downloadPage.selectedDetailItem
             val updatedAll = state.downloadPage.allItems.map { item ->
-                if (item.id == itemId) transform(item) else item
+                if (item.id == itemId) {
+                    val next = transform(item)
+                    if (updatedSelected?.id == itemId) {
+                        updatedSelected = next
+                    }
+                    next
+                } else {
+                    item
+                }
             }
             state.copy(
                 downloadPage = state.downloadPage.copy(
                     allItems = updatedAll,
-                    items = DownloadCatalogFilter.filterItems(updatedAll, state.downloadPage.filter)
+                    items = DownloadCatalogFilter.filterItems(updatedAll, state.downloadPage.filter),
+                    selectedDetailItem = updatedSelected
                 )
             )
         }
@@ -2099,6 +2299,7 @@ class MainViewModel @JvmOverloads constructor(
         RESOLVING_SOURCE,
         DOWNLOADING,
         VERIFYING_MAGIC,
+        EXTRACTING,
         READY,
         SHORTCODE_MISSING,
         SOURCE_UNAVAILABLE,
@@ -2108,6 +2309,7 @@ class MainViewModel @JvmOverloads constructor(
         NOT_ARCHIVE,
         DOWNLOAD_FAILED,
         CHECKSUM_MISMATCH,
+        EXTRACT_FAILED,
         GAME_NOT_FOUND
     }
 
@@ -2115,7 +2317,10 @@ class MainViewModel @JvmOverloads constructor(
         val phase: AcquisitionPhase = AcquisitionPhase.IDLE,
         val progressPercent: Int = 0,
         val statusMessage: String? = null,
-        val resolvedGameDir: File? = null
+        val resolvedGameDir: File? = null,
+        val showCompletionDialog: Boolean = false,
+        val noticeToken: Long = 0L,
+        val pendingExternalUrl: String? = null
     )
 
     private val _acquisitionState = MutableStateFlow(AcquisitionUiState())
@@ -2284,6 +2489,206 @@ class MainViewModel @JvmOverloads constructor(
                     statusMessage = "下载已完成：${destFile.name}"
                 )
             }
+        }
+    }
+
+    fun installOrRouteCatalogItem(itemId: String) {
+        val target = _uiState.value.downloadPage.allItems.find { it.id == itemId } ?: return
+        if (target.isInstalling) return
+        val ctx = appContext
+        if (ctx == null) {
+            updateCatalogItem(itemId) {
+                it.copy(errorMessage = "应用上下文未就绪，无法安装")
+            }
+            return
+        }
+        val storageProvider = CapabilityStoragePathProvider(ctx)
+        probeScope.launch {
+            installOrRouteItemWithStorage(target, storageProvider, ctx)
+        }
+    }
+
+    internal suspend fun installOrRouteItemWithStorage(
+        item: DownloadCatalogItem,
+        storageProvider: CapabilityStoragePathProvider,
+        context: Context? = appContext
+    ): Result<File> {
+        return extractMutex.withLock {
+            val downloadDir = DownloadQueueManager.resolveDownloadDirectory(context)
+            val configuredFile = item.localFilePath?.takeIf { it.isNotBlank() }?.let(::File)
+                ?.takeIf { it.isFile && it.length() > 0L }
+            val fallbackFile = configuredFile
+                ?: item.fileName.takeIf { it.isNotBlank() }?.let { File(downloadDir, it) }
+                    ?.takeIf { it.isFile && it.length() > 0L }
+                ?: if (item.fileName.endsWith(".7z", ignoreCase = true) ||
+                    item.fileName.endsWith(".zip", ignoreCase = true)
+                ) {
+                    GameInstallScanner.findFallbackArchive(
+                        context,
+                        downloadDir,
+                        item.fileName.ifBlank { "${item.id}.7z" }
+                    )
+                } else {
+                    null
+                }
+
+            if (fallbackFile == null) {
+                val missingMsg = "未找到已下载的安装包，请先完成下载"
+                updateCatalogItem(item.id) {
+                    it.copy(isInstalling = false, installProgressPercent = 0, errorMessage = missingMsg)
+                }
+                _acquisitionState.update { state ->
+                    state.copy(
+                        phase = AcquisitionPhase.EXTRACT_FAILED,
+                        progressPercent = 0,
+                        statusMessage = missingMsg,
+                        showCompletionDialog = false,
+                        noticeToken = state.noticeToken + 1L
+                    )
+                }
+                return@withLock Result.failure(IOException(missingMsg))
+            }
+
+            updateCatalogItem(item.id) {
+                it.copy(isInstalling = true, installProgressPercent = 0, errorMessage = null)
+            }
+            _acquisitionState.update { state ->
+                state.copy(
+                    phase = AcquisitionPhase.EXTRACTING,
+                    progressPercent = 0,
+                    statusMessage = "正在安装 ${fallbackFile.name}...",
+                    showCompletionDialog = false
+                )
+            }
+
+            try {
+                val targetDir = CatalogInstallRouter.installItemPayload(
+                    item = item,
+                    payloadFile = fallbackFile,
+                    storageProvider = storageProvider,
+                    fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest",
+                    onProgress = { progress ->
+                        val pct = progress.percent
+                        updateCatalogItem(item.id) { current ->
+                            if (current.installProgressPercent == pct) current
+                            else current.copy(installProgressPercent = pct)
+                        }
+                        _acquisitionState.update { state ->
+                            state.copy(
+                                phase = AcquisitionPhase.EXTRACTING,
+                                progressPercent = pct,
+                                statusMessage = "正在安装 ${item.title}: $pct%"
+                            )
+                        }
+                    }
+                )
+
+                val isGameInstall = item.categoryEnum == CatalogCategory.VANILLA_GAME ||
+                    item.categoryEnum == CatalogCategory.MODPACK
+                if (isGameInstall && context != null) {
+                    val scanResult = GameInstallScanner.scan(targetDir)
+                    val execRel = when (scanResult) {
+                        is GameScanResult.Found -> scanResult.relativePath
+                        is GameScanResult.NotFound -> "AliceInCradle.exe"
+                    }
+                    GameInstallScanner.saveActiveInstance(
+                        context,
+                        InstalledGameInstance(
+                            itemId = item.id,
+                            title = item.title,
+                            installDirPath = targetDir.absolutePath,
+                            executableRelativePath = execRel,
+                            installedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                    selectedInjectionGameDir = targetDir
+                    refreshInjectionStateSync()
+                    refreshDeviceInfoAndEnv()
+                }
+                val runtimeBackend = GameRuntimeBackendRegistry.resolveBestBackend()
+                runCatching {
+                    AppLogger.i(
+                        "AICL_INSTALL",
+                        "CATALOG_ITEM_INSTALLED",
+                        "itemId" to item.id,
+                        "category" to item.categoryEnum.name,
+                        "targetDir" to targetDir.absolutePath,
+                        "backend" to (runtimeBackend?.backendId ?: "none")
+                    )
+                }
+
+                updateCatalogItem(item.id) { current ->
+                    current.copy(
+                        status = DownloadContentStatus.DOWNLOADED,
+                        localFilePath = fallbackFile.absolutePath,
+                        isInstalling = false,
+                        installProgressPercent = 100,
+                        isInstalled = true,
+                        installedPath = targetDir.absolutePath,
+                        errorMessage = null
+                    )
+                }
+                val successMsg = if (isGameInstall) {
+                    "游戏解压校验通过，已落盘至：${targetDir.absolutePath}"
+                } else {
+                    "资源校验通过，已安装至：${targetDir.absolutePath}"
+                }
+                _acquisitionState.update { state ->
+                    AcquisitionUiState(
+                        phase = AcquisitionPhase.READY,
+                        progressPercent = 100,
+                        statusMessage = successMsg,
+                        resolvedGameDir = targetDir,
+                        showCompletionDialog = true,
+                        noticeToken = state.noticeToken + 1L
+                    )
+                }
+                refreshFilePanesSync()
+                Result.success(targetDir)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val errMsg = t.message ?: "安装或校验失败"
+                runCatching {
+                    AppLogger.e("AICL_INSTALL", "CATALOG_ITEM_INSTALL_FAILED", t, "itemId" to item.id)
+                }
+                updateCatalogItem(item.id) { current ->
+                    current.copy(
+                        isInstalling = false,
+                        installProgressPercent = 0,
+                        errorMessage = errMsg
+                    )
+                }
+                _acquisitionState.update { state ->
+                    state.copy(
+                        phase = AcquisitionPhase.EXTRACT_FAILED,
+                        progressPercent = 0,
+                        statusMessage = errMsg,
+                        showCompletionDialog = false,
+                        noticeToken = state.noticeToken + 1L
+                    )
+                }
+                Result.failure(t)
+            }
+        }
+    }
+
+    fun dismissAcquisitionDialog() {
+        _acquisitionState.update { state ->
+            val nextPhase = if (state.phase == AcquisitionPhase.EXTRACT_FAILED) {
+                AcquisitionPhase.IDLE
+            } else {
+                state.phase
+            }
+            state.copy(
+                phase = nextPhase,
+                showCompletionDialog = false
+            )
+        }
+    }
+
+    fun consumePendingExternalUrl() {
+        _acquisitionState.update { state ->
+            state.copy(pendingExternalUrl = null)
         }
     }
 
