@@ -91,4 +91,78 @@ object GameInstallScanner {
             ).takeIf { it.itemId.isNotBlank() && it.executableRelativePath.isNotBlank() }
         }.getOrNull()
     }
+
+    /**
+     * Reconciles disk state for the default game install directory ("AliceInCradle")
+     * so that app updates or cleared preferences never lose an existing installation.
+     */
+    fun reconcileInstalledGame(
+        context: Context,
+        defaultSubDir: String = "AliceInCradle",
+        config: LaunchTargetConfig = LaunchTargetConfig()
+    ): InstalledGameInstance? {
+        return runCatching {
+            val installDir = StoragePathProvider.resolveGameInstallDir(context, defaultSubDir)
+            if (!installDir.isDirectory || installDir.listFiles().isNullOrEmpty()) {
+                return@runCatching loadActiveInstance(context)?.takeIf {
+                    File(it.installDirPath).isDirectory && !File(it.installDirPath).listFiles().isNullOrEmpty()
+                }
+            }
+            val scanResult = scan(installDir, config)
+            val execRel = when (scanResult) {
+                is GameScanResult.Found -> scanResult.relativePath
+                is GameScanResult.NotFound -> config.defaultExecutableName
+            }
+            val existing = loadActiveInstance(context)
+            val instance = InstalledGameInstance(
+                itemId = existing?.itemId?.takeIf { it.isNotBlank() } ?: defaultSubDir,
+                title = existing?.title?.takeIf { it.isNotBlank() } ?: defaultSubDir,
+                installDirPath = installDir.absolutePath,
+                executableRelativePath = execRel,
+                installedAtMs = existing?.installedAtMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+            saveActiveInstance(context, instance)
+            instance
+        }.getOrNull()
+    }
+
+    /**
+     * Scans [downloadDir] and app data directories (filesDir, externalFilesDir) for completed
+     * (non-.part) archive files when catalog itemIds, filenames, or hash records are missing.
+     */
+    fun findFallbackArchive(
+        context: Context?,
+        downloadDir: File?,
+        expectedFileName: String
+    ): File? {
+        val searchRoots = buildList {
+            if (downloadDir != null) add(downloadDir)
+            if (context != null) {
+                add(context.filesDir)
+                add(File(context.filesDir, "downloads"))
+                runCatching { context.getExternalFilesDir(null) }.getOrNull()?.let { add(it) }
+                runCatching { context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { add(it) }
+            }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        return runCatching {
+            val allCandidates = mutableListOf<File>()
+            for (root in searchRoots) {
+                if (!root.isDirectory) continue
+                val exact = File(root, expectedFileName)
+                if (exact.isFile && exact.length() > 0L) return@runCatching exact
+                root.listFiles()?.forEach { child ->
+                    if (child.isFile &&
+                        child.length() > 0L &&
+                        !child.name.endsWith(".part", ignoreCase = true) &&
+                        (child.name.endsWith(".7z", ignoreCase = true) || child.name.endsWith(".zip", ignoreCase = true))
+                    ) {
+                        allCandidates.add(child)
+                    }
+                }
+            }
+            allCandidates.firstOrNull { it.name.contains("AliceInCradle", ignoreCase = true) }
+                ?: allCandidates.maxByOrNull { it.length() }
+        }.getOrNull()
+    }
 }

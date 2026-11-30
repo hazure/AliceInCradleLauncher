@@ -177,8 +177,9 @@ fun MainScreen(viewModel: MainViewModel) {
                                 setDataAndType(uri, "*/*")
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(Intent.createChooser(intent, "打开或安装"))
-                        }.onFailure {
+                            context.startActivity(Intent.createChooser(intent, "打开或查看"))
+                        }.onFailure { err ->
+                            com.aliceincradle.launcher.logging.AppLogger.w("AICL_UI", "Failed opening downloaded file", err, "path" to path)
                             Toast.makeText(context, "无法打开文件：$path", Toast.LENGTH_SHORT).show()
                         }
                     }

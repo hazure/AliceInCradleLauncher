@@ -1,10 +1,12 @@
 package com.aliceincradle.launcher.data
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.Context
 import android.os.Environment
 import android.util.Log
 import com.aliceincradle.launcher.bridge.ArchiveContainer
-import com.aliceincradle.launcher.bridge.ArchiveExtractor
+import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
 import com.aliceincradle.launcher.bridge.GameSourceResolver
 import java.io.File
 import java.io.FileInputStream
@@ -257,7 +259,7 @@ class DownloadQueueManager(
                     activePartFiles[request.itemId] = partFile
                     try {
                         runCatching {
-                            Log.i(
+                            AppLogger.i(
                                 "AICL_PIPELINE",
                                 "phase=DOWNLOAD_START itemId=${request.itemId} sourceKind=${request.sourceChannel.name} fp=${GameSourceResolver.urlFingerprint(request.url)}"
                             )
@@ -464,7 +466,7 @@ class DownloadQueueManager(
                                 }
                                 val newFp = GameSourceResolver.urlFingerprint(refreshed)
                                 runCatching {
-                                    Log.i("AICL_PIPELINE", "DOWNLOADING http=$code action=RE_RESOLVE_LINK oldFp=$currentFp newFp=$newFp")
+                                    AppLogger.i("AICL_PIPELINE", "DOWNLOADING http=$code action=RE_RESOLVE_LINK oldFp=$currentFp newFp=$newFp")
                                 }
                                 if (newFp == currentFp) {
                                     throw IOException("LINK_UNRESOLVABLE: 取链未能刷新，可能短码失效或网络受限")
@@ -521,12 +523,12 @@ class DownloadQueueManager(
             destFile: File,
             expectedSha256: String?,
             fp: String,
-            extractor: ArchiveExtractor = ArchiveExtractor()
+            magicDetector: ArchiveMagicDetector = ArchiveMagicDetector()
         ): Result<File> {
             return runCatching {
-                val container = extractor.detectContainer(partFile)
+                val container = magicDetector.detectContainer(partFile)
                 runCatching {
-                    Log.i(
+                    AppLogger.i(
                         "AICL_PIPELINE",
                         "VERIFYING_MAGIC container=$container bytes=${partFile.length()} fp=$fp"
                     )

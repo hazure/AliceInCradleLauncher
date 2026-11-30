@@ -465,7 +465,7 @@ private fun DownloadCatalogRowCard(
                         item.status == DownloadContentStatus.FAILED ||
                         canOpenDownloaded
                     val actionLabel = when (item.status) {
-                        DownloadContentStatus.DOWNLOADED -> if (canOpenDownloaded) "安装/查看" else "已下载"
+                        DownloadContentStatus.DOWNLOADED -> if (canOpenDownloaded) "打开/查看" else "已下载"
                         DownloadContentStatus.QUEUED -> "排队中"
                         DownloadContentStatus.DOWNLOADING -> "下载中 ${item.progressPercent}%"
                         DownloadContentStatus.FAILED -> "重试"

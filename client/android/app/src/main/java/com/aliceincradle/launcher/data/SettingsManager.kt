@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.data
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.Context
 import android.util.Log
 import java.io.File
@@ -160,7 +162,7 @@ class SettingsManager(
     }
 
     private fun logError(message: String, error: Throwable) {
-        runCatching { Log.e(TAG, message, error) }
+        runCatching { AppLogger.e(TAG, message, error) }
             .onFailure { System.err.println("[$TAG] $message: ${error.message}") }
     }
 

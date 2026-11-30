@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.bridge
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -25,7 +27,7 @@ object ExternalBrowserLauncher {
         val uri = try {
             Uri.parse(url)
         } catch (t: Throwable) {
-            Log.e(TAG, "Invalid URL for external launch: $url", t)
+            AppLogger.e(TAG, "Invalid URL for external launch: $url", t)
             return ExternalLaunchResult.Unavailable("链接格式无效，请点击「手动填入短码」")
         }
 
@@ -39,7 +41,7 @@ object ExternalBrowserLauncher {
             context.startActivity(customTabsIntent)
             return ExternalLaunchResult.OpenedCustomTabs
         } catch (t: Throwable) {
-            Log.w(TAG, "Custom Tabs launch failed, falling back to system browser", t)
+            AppLogger.w(TAG, "Custom Tabs launch failed, falling back to system browser", t)
         }
 
         return try {
@@ -49,7 +51,7 @@ object ExternalBrowserLauncher {
             context.startActivity(browserIntent)
             ExternalLaunchResult.OpenedSystemBrowser
         } catch (t: Throwable) {
-            Log.e(TAG, "System browser launch failed for $url", t)
+            AppLogger.e(TAG, "System browser launch failed for $url", t)
             ExternalLaunchResult.Unavailable("未检测到可用浏览器，请点击「手动填入短码」")
         }
     }

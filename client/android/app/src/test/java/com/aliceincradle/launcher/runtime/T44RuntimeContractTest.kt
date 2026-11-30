@@ -1,45 +1,14 @@
 package com.aliceincradle.launcher.runtime
 
 import java.io.File
-import java.io.IOException
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class T44RuntimeContractTest {
-
-    @Test
-    fun archiveExtractorRegistrySupportsDynamicRegisterUnregisterAndBlocksZipSlip() {
-        val customId = "extractor.test_custom"
-        val custom = object : PluggableArchiveExtractor {
-            override val id: String = customId
-            override val displayName: String = "Test Custom"
-            override val supportedExtensions: Set<String> = setOf("tar")
-            override fun isAvailable(): Boolean = true
-            override fun extract(archiveFile: File, destDir: File, onProgress: (ExtractProgress) -> Unit) = Unit
-        }
-        ArchiveExtractorRegistry.register(custom)
-        assertNotNull(ArchiveExtractorRegistry.resolveForFile(File("game.tar")))
-        ArchiveExtractorRegistry.unregister(customId)
-        assertNull(ArchiveExtractorRegistry.resolveForFile(File("game.tar")))
-
-        val tempDir = createTempDirectory("aicl_zipslip").toFile()
-        try {
-            var blocked = false
-            try {
-                ArchiveExtractorRegistry.validateZipSlip(tempDir, "../../evil.exe")
-            } catch (_: IOException) {
-                blocked = true
-            }
-            assertTrue("Expected Zip-Slip traversal to be blocked", blocked)
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
 
     @Test
     fun gameInstallScannerStrictlyMatchesStubExeAndIgnoresOtherExecutables() {

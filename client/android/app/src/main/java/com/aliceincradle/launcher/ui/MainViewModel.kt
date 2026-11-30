@@ -2,7 +2,6 @@ package com.aliceincradle.launcher.ui
 
 import android.content.Context
 import androidx.lifecycle.ViewModel
-import com.aliceincradle.launcher.bridge.ArchiveExtractor
 import com.aliceincradle.launcher.bridge.DownloadCoordinator
 import com.aliceincradle.launcher.bridge.EnvDetector
 import com.aliceincradle.launcher.bridge.EnvironmentStatus
@@ -253,15 +252,49 @@ class MainViewModel @JvmOverloads constructor(
             val result = catalogFetcher.fetchCatalog(downloadDir)
             val elapsedSec = (System.currentTimeMillis() - startMs).coerceAtLeast(1L) / 1000.0
             result.onSuccess { fetched ->
+                val reconciledItems = fetched.map { item ->
+                    if (item.status != DownloadContentStatus.DOWNLOADED &&
+                        item.localFilePath.isNullOrBlank() &&
+                        (item.fileName.endsWith(".7z", ignoreCase = true) || item.fileName.endsWith(".zip", ignoreCase = true))
+                    ) {
+                        val fallback = com.aliceincradle.launcher.runtime.GameInstallScanner.findFallbackArchive(
+                            appContext,
+                            downloadDir,
+                            item.fileName
+                        )
+                        if (fallback != null) {
+                            item.copy(
+                                status = DownloadContentStatus.DOWNLOADED,
+                                progressPercent = 100,
+                                localFilePath = fallback.absolutePath
+                            )
+                        } else {
+                            item
+                        }
+                    } else {
+                        item
+                    }
+                }
+                appContext?.let { ctx ->
+                    val reconciledGame = com.aliceincradle.launcher.runtime.GameInstallScanner.reconcileInstalledGame(ctx)
+                    if (reconciledGame != null) {
+                        _acquisitionState.value = _acquisitionState.value.copy(
+                            phase = AcquisitionPhase.READY,
+                            progressPercent = 100,
+                            statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
+                            resolvedGameDir = File(reconciledGame.installDirPath)
+                        )
+                    }
+                }
                 _uiState.update { state ->
-                    val filtered = DownloadCatalogFilter.filterItems(fetched, state.downloadPage.filter)
+                    val filtered = DownloadCatalogFilter.filterItems(reconciledItems, state.downloadPage.filter)
                     state.copy(
                         downloadPage = state.downloadPage.copy(
-                            allItems = fetched,
+                            allItems = reconciledItems,
                             items = filtered,
                             isLoadingCatalog = false,
                             catalogError = null,
-                            statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", fetched.size, elapsedSec)
+                            statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", reconciledItems.size, elapsedSec)
                         )
                     )
                 }
@@ -2066,7 +2099,6 @@ class MainViewModel @JvmOverloads constructor(
         RESOLVING_SOURCE,
         DOWNLOADING,
         VERIFYING_MAGIC,
-        EXTRACTING,
         READY,
         SHORTCODE_MISSING,
         SOURCE_UNAVAILABLE,
@@ -2076,8 +2108,6 @@ class MainViewModel @JvmOverloads constructor(
         NOT_ARCHIVE,
         DOWNLOAD_FAILED,
         CHECKSUM_MISMATCH,
-        EXTRACTOR_MISSING,
-        EXTRACT_FAILED,
         GAME_NOT_FOUND
     }
 
@@ -2092,7 +2122,6 @@ class MainViewModel @JvmOverloads constructor(
     val acquisitionState: StateFlow<AcquisitionUiState> = _acquisitionState.asStateFlow()
 
     private val gameSourceResolver: GameSourceResolver = gameSourceResolverOverride ?: GameSourceResolver()
-    private val archiveExtractor = ArchiveExtractor()
 
     private fun getShortCodeStore(): ShortCodeCacheStore {
         if (shortCodeStoreOverride != null) return shortCodeStoreOverride
@@ -2230,8 +2259,6 @@ class MainViewModel @JvmOverloads constructor(
             }
             val downloadDir = DownloadQueueManager.resolveDownloadDirectory(ctx)
             val destFile = File(downloadDir, source.fileName)
-            val extractTarget = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "AliceInCradle_Trial")
-            val fp = GameSourceResolver.urlFingerprint(source.url)
 
             _acquisitionState.value = AcquisitionUiState(
                 phase = AcquisitionPhase.DOWNLOADING,
@@ -2250,50 +2277,12 @@ class MainViewModel @JvmOverloads constructor(
                 )
             )
 
-            // Wait for download completion or failure via polling file/state
-            // Actual extraction is triggered when destFile is ready
             if (destFile.isFile && destFile.length() > 0L) {
                 _acquisitionState.value = AcquisitionUiState(
-                    phase = AcquisitionPhase.EXTRACTING,
+                    phase = AcquisitionPhase.READY,
                     progressPercent = 100,
-                    statusMessage = "正在解压本体包..."
+                    statusMessage = "下载已完成：${destFile.name}"
                 )
-                val extractRes = archiveExtractor.extractAtomically(
-                    archiveFile = destFile,
-                    targetDir = extractTarget,
-                    cacheDir = ctx.cacheDir,
-                    filesDir = ctx.filesDir,
-                    urlFingerprint = fp
-                )
-                extractRes.onSuccess { outDir ->
-                    val probeRes = com.aliceincradle.launcher.bridge.EnvironmentProbe().resolveGameRoot(ctx, outDir)
-                    when (probeRes) {
-                        is com.aliceincradle.launcher.bridge.GameProbeOutcome.Found -> {
-                            _acquisitionState.value = AcquisitionUiState(
-                                phase = AcquisitionPhase.READY,
-                                progressPercent = 100,
-                                statusMessage = "本体已就绪，可进入 T33 注入",
-                                resolvedGameDir = probeRes.root.rootDir
-                            )
-                        }
-                        else -> {
-                            _acquisitionState.value = AcquisitionUiState(
-                                phase = AcquisitionPhase.GAME_NOT_FOUND,
-                                statusMessage = "解压完成但未识别到 Unity 本体，请手动指定目录"
-                            )
-                        }
-                    }
-                }.onFailure { err ->
-                    val phase = if (err is com.aliceincradle.launcher.bridge.ExtractorMissingException) {
-                        AcquisitionPhase.EXTRACTOR_MISSING
-                    } else {
-                        AcquisitionPhase.EXTRACT_FAILED
-                    }
-                    _acquisitionState.value = AcquisitionUiState(
-                        phase = phase,
-                        statusMessage = err.message ?: "解压失败"
-                    )
-                }
             }
         }
     }
@@ -2302,96 +2291,5 @@ class MainViewModel @JvmOverloads constructor(
         val dir = _acquisitionState.value.resolvedGameDir ?: return
         setInjectionGameDir(dir)
         selectTab(MainTab.HOME)
-    }
-
-    fun installOrLaunchCatalogItem(itemId: String) {
-        val ctx = appContext ?: return
-        val item = _uiState.value.downloadPage.allItems.find { it.id == itemId } ?: return
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            val active = com.aliceincradle.launcher.runtime.GameInstallScanner.loadActiveInstance(ctx)
-            if (active != null && active.itemId == itemId) {
-                val exeFile = File(active.installDirPath, active.executableRelativePath)
-                if (exeFile.isFile) {
-                    val backend = com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry.resolveBestBackend()
-                    if (backend != null) {
-                        val res = backend.launch(
-                            com.aliceincradle.launcher.runtime.RuntimeLaunchRequest(
-                                gameRootDir = File(active.installDirPath),
-                                executableFile = exeFile
-                            )
-                        )
-                        _acquisitionState.value = _acquisitionState.value.copy(statusMessage = res.message)
-                    } else {
-                        _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "未找到可用的游戏运行时后端")
-                    }
-                    return@launch
-                }
-            }
-
-            val archivePath = item.localFilePath
-            if (archivePath.isNullOrBlank()) {
-                _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "未找到已下载的归档文件")
-                return@launch
-            }
-            val archiveFile = File(archivePath)
-            val extractor = com.aliceincradle.launcher.runtime.ArchiveExtractorRegistry.resolveForFile(archiveFile)
-            if (extractor == null) {
-                _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "不支持的归档格式: ${archiveFile.extension}")
-                return@launch
-            }
-            val gamesRoot = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGamesRoot(ctx)
-            val tempDir = File(gamesRoot, ".installing_$itemId").apply { deleteRecursively() }
-            val finalDir = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGameInstallDir(ctx, itemId)
-            try {
-                _acquisitionState.value = _acquisitionState.value.copy(
-                    phase = AcquisitionPhase.EXTRACTING,
-                    statusMessage = "正在解压安装 ${item.title}..."
-                )
-                extractor.extract(archiveFile, tempDir) { progress ->
-                    updateCatalogItem(itemId) {
-                        it.copy(progressPercent = progress.percent)
-                    }
-                }
-                val scanResult = com.aliceincradle.launcher.runtime.GameInstallScanner.scan(tempDir)
-                when (scanResult) {
-                    is com.aliceincradle.launcher.runtime.GameScanResult.Found -> {
-                        if (finalDir.exists()) finalDir.deleteRecursively()
-                        if (!tempDir.renameTo(finalDir)) {
-                            tempDir.copyRecursively(finalDir, overwrite = true)
-                            tempDir.deleteRecursively()
-                        }
-                        com.aliceincradle.launcher.runtime.GameInstallScanner.saveActiveInstance(
-                            ctx,
-                            com.aliceincradle.launcher.runtime.InstalledGameInstance(
-                                itemId = itemId,
-                                title = item.title,
-                                installDirPath = finalDir.absolutePath,
-                                executableRelativePath = scanResult.relativePath,
-                                installedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                        _acquisitionState.value = _acquisitionState.value.copy(
-                            phase = AcquisitionPhase.READY,
-                            progressPercent = 100,
-                            statusMessage = "安装完成，已识别 ${scanResult.executableFile.name}",
-                            resolvedGameDir = finalDir
-                        )
-                    }
-                    is com.aliceincradle.launcher.runtime.GameScanResult.NotFound -> {
-                        tempDir.deleteRecursively()
-                        _acquisitionState.value = _acquisitionState.value.copy(
-                            phase = AcquisitionPhase.GAME_NOT_FOUND,
-                            statusMessage = scanResult.reason
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                tempDir.deleteRecursively()
-                _acquisitionState.value = _acquisitionState.value.copy(
-                    phase = AcquisitionPhase.EXTRACT_FAILED,
-                    statusMessage = "解压安装失败: ${e.message ?: "未知错误"}"
-                )
-            }
-        }
     }
 }

@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.bridge
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.util.Log
 import java.net.URI
 import java.net.URLDecoder
@@ -55,7 +57,7 @@ object ShortCodeRelayExtractor {
 
             null
         } catch (t: Throwable) {
-            runCatching { Log.w("AICL_RELAY", "Failed extracting short code", t) }
+            runCatching { AppLogger.w("AICL_RELAY", "Failed extracting short code", t) }
             null
         }
     }

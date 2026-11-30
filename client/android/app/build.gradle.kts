@@ -12,8 +12,8 @@ android {
         applicationId = "com.aliceincradle.launcher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 40
-        versionName = "0.1.2q"
+        versionCode = 42
+        versionName = "0.1.2r"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
