@@ -164,24 +164,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 onDownloadClick = { viewModel.triggerCatalogDownload(it) },
                 onCancelDownload = { viewModel.cancelCatalogDownload(it) },
                 onOpenDownloadedFile = { item ->
-                    val path = item.localFilePath
-                    if (!path.isNullOrBlank()) {
-                        runCatching {
-                            val file = File(path)
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file
-                            )
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "*/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "打开或安装"))
-                        }.onFailure {
-                            Toast.makeText(context, "无法打开文件：$path", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    viewModel.installOrLaunchCatalogItem(item.id)
                 },
                 onOpenCienFallback = {
                     runCatching {

@@ -276,8 +276,6 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        BrandHeaderCard(versionName = appVersionName)
-
         // 1. 外观与网络
         ElevatedCard(
             modifier = Modifier

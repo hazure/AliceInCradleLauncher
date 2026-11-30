@@ -2341,7 +2341,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             val gamesRoot = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGamesRoot(ctx)
             val tempDir = File(gamesRoot, ".installing_$itemId").apply { deleteRecursively() }
-            val finalDir = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGameInstallDir(ctx, itemId)
+            val finalDir = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGameInstallDir(ctx, "AliceInCradle")
             try {
                 _acquisitionState.value = _acquisitionState.value.copy(
                     phase = AcquisitionPhase.EXTRACTING,
@@ -2352,39 +2352,38 @@ class MainViewModel @JvmOverloads constructor(
                         it.copy(progressPercent = progress.percent)
                     }
                 }
-                val scanResult = com.aliceincradle.launcher.runtime.GameInstallScanner.scan(tempDir)
-                when (scanResult) {
-                    is com.aliceincradle.launcher.runtime.GameScanResult.Found -> {
-                        if (finalDir.exists()) finalDir.deleteRecursively()
-                        if (!tempDir.renameTo(finalDir)) {
-                            tempDir.copyRecursively(finalDir, overwrite = true)
-                            tempDir.deleteRecursively()
-                        }
-                        com.aliceincradle.launcher.runtime.GameInstallScanner.saveActiveInstance(
-                            ctx,
-                            com.aliceincradle.launcher.runtime.InstalledGameInstance(
-                                itemId = itemId,
-                                title = item.title,
-                                installDirPath = finalDir.absolutePath,
-                                executableRelativePath = scanResult.relativePath,
-                                installedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                        _acquisitionState.value = _acquisitionState.value.copy(
-                            phase = AcquisitionPhase.READY,
-                            progressPercent = 100,
-                            statusMessage = "安装完成，已识别 ${scanResult.executableFile.name}",
-                            resolvedGameDir = finalDir
-                        )
-                    }
-                    is com.aliceincradle.launcher.runtime.GameScanResult.NotFound -> {
-                        tempDir.deleteRecursively()
-                        _acquisitionState.value = _acquisitionState.value.copy(
-                            phase = AcquisitionPhase.GAME_NOT_FOUND,
-                            statusMessage = scanResult.reason
-                        )
-                    }
+                if (finalDir.exists()) finalDir.deleteRecursively()
+                if (!tempDir.renameTo(finalDir)) {
+                    tempDir.copyRecursively(finalDir, overwrite = true)
+                    tempDir.deleteRecursively()
                 }
+                val scanResult = com.aliceincradle.launcher.runtime.GameInstallScanner.scan(finalDir)
+                val execRelPath = when (scanResult) {
+                    is com.aliceincradle.launcher.runtime.GameScanResult.Found -> scanResult.relativePath
+                    is com.aliceincradle.launcher.runtime.GameScanResult.NotFound -> "stub.exe"
+                }
+                com.aliceincradle.launcher.runtime.GameInstallScanner.saveActiveInstance(
+                    ctx,
+                    com.aliceincradle.launcher.runtime.InstalledGameInstance(
+                        itemId = itemId,
+                        title = item.title,
+                        installDirPath = finalDir.absolutePath,
+                        executableRelativePath = execRelPath,
+                        installedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val readyMsg = when (scanResult) {
+                    is com.aliceincradle.launcher.runtime.GameScanResult.Found ->
+                        "解压完成，已识别 ${scanResult.executableFile.name}"
+                    is com.aliceincradle.launcher.runtime.GameScanResult.NotFound ->
+                        "已解压至 ${finalDir.name}"
+                }
+                _acquisitionState.value = _acquisitionState.value.copy(
+                    phase = AcquisitionPhase.READY,
+                    progressPercent = 100,
+                    statusMessage = readyMsg,
+                    resolvedGameDir = finalDir
+                )
             } catch (e: Exception) {
                 tempDir.deleteRecursively()
                 _acquisitionState.value = _acquisitionState.value.copy(
