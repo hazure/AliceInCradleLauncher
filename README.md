@@ -1,26 +1,16 @@
 <p align="center">
   <img src="docs/brand/Image_1796046525227_118.png" alt="AICL Logo" style="width: 100%; height: auto;" />
 </p>
-# Alice In Cradle Launcher
 
-又名：AICL、AliceInCradle手机启动器、AIC启动器、AliceInCradle启动器等
+---
+
+# AICLauncher
 
 一个面向《Alice In Cradle》此游戏的跨平台启动器，纯Kotlin编写。
 
 简单原理：Box64 --翻译→ Wine64 --调用与传入参数→ DXVK+硬件驱动 → 实现安卓端运行AIC
 
-
-（截图一 截图二 截图三）
-
-
-
 ## 功能
-
-
-
-（目前还在做，你不急我急，你急我不急）
-
-
 
 
 ## 下载与安装
@@ -58,7 +48,6 @@
 5. **条款接受**：您下载、安装或使用本软件，即视为您已阅读、理解并同意本免责声明的全部内容。
 
 如您不同意上述全部其一或者全部条款，请立即停止使用并删除本软件，本项目不会收集用户信息，请放心。
-
 
 
 ## 致谢 / Credits
