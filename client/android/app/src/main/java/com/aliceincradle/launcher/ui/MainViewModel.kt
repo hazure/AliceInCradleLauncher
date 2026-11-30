@@ -2424,11 +2424,11 @@ class MainViewModel @JvmOverloads constructor(
                     statusMessage = readyMsg,
                     resolvedGameDir = finalDir
                 )
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 tempDir.deleteRecursively()
                 _acquisitionState.value = _acquisitionState.value.copy(
                     phase = AcquisitionPhase.EXTRACT_FAILED,
-                    statusMessage = "解压安装失败: ${e.message ?: "未知错误"}"
+                    statusMessage = "解压安装失败: ${t.message ?: t::class.java.simpleName}"
                 )
             }
         }
