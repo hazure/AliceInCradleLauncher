@@ -2332,6 +2332,12 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun dismissAcquisitionDialog() {
+        _acquisitionState.value = _acquisitionState.value.copy(
+            phase = AcquisitionPhase.IDLE
+        )
+    }
+
     fun handoffAcquiredGameToInjection() {
         val dir = _acquisitionState.value.resolvedGameDir ?: return
         setInjectionGameDir(dir)

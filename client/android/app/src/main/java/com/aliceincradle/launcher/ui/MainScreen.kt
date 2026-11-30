@@ -41,7 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -65,6 +68,7 @@ import com.aliceincradle.launcher.data.DeviceInfo
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
+    val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showGameDirPicker by remember { mutableStateOf(false) }
@@ -79,6 +83,39 @@ fun MainScreen(viewModel: MainViewModel) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissInjectionSnackbar()
         }
+    }
+
+    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING ||
+        acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACT_FAILED
+    ) {
+        AlertDialog(
+            onDismissRequest = {
+                if (acquisitionState.phase != MainViewModel.AcquisitionPhase.EXTRACTING) {
+                    viewModel.dismissAcquisitionDialog()
+                }
+            },
+            title = {
+                Text(
+                    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING) "正在解压游戏本体"
+                    else "解压失败"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(acquisitionState.statusMessage.orEmpty())
+                    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                if (acquisitionState.phase != MainViewModel.AcquisitionPhase.EXTRACTING) {
+                    TextButton(onClick = { viewModel.dismissAcquisitionDialog() }) {
+                        Text("确定")
+                    }
+                }
+            }
+        )
     }
 
     Scaffold(

@@ -145,16 +145,31 @@ class SevenZArchiveExtractorProvider(
         }
         val totalBytes = archiveFile.length().coerceAtLeast(1L)
         onProgress(ExtractProgress(0, 0L, totalBytes))
-        val tempCache = File(destDir.parentFile ?: destDir, ".extract_cache_${archiveFile.nameWithoutExtension}")
-        val result = legacyExtractor.extractAtomically(
-            archiveFile = archiveFile,
-            targetDir = destDir,
-            cacheDir = tempCache,
-            filesDir = destDir.parentFile ?: destDir,
-            urlFingerprint = archiveFile.name
-        )
-        result.getOrThrow()
+        var processedBytes = 0L
+        val buffer = ByteArray(16 * 1024)
+        org.apache.commons.compress.archivers.sevenz.SevenZFile(archiveFile).use { sevenZ ->
+            var entry = sevenZ.nextEntry
+            while (entry != null) {
+                val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entry.name)
+                if (entry.isDirectory) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { out ->
+                        while (true) {
+                            val read = sevenZ.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            processedBytes += read
+                        }
+                    }
+                    val pct = ((processedBytes * 100) / totalBytes).toInt().coerceIn(1, 99)
+                    onProgress(ExtractProgress(pct, processedBytes, totalBytes))
+                }
+                entry = sevenZ.nextEntry
+            }
+        }
         ArchiveExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
-        onProgress(ExtractProgress(1, totalBytes, totalBytes))
+        onProgress(ExtractProgress(100, totalBytes, totalBytes))
     }
 }
