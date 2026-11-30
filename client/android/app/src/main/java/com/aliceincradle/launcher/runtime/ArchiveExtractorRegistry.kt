@@ -144,6 +144,7 @@ class SevenZArchiveExtractorProvider(
             throw IOException("无法创建解压目录: ${destDir.absolutePath}")
         }
         val totalBytes = archiveFile.length().coerceAtLeast(1L)
+        AiclLogger.i("AICL_7Z", "Start extract archive=${archiveFile.name} size=$totalBytes dest=${destDir.absolutePath}")
         onProgress(ExtractProgress(0, 0L, totalBytes))
         var processedBytes = 0L
         java.io.RandomAccessFile(archiveFile, "r").use { raf ->

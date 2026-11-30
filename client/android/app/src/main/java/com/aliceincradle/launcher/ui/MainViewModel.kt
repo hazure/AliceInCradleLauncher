@@ -2428,6 +2428,7 @@ class MainViewModel @JvmOverloads constructor(
                     resolvedGameDir = finalDir
                 )
             } catch (t: Throwable) {
+                com.aliceincradle.launcher.runtime.AiclLogger.e("AICL_EXTRACT", "Extract failed for itemId=$itemId", t)
                 tempDir.deleteRecursively()
                 _acquisitionState.value = _acquisitionState.value.copy(
                     phase = AcquisitionPhase.EXTRACT_FAILED,

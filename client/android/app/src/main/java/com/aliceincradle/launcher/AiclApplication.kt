@@ -13,6 +13,7 @@ import java.util.Locale
 class AiclApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.aliceincradle.launcher.runtime.AiclLogger.init(this)
         installCrashSummaryHandler()
         BrandAssets.initialize(filesDir)
         initCapabilities()
