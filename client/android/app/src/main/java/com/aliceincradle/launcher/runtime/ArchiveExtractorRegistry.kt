@@ -153,9 +153,10 @@ class SevenZArchiveExtractorProvider(
                 val totalUnpacked = (0 until itemCount).sumOf { idx ->
                     (inArchive.getProperty(idx, net.sf.sevenzipjbinding.PropID.SIZE) as? Long) ?: 0L
                 }.coerceAtLeast(totalBytes)
+                val indices = IntArray(itemCount) { it }
                 var currentOut: java.io.OutputStream? = null
                 var currentIsFolder = false
-                inArchive.extract(null, false, object : net.sf.sevenzipjbinding.IArchiveExtractCallback {
+                inArchive.extract(indices, false, object : net.sf.sevenzipjbinding.IArchiveExtractCallback {
                     override fun setTotal(total: Long) {}
                     override fun setCompleted(complete: Long) {
                         val pct = ((complete * 100) / totalUnpacked).toInt().coerceIn(1, 99)
@@ -168,8 +169,9 @@ class SevenZArchiveExtractorProvider(
                         currentOut?.close()
                         currentOut = null
                         if (extractAskMode != net.sf.sevenzipjbinding.ExtractAskMode.EXTRACT) return null
-                        val entryPath = inArchive.getStringProperty(index, net.sf.sevenzipjbinding.PropID.PATH)
+                        val rawPath = inArchive.getStringProperty(index, net.sf.sevenzipjbinding.PropID.PATH)
                             ?: return null
+                        val entryPath = rawPath.replace('\\', '/')
                         val isFolder = (inArchive.getProperty(index, net.sf.sevenzipjbinding.PropID.IS_FOLDER) as? Boolean) ?: false
                         currentIsFolder = isFolder
                         val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entryPath)
