@@ -2388,6 +2388,9 @@ class MainViewModel @JvmOverloads constructor(
                     statusMessage = "正在解压安装 ${item.title}..."
                 )
                 extractor.extract(archiveFile, tempDir) { progress ->
+                    _acquisitionState.value = _acquisitionState.value.copy(
+                        progressPercent = progress.percent
+                    )
                     updateCatalogItem(itemId) {
                         it.copy(progressPercent = progress.percent)
                     }

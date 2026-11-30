@@ -149,30 +149,55 @@ class SevenZArchiveExtractorProvider(
         java.io.RandomAccessFile(archiveFile, "r").use { raf ->
             val inStream = net.sf.sevenzipjbinding.impl.RandomAccessFileInStream(raf)
             net.sf.sevenzipjbinding.SevenZip.openInArchive(null, inStream).use { inArchive ->
-                val simple = inArchive.simpleInterface
-                for (item in simple.archiveItems) {
-                    val entryPath = item.path ?: continue
-                    val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entryPath)
-                    if (item.isFolder) {
-                        target.mkdirs()
-                        continue
+                val itemCount = inArchive.numberOfItems
+                val totalUnpacked = (0 until itemCount).sumOf { idx ->
+                    (inArchive.getProperty(idx, net.sf.sevenzipjbinding.PropID.SIZE) as? Long) ?: 0L
+                }.coerceAtLeast(totalBytes)
+                var currentOut: java.io.OutputStream? = null
+                var currentIsFolder = false
+                inArchive.extract(null, false, object : net.sf.sevenzipjbinding.IArchiveExtractCallback {
+                    override fun setTotal(total: Long) {}
+                    override fun setCompleted(complete: Long) {
+                        val pct = ((complete * 100) / totalUnpacked).toInt().coerceIn(1, 99)
+                        onProgress(ExtractProgress(pct, complete, totalUnpacked))
                     }
-                    target.parentFile?.mkdirs()
-                    target.outputStream().use { out ->
-                        val result = item.extractSlow { data ->
+                    override fun getStream(
+                        index: Int,
+                        extractAskMode: net.sf.sevenzipjbinding.ExtractAskMode
+                    ): net.sf.sevenzipjbinding.ISequentialOutStream? {
+                        currentOut?.close()
+                        currentOut = null
+                        if (extractAskMode != net.sf.sevenzipjbinding.ExtractAskMode.EXTRACT) return null
+                        val entryPath = inArchive.getStringProperty(index, net.sf.sevenzipjbinding.PropID.PATH)
+                            ?: return null
+                        val isFolder = (inArchive.getProperty(index, net.sf.sevenzipjbinding.PropID.IS_FOLDER) as? Boolean) ?: false
+                        currentIsFolder = isFolder
+                        val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entryPath)
+                        if (isFolder) {
+                            target.mkdirs()
+                            return null
+                        }
+                        target.parentFile?.mkdirs()
+                        val out = target.outputStream().buffered(64 * 1024)
+                        currentOut = out
+                        return net.sf.sevenzipjbinding.ISequentialOutStream { data ->
                             if (data != null && data.isNotEmpty()) {
                                 out.write(data)
                                 processedBytes += data.size
                             }
                             data?.size ?: 0
                         }
-                        if (result != net.sf.sevenzipjbinding.ExtractOperationResult.OK) {
-                            throw IOException("7z 解压条目失败 ($result): $entryPath")
+                    }
+                    override fun prepareOperation(extractAskMode: net.sf.sevenzipjbinding.ExtractAskMode) {}
+                    override fun setOperationResult(extractOperationResult: net.sf.sevenzipjbinding.ExtractOperationResult) {
+                        currentOut?.close()
+                        currentOut = null
+                        if (!currentIsFolder && extractOperationResult != net.sf.sevenzipjbinding.ExtractOperationResult.OK) {
+                            throw IOException("7z 解压失败: $extractOperationResult")
                         }
                     }
-                    val pct = ((processedBytes * 100) / totalBytes).toInt().coerceIn(1, 99)
-                    onProgress(ExtractProgress(pct, processedBytes, totalBytes))
-                }
+                })
+                currentOut?.close()
             }
         }
         ArchiveExtractorRegistry.stripSingleRootDirIfNeeded(destDir)

@@ -104,7 +104,15 @@ fun MainScreen(viewModel: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(acquisitionState.statusMessage.orEmpty())
                     if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        val pct = acquisitionState.progressPercent.coerceIn(0, 100)
+                        LinearProgressIndicator(
+                            progress = { pct / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "解压进度: $pct%",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             },
