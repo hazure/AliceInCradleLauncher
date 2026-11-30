@@ -12,10 +12,23 @@ android {
         applicationId = "com.aliceincradle.launcher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 34
-        versionName = "0.1.2m"
+        versionCode = 35
+        versionName = "0.1.2n"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    // Release signing is injected from the environment; absent => safe fallback to the debug key.
+    val releaseKeystorePath: String? = System.getenv("AICL_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("AICL_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("AICL_KEY_ALIAS")
+                keyPassword = System.getenv("AICL_KEY_PASSWORD")
+            }
         }
     }
 
@@ -24,6 +37,20 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
         }
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = if (releaseKeystorePath != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    lint {
+        // lint-gradle is not available in the offline cache; lintVital would block assembleRelease.
+        checkReleaseBuilds = false
     }
 
     buildFeatures {
@@ -67,7 +94,7 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.2.1")
     implementation("androidx.compose.material:material-icons-extended:1.6.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:133.0.20241209150345")
+    debugImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:133.0.20241209150345")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")
     testImplementation("androidx.test.ext:junit:1.2.1")

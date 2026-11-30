@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AICL</string>
+    <!-- Default remote components manifest URL. Empty = online component source disabled. Overridable via config/component_source.properties. -->
+    <string name="component_manifest_url" translatable="false"></string>
 </resources>

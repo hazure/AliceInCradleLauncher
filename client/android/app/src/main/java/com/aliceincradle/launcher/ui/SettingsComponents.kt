@@ -228,6 +228,7 @@ fun SettingsScreen(
     onManualVersionDraftChange: (String) -> Unit = {},
     onConfirmManualShortCode: () -> Unit = {},
     onDismissManualShortCodeDialog: () -> Unit = {},
+    moduleManagementContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -506,6 +507,9 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 模块与组件管理（由 CapabilityRegistry 元数据驱动）
+        moduleManagementContent()
 
         // 4. 维护与关于
         ElevatedCard(
