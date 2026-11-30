@@ -146,27 +146,33 @@ class SevenZArchiveExtractorProvider(
         val totalBytes = archiveFile.length().coerceAtLeast(1L)
         onProgress(ExtractProgress(0, 0L, totalBytes))
         var processedBytes = 0L
-        val buffer = ByteArray(16 * 1024)
-        org.apache.commons.compress.archivers.sevenz.SevenZFile(archiveFile).use { sevenZ ->
-            var entry = sevenZ.nextEntry
-            while (entry != null) {
-                val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entry.name)
-                if (entry.isDirectory) {
-                    target.mkdirs()
-                } else {
+        java.io.RandomAccessFile(archiveFile, "r").use { raf ->
+            val inStream = net.sf.sevenzipjbinding.impl.RandomAccessFileInStream(raf)
+            net.sf.sevenzipjbinding.SevenZip.openInArchive(null, inStream).use { inArchive ->
+                val simple = inArchive.simpleInterface
+                for (item in simple.archiveItems) {
+                    val entryPath = item.path ?: continue
+                    val target = ArchiveExtractorRegistry.validateZipSlip(destDir, entryPath)
+                    if (item.isFolder) {
+                        target.mkdirs()
+                        continue
+                    }
                     target.parentFile?.mkdirs()
                     target.outputStream().use { out ->
-                        while (true) {
-                            val read = sevenZ.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                            processedBytes += read
+                        val result = item.extractSlow { data ->
+                            if (data != null && data.isNotEmpty()) {
+                                out.write(data)
+                                processedBytes += data.size
+                            }
+                            data?.size ?: 0
+                        }
+                        if (result != net.sf.sevenzipjbinding.ExtractOperationResult.OK) {
+                            throw IOException("7z 解压条目失败 ($result): $entryPath")
                         }
                     }
                     val pct = ((processedBytes * 100) / totalBytes).toInt().coerceIn(1, 99)
                     onProgress(ExtractProgress(pct, processedBytes, totalBytes))
                 }
-                entry = sevenZ.nextEntry
             }
         }
         ArchiveExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
