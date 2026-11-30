@@ -1,18 +1,25 @@
 {
-  "resources": [
+  "schemaVersion": 2,
+  "updatedAt": "2026-12-01T00:00:00Z",
+  "items": [
     {
       "id": "aic-win-latest",
-      "title": "Alice In Cradle (Windows 版)",
-      "tags": ["游戏本体", "稳定版"],
-      "sizeLabel": "以远端实际包体为准",
-      "appName": "AIC",
-      "versionChannel": "稳定版",
-      "category": "游戏本体",
-      "isCompatibleVersion": true,
-      "isFeatured": true,
+      "name": "Alice In Cradle (Windows 版)",
+      "version": "0.30i",
+      "summary": "《Alice In Cradle》Windows 本体压缩包（通过内置浏览器或外部短码接力获取最新直链）。",
+      "category": "VANILLA_GAME",
+      "channel": "STABLE",
+      "sourceType": "OFFICIAL_WEB",
+      "originType": "ORIGINAL",
+      "license": "Proprietary",
       "author": "NanameHacha@Cicini",
-      "description": "《Alice In Cradle》Windows 本体压缩包（通过内置浏览器或外部短码接力获取最新直链）。",
-      "fileName": "AliceInCradle.7z"
+      "releaseDate": "2026-11-30",
+      "sourceUrl": "https://get.aliceincradle.dev/win/",
+      "fileName": "AliceInCradle.7z",
+      "sizeLabel": "以远端实际包体为准",
+      "tags": ["游戏本体", "稳定版"],
+      "isCompatibleVersion": true,
+      "isFeatured": true
     }
   ],
   "components": []

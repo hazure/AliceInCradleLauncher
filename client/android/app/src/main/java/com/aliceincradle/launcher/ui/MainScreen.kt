@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ElevatedCard
@@ -45,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,6 +67,7 @@ import com.aliceincradle.launcher.data.DeviceInfo
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
+    val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showGameDirPicker by remember { mutableStateOf(false) }
@@ -78,6 +81,20 @@ fun MainScreen(viewModel: MainViewModel) {
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissInjectionSnackbar()
+        }
+    }
+
+    LaunchedEffect(acquisitionState.pendingExternalUrl, acquisitionState.noticeToken) {
+        val externalUrl = acquisitionState.pendingExternalUrl
+        if (!externalUrl.isNullOrBlank()) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+                context.startActivity(intent)
+            }.onFailure { err ->
+                com.aliceincradle.launcher.logging.AppLogger.w("AICL_UI", "Failed opening netdisk/external URL", err, "url" to externalUrl)
+                Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
+            }
+            viewModel.consumePendingExternalUrl()
         }
     }
 
@@ -156,32 +173,25 @@ fun MainScreen(viewModel: MainViewModel) {
             MainTab.DOWNLOAD -> DownloadScreen(
                 state = uiState.downloadPage,
                 onQueryChange = { viewModel.updateDownloadQuery(it) },
-                onAppSelect = { viewModel.selectDownloadApp(it) },
-                onVersionSelect = { viewModel.selectDownloadVersion(it) },
-                onCategorySelect = { viewModel.selectDownloadCategory(it) },
-                onIncludeCompatibleChange = { viewModel.toggleIncludeCompatibleMods(it) },
-                onIncludeFeaturedChange = { viewModel.toggleIncludeFeaturedMods(it) },
+                onCategoryEnumSelect = { viewModel.selectCategoryFilter(it) },
+                onChannelEnumSelect = { viewModel.selectChannelFilter(it) },
+                onSourceTypeEnumSelect = { viewModel.selectSourceTypeFilter(it) },
+                onOriginTypeEnumSelect = { viewModel.selectOriginTypeFilter(it) },
                 onDownloadClick = { viewModel.triggerCatalogDownload(it) },
                 onCancelDownload = { viewModel.cancelCatalogDownload(it) },
-                onOpenDownloadedFile = { item ->
-                    val path = item.localFilePath
-                    if (!path.isNullOrBlank()) {
-                        runCatching {
-                            val file = File(path)
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file
-                            )
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "*/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "打开或查看"))
-                        }.onFailure { err ->
-                            com.aliceincradle.launcher.logging.AppLogger.w("AICL_UI", "Failed opening downloaded file", err, "path" to path)
-                            Toast.makeText(context, "无法打开文件：$path", Toast.LENGTH_SHORT).show()
-                        }
+                onOpenDownloadedFile = { item -> viewModel.installOrRouteCatalogItem(item.id) },
+                onOpenExternalUrl = { externalUrl ->
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+                        context.startActivity(intent)
+                    }.onFailure { err ->
+                        com.aliceincradle.launcher.logging.AppLogger.w(
+                            "AICL_UI",
+                            "Failed opening external URL",
+                            err,
+                            "url" to externalUrl
+                        )
+                        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onOpenCienFallback = {
@@ -378,6 +388,30 @@ fun MainScreen(viewModel: MainViewModel) {
                 onDismiss = { viewModel.onShortCodeCaptureCancelled(openManualDialog = false) }
             )
         }
+    }
+
+    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACT_FAILED) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAcquisitionDialog() },
+            title = { Text("安装/解压校验失败") },
+            text = { Text(acquisitionState.statusMessage ?: "安装校验失败") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.dismissAcquisitionDialog() }) {
+                    Text("确定")
+                }
+            }
+        )
+    } else if (acquisitionState.phase == MainViewModel.AcquisitionPhase.READY && acquisitionState.showCompletionDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAcquisitionDialog() },
+            title = { Text("安装完成") },
+            text = { Text(acquisitionState.statusMessage ?: "资源已完成验证并落盘") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.dismissAcquisitionDialog() }) {
+                    Text("确定")
+                }
+            }
+        )
     }
 }
 

@@ -1,6 +1,7 @@
 package com.aliceincradle.launcher.ui
 
-import androidx.compose.foundation.clickable
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,9 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
@@ -29,8 +30,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,34 +43,46 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.aliceincradle.launcher.data.CatalogCategory
+import com.aliceincradle.launcher.data.CatalogChannel
+import com.aliceincradle.launcher.data.CatalogOriginType
+import com.aliceincradle.launcher.data.CatalogSourceType
 import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
 import com.aliceincradle.launcher.data.DownloadFilterState
 import com.aliceincradle.launcher.data.DownloadPageState
+import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
 
 @Composable
 fun DownloadScreen(
     state: DownloadPageState,
     onQueryChange: (String) -> Unit,
-    onAppSelect: (String) -> Unit,
-    onVersionSelect: (String) -> Unit,
-    onCategorySelect: (String) -> Unit,
-    onIncludeCompatibleChange: (Boolean) -> Unit,
-    onIncludeFeaturedChange: (Boolean) -> Unit,
+    onCategoryEnumSelect: (CatalogCategory?) -> Unit,
+    onChannelEnumSelect: (CatalogChannel?) -> Unit,
+    onSourceTypeEnumSelect: (CatalogSourceType?) -> Unit,
+    onOriginTypeEnumSelect: (CatalogOriginType?) -> Unit,
     onDownloadClick: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenDownloadedFile: (DownloadCatalogItem) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onOpenCienFallback: () -> Unit,
     onRefreshCatalog: () -> Unit,
     onDetailClick: (DownloadCatalogItem) -> Unit,
@@ -83,16 +96,15 @@ fun DownloadScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DownloadFilterSection(
             filter = state.filter,
             onQueryChange = onQueryChange,
-            onAppSelect = onAppSelect,
-            onVersionSelect = onVersionSelect,
-            onCategorySelect = onCategorySelect,
-            onIncludeCompatibleChange = onIncludeCompatibleChange,
-            onIncludeFeaturedChange = onIncludeFeaturedChange
+            onCategoryEnumSelect = onCategoryEnumSelect,
+            onChannelEnumSelect = onChannelEnumSelect,
+            onSourceTypeEnumSelect = onSourceTypeEnumSelect,
+            onOriginTypeEnumSelect = onOriginTypeEnumSelect
         )
 
         Row(
@@ -226,23 +238,22 @@ fun DownloadScreen(
     state.selectedDetailItem?.let { detailItem ->
         DownloadCatalogDetailDialog(
             item = detailItem,
+            onOpenExternalUrl = onOpenExternalUrl,
             onDismiss = onDismissDetail
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadFilterSection(
     filter: DownloadFilterState,
     onQueryChange: (String) -> Unit,
-    onAppSelect: (String) -> Unit,
-    onVersionSelect: (String) -> Unit,
-    onCategorySelect: (String) -> Unit,
-    onIncludeCompatibleChange: (Boolean) -> Unit,
-    onIncludeFeaturedChange: (Boolean) -> Unit
+    onCategoryEnumSelect: (CatalogCategory?) -> Unit,
+    onChannelEnumSelect: (CatalogChannel?) -> Unit,
+    onSourceTypeEnumSelect: (CatalogSourceType?) -> Unit,
+    onOriginTypeEnumSelect: (CatalogOriginType?) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
             value = filter.query,
             onValueChange = onQueryChange,
@@ -252,7 +263,7 @@ private fun DownloadFilterSection(
             shape = RoundedCornerShape(24.dp),
             placeholder = {
                 Text(
-                    text = "按名称 / ID / 作者等搜索...",
+                    text = "按名称 / ID / 作者 / 版权 / 版本搜索...",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -266,103 +277,93 @@ private fun DownloadFilterSection(
             singleLine = true
         )
 
+        // Category filter chips (horizontally scrollable)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppDropdownButton(
-                selectedValue = filter.selectedApp,
-                options = filter.appOptions,
-                onOptionSelected = onAppSelect,
-                modifier = Modifier
-                    .weight(1.05f)
-                    .testTag("dropdown_app"),
-                leadingContent = {
-                    Surface(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .testTag("download_app_logo"),
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = "应用图标",
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                }
+            val categoryChoices: List<Pair<CatalogCategory?, String>> = listOf(
+                null to "全部",
+                CatalogCategory.VANILLA_GAME to CatalogCategory.VANILLA_GAME.label,
+                CatalogCategory.MOD to CatalogCategory.MOD.label,
+                CatalogCategory.DRIVER_PACK to CatalogCategory.DRIVER_PACK.label,
+                CatalogCategory.AICP to CatalogCategory.AICP.label,
+                CatalogCategory.MODPACK to CatalogCategory.MODPACK.label,
+                CatalogCategory.PYTHON to CatalogCategory.PYTHON.label
             )
-
-            AppDropdownButton(
-                selectedValue = filter.selectedVersion,
-                options = filter.versionOptions,
-                onOptionSelected = onVersionSelect,
-                modifier = Modifier
-                    .weight(0.9f)
-                    .testTag("dropdown_version")
-            )
-
-            AppDropdownButton(
-                selectedValue = filter.selectedCategory,
-                options = filter.categoryOptions,
-                onOptionSelected = onCategorySelect,
-                modifier = Modifier
-                    .weight(1.05f)
-                    .testTag("dropdown_category")
-            )
+            categoryChoices.forEach { (cat, label) ->
+                FilterChip(
+                    selected = filter.selectedCategoryEnum == cat,
+                    onClick = { onCategoryEnumSelect(cat) },
+                    label = { Text(text = label, maxLines = 1) },
+                    modifier = Modifier.testTag("filter_cat_${cat?.name ?: "ALL"}")
+                )
+            }
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
+        // Channel, SourceType, OriginType filters
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterCheckboxItem(
-                label = "包含已兼容版本的 Mod",
-                checked = filter.includeCompatibleMods,
-                onCheckedChange = onIncludeCompatibleChange
+            listOf(
+                null to "全部通道",
+                CatalogChannel.STABLE to CatalogChannel.STABLE.label,
+                CatalogChannel.BETA to CatalogChannel.BETA.label
+            ).forEach { (channel, label) ->
+                FilterChip(
+                    selected = filter.selectedChannelEnum == channel,
+                    onClick = { onChannelEnumSelect(channel) },
+                    label = { Text(text = label, maxLines = 1) },
+                    modifier = Modifier.testTag("filter_channel_${channel?.name ?: "ALL"}")
+                )
+            }
+
+            val sourceOptions = listOf("全部来源") + listOf(
+                CatalogSourceType.OFFICIAL_WEB,
+                CatalogSourceType.MIRROR_WEB,
+                CatalogSourceType.GITHUB,
+                CatalogSourceType.GITEE,
+                CatalogSourceType.NETDISK
+            ).map { it.label }
+            AppDropdownButton(
+                selectedValue = filter.selectedSourceTypeEnum?.label ?: "全部来源",
+                options = sourceOptions,
+                onOptionSelected = { selected ->
+                    val mapped = if (selected == "全部来源") null else CatalogSourceType.fromRaw(selected)
+                    onSourceTypeEnumSelect(mapped)
+                },
+                modifier = Modifier
+                    .width(120.dp)
+                    .testTag("dropdown_source_type"),
+                minHeight = 34.dp
             )
-            FilterCheckboxItem(
-                label = "包含精品 Mod",
-                checked = filter.includeFeaturedMods,
-                onCheckedChange = onIncludeFeaturedChange
+
+            val originOptions = listOf("全部属性", CatalogOriginType.ORIGINAL.label, CatalogOriginType.REPOST.label)
+            AppDropdownButton(
+                selectedValue = filter.selectedOriginTypeEnum?.label ?: "全部属性",
+                options = originOptions,
+                onOptionSelected = { selected ->
+                    val mapped = if (selected == "全部属性") null else CatalogOriginType.fromRaw(selected)
+                    onOriginTypeEnumSelect(mapped)
+                },
+                modifier = Modifier
+                    .width(116.dp)
+                    .testTag("dropdown_origin_type"),
+                minHeight = 34.dp
             )
         }
     }
 }
 
 @Composable
-private fun FilterCheckboxItem(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun DownloadCatalogRowCard(
+internal fun DownloadCatalogRowCard(
     item: DownloadCatalogItem,
     onDownloadClick: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
@@ -395,10 +396,10 @@ private fun DownloadCatalogRowCard(
                     .testTag("status_icon_${item.id}")
             )
 
+            // Strict no-placeholder rule: renders ONLY when explicit iconUrl loads successfully
             CatalogItemIcon(
                 iconUrl = item.iconUrl,
-                downloadUrl = item.downloadUrl,
-                fallbackText = item.logoText,
+                contentDescription = item.title,
                 size = 48.dp
             )
 
@@ -406,20 +407,54 @@ private fun DownloadCatalogRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (item.version.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = if (item.version.startsWith("v", ignoreCase = true)) item.version else "v${item.version}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                val compactMeta = buildList {
+                    add(item.categoryEnum.displayLabel(item.rawCategory))
+                    add(item.channelEnum.displayLabel(item.rawChannel))
+                    if (item.sourceTypeEnum != CatalogSourceType.UNKNOWN || item.rawSourceType.isNotBlank()) {
+                        add(item.sourceTypeEnum.displayLabel(item.rawSourceType))
+                    }
+                    if (item.originTypeEnum != CatalogOriginType.UNKNOWN || item.rawOriginType.isNotBlank()) {
+                        add(item.originTypeEnum.displayLabel(item.rawOriginType))
+                    }
+                }.distinct().joinToString(" · ")
+
                 Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = item.tags.joinToString(" · "),
+                    text = "$compactMeta · ${item.author}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
                 if (item.status == DownloadContentStatus.DOWNLOADING || item.status == DownloadContentStatus.QUEUED) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -445,6 +480,24 @@ private fun DownloadCatalogRowCard(
                         }
                     }
                 }
+                if (item.isInstalling) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { (item.installProgressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "安装中 ${item.installProgressPercent}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
                 if (item.status == DownloadContentStatus.FAILED && !item.errorMessage.isNullOrBlank()) {
                     Text(
                         text = "失败：${item.errorMessage}",
@@ -454,27 +507,34 @@ private fun DownloadCatalogRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
                 @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val canOpenDownloaded = item.status == DownloadContentStatus.DOWNLOADED && !item.localFilePath.isNullOrBlank()
-                    val actionEnabled = item.status == DownloadContentStatus.AVAILABLE ||
-                        item.status == DownloadContentStatus.FAILED ||
-                        canOpenDownloaded
-                    val actionLabel = when (item.status) {
-                        DownloadContentStatus.DOWNLOADED -> if (canOpenDownloaded) "打开/查看" else "已下载"
-                        DownloadContentStatus.QUEUED -> "排队中"
-                        DownloadContentStatus.DOWNLOADING -> "下载中 ${item.progressPercent}%"
-                        DownloadContentStatus.FAILED -> "重试"
-                        DownloadContentStatus.DISABLED -> "不可用"
-                        DownloadContentStatus.AVAILABLE -> "下载"
+                    val canInstallDownloaded = item.status == DownloadContentStatus.DOWNLOADED && !item.localFilePath.isNullOrBlank()
+                    val routeStrategy = CatalogSourceRouter.decide(item).strategy
+                    val actionEnabled = !item.isInstalling && (
+                        item.status == DownloadContentStatus.AVAILABLE ||
+                            item.status == DownloadContentStatus.FAILED ||
+                            canInstallDownloaded
+                        )
+                    val actionLabel = when {
+                        item.isInstalling -> "安装中 ${item.installProgressPercent}%"
+                        item.status == DownloadContentStatus.DOWNLOADED -> if (canInstallDownloaded) "安装/查看" else "已下载"
+                        item.status == DownloadContentStatus.QUEUED -> "排队中"
+                        item.status == DownloadContentStatus.DOWNLOADING -> "下载中 ${item.progressPercent}%"
+                        item.status == DownloadContentStatus.FAILED -> "重试"
+                        item.status == DownloadContentStatus.DISABLED -> "不可用"
+                        routeStrategy == SourceDownloadStrategy.EXTERNAL_NETDISK_PAGE ->
+                            if (item.sourceTypeEnum == CatalogSourceType.NETDISK) "前往网盘" else "前往发布页"
+                        else -> "下载"
                     }
                     OutlinedButton(
                         onClick = {
-                            if (canOpenDownloaded) {
+                            if (canInstallDownloaded) {
                                 onOpenDownloadedFile(item)
                             } else {
                                 onDownloadClick(item.id)
@@ -514,8 +574,9 @@ private fun DownloadCatalogRowCard(
 }
 
 @Composable
-private fun DownloadCatalogDetailDialog(
+internal fun DownloadCatalogDetailDialog(
     item: DownloadCatalogItem,
+    onOpenExternalUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -527,28 +588,10 @@ private fun DownloadCatalogDetailDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "ID：${item.id}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "作者：${item.author} · 大小：${item.sizeLabel}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "标签：${item.tags.joinToString(" · ")}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (item.description.isNotBlank()) {
-                    Text(
-                        text = item.description,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
+            DownloadCatalogDetailBody(
+                item = item,
+                onOpenExternalUrl = onOpenExternalUrl
+            )
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
@@ -559,40 +602,108 @@ private fun DownloadCatalogDetailDialog(
 }
 
 @Composable
+internal fun DownloadCatalogDetailBody(
+    item: DownloadCatalogItem,
+    onOpenExternalUrl: (String) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val summaryText = item.summary.ifBlank { item.description }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        DetailMetadataRow("软件 ID", item.id)
+        DetailMetadataRow("软件名称", item.title)
+        DetailMetadataRow("软件版本", item.version.ifBlank { "未标注" })
+        DetailMetadataRow("内容分类", item.categoryEnum.displayLabel(item.rawCategory))
+        DetailMetadataRow("版本通道", item.channelEnum.displayLabel(item.rawChannel))
+        DetailMetadataRow("软件来源", item.sourceTypeEnum.displayLabel(item.rawSourceType))
+        DetailMetadataRow("创作属性", item.originTypeEnum.displayLabel(item.rawOriginType))
+        if (!item.originalUrl.isNullOrBlank()) {
+            DetailMetadataRow("原始出处", item.originalUrl)
+        }
+        if (!item.repostNote.isNullOrBlank()) {
+            DetailMetadataRow("转载备注", item.repostNote)
+        }
+        DetailMetadataRow("软件版权", item.license.ifBlank { "未标注" })
+        DetailMetadataRow("作者", item.author.ifBlank { "未标注" })
+        DetailMetadataRow("发布日期", item.releaseDate.ifBlank { "未标注" })
+        DetailMetadataRow("包体大小", item.sizeLabel)
+        if (item.compatibleGameVersions.isNotEmpty()) {
+            DetailMetadataRow("兼容版本", item.compatibleGameVersions.joinToString(", "))
+        }
+        if (!item.installedPath.isNullOrBlank()) {
+            DetailMetadataRow("已安装路径", item.installedPath)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "SHA-256：${item.sha256?.ifBlank { null } ?: "未配置"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            if (!item.sha256.isNullOrBlank()) {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(item.sha256))
+                        Toast.makeText(context, "已复制 SHA-256", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("复制哈希")
+                }
+            }
+        }
+        if (summaryText.isNotBlank()) {
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        val sourcePageUrl = item.sourceUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        if (sourcePageUrl != null) {
+            OutlinedButton(
+                onClick = { onOpenExternalUrl(sourcePageUrl) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("打开来源页")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailMetadataRow(label: String, value: String) {
+    Text(
+        text = "$label：$value",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+internal fun resolveCatalogItemIconUrl(iconUrl: String?): String? =
+    iconUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+
+@Composable
 private fun CatalogItemIcon(
     iconUrl: String?,
-    downloadUrl: String,
-    fallbackText: String,
-    size: androidx.compose.ui.unit.Dp
+    contentDescription: String,
+    size: Dp
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val resolvedUrl = androidx.compose.runtime.remember(iconUrl, downloadUrl) {
-        val explicit = iconUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-        if (explicit != null) {
-            explicit
-        } else {
-            runCatching {
-                val parsed = java.net.URI(downloadUrl.trim())
-                val scheme = parsed.scheme?.lowercase()
-                val host = parsed.host
-                if ((scheme == "http" || scheme == "https") && !host.isNullOrBlank()) {
-                    "$scheme://$host/favicon.ico"
-                } else {
-                    null
-                }
-            }.getOrNull()
-        }
-    }
+    val context = LocalContext.current
+    val resolvedUrl = remember(iconUrl) { resolveCatalogItemIconUrl(iconUrl) }
+    if (resolvedUrl == null) return
 
-    var bitmap by androidx.compose.runtime.remember(resolvedUrl) {
-        androidx.compose.runtime.mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
-    }
+    var bitmap by remember(resolvedUrl) { mutableStateOf<ImageBitmap?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(resolvedUrl) {
-        if (resolvedUrl == null) {
-            bitmap = null
-            return@LaunchedEffect
-        }
         bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 val cacheDir = java.io.File(context.cacheDir, "catalog_icons").apply { mkdirs() }
@@ -628,16 +739,12 @@ private fun CatalogItemIcon(
         }
     }
 
-    val loaded = bitmap
-    if (loaded != null) {
-        androidx.compose.foundation.Image(
-            bitmap = loaded,
-            contentDescription = fallbackText,
-            modifier = Modifier
-                .size(size)
-                .clip(RoundedCornerShape(8.dp))
-        )
-    } else {
-        PlaceholderLogoBox(text = fallbackText, size = size)
-    }
+    val loaded = bitmap ?: return
+    androidx.compose.foundation.Image(
+        bitmap = loaded,
+        contentDescription = contentDescription,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+    )
 }

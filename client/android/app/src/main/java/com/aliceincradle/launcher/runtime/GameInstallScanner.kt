@@ -1,20 +1,50 @@
 package com.aliceincradle.launcher.runtime
 
 import android.content.Context
+import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import java.io.File
 import org.json.JSONObject
 
 data class LaunchTargetConfig(
     val defaultExecutableName: String = "stub.exe",
-    val maxScanDepth: Int = 3
+    val maxScanDepth: Int = 3,
+    val defaultInstallSubDir: String = CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME
 )
 
 object StoragePathProvider {
-    fun resolveGamesRoot(context: Context): File =
-        File(context.filesDir, "games").apply { mkdirs() }
+    fun resolveGameBaseRoot(context: Context): File =
+        CapabilityStoragePathProvider.resolveGameBaseDir(context)
 
-    fun resolveGameInstallDir(context: Context, itemId: String): File =
-        File(resolveGamesRoot(context), itemId)
+    fun resolveGamesRoot(context: Context): File =
+        CapabilityStoragePathProvider(context).gamesDir
+
+    fun resolveGamesRoot(baseDir: File): File =
+        CapabilityStoragePathProvider.ensureGamesRoot(baseDir)
+
+    fun resolveGameInstallDir(context: Context, subDirName: String): File =
+        File(resolveGamesRoot(context), subDirName)
+
+    fun resolveVersionedGameInstallDir(
+        baseDir: File,
+        version: String? = null,
+        tags: List<String> = emptyList(),
+        fileName: String? = null,
+        title: String? = null,
+        fallbackVersion: String? = null,
+        strippedRootDir: String? = null,
+        baseName: String = CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME
+    ): File {
+        val gamesRoot = resolveGamesRoot(baseDir)
+        val resolvedVersion = CapabilityStoragePathProvider.resolveGameVersion(
+            itemVersion = version,
+            tags = tags,
+            fileName = fileName,
+            title = title,
+            fallbackVersion = fallbackVersion,
+            strippedRootDir = strippedRootDir
+        )
+        return File(gamesRoot, "$resolvedVersion-$baseName")
+    }
 }
 
 data class InstalledGameInstance(
@@ -92,31 +122,62 @@ object GameInstallScanner {
         }.getOrNull()
     }
 
+    fun clearActiveInstance(context: Context, installDirPath: String? = null) {
+        val file = File(context.filesDir, "active_game_instance.json")
+        if (!file.isFile) return
+        if (installDirPath == null) {
+            file.delete()
+            return
+        }
+        val current = loadActiveInstance(context)
+        if (current == null || current.installDirPath == installDirPath) {
+            file.delete()
+        }
+    }
+
     /**
-     * Reconciles disk state for the default game install directory ("AliceInCradle")
+     * Reconciles disk state under `Games/` for `<Version>-AliceInCradle` (or legacy `AliceInCradle`)
      * so that app updates or cleared preferences never lose an existing installation.
      */
     fun reconcileInstalledGame(
         context: Context,
-        defaultSubDir: String = "AliceInCradle",
+        defaultSubDir: String = CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME,
         config: LaunchTargetConfig = LaunchTargetConfig()
     ): InstalledGameInstance? {
         return runCatching {
-            val installDir = StoragePathProvider.resolveGameInstallDir(context, defaultSubDir)
-            if (!installDir.isDirectory || installDir.listFiles().isNullOrEmpty()) {
-                return@runCatching loadActiveInstance(context)?.takeIf {
-                    File(it.installDirPath).isDirectory && !File(it.installDirPath).listFiles().isNullOrEmpty()
-                }
+            val gamesRoot = StoragePathProvider.resolveGamesRoot(context)
+            val fallbackInternalGamesRoot = File(context.filesDir, CapabilityStoragePathProvider.GAMES_DIR)
+            val candidateRoots = listOf(gamesRoot, fallbackInternalGamesRoot)
+                .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+            val existing = loadActiveInstance(context)
+            val existingDir = existing?.installDirPath?.let(::File)?.takeIf {
+                it.isDirectory && !it.listFiles().isNullOrEmpty()
             }
+            val candidateDirs = candidateRoots.flatMap { root ->
+                if (!root.isDirectory) emptyList()
+                else root.listFiles()
+                    ?.filter { child ->
+                        child.isDirectory &&
+                            !child.name.startsWith(".") &&
+                            (child.name.endsWith("-$defaultSubDir") || child.name == defaultSubDir) &&
+                            !child.listFiles().isNullOrEmpty()
+                    }
+                    ?.sortedByDescending { it.lastModified() }
+                    .orEmpty()
+            }
+
+            val installDir = candidateDirs.firstOrNull() ?: existingDir
+                ?: return@runCatching null
+
             val scanResult = scan(installDir, config)
             val execRel = when (scanResult) {
                 is GameScanResult.Found -> scanResult.relativePath
                 is GameScanResult.NotFound -> config.defaultExecutableName
             }
-            val existing = loadActiveInstance(context)
             val instance = InstalledGameInstance(
-                itemId = existing?.itemId?.takeIf { it.isNotBlank() } ?: defaultSubDir,
-                title = existing?.title?.takeIf { it.isNotBlank() } ?: defaultSubDir,
+                itemId = existing?.itemId?.takeIf { it.isNotBlank() } ?: installDir.name,
+                title = existing?.title?.takeIf { it.isNotBlank() } ?: installDir.name,
                 installDirPath = installDir.absolutePath,
                 executableRelativePath = execRel,
                 installedAtMs = existing?.installedAtMs?.takeIf { it > 0L } ?: System.currentTimeMillis()

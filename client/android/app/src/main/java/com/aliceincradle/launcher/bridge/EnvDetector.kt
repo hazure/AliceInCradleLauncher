@@ -131,11 +131,25 @@ class EnvDetector(
         if (context != null) {
             try {
                 context.getExternalFilesDir(null)?.let { extRoot ->
+                    val extGamesRoot = File(extRoot, "Games")
+                    if (extGamesRoot.isDirectory) {
+                        extGamesRoot.listFiles()
+                            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                            ?.sortedByDescending { it.lastModified() }
+                            ?.forEach { candidateDirs.add(it) }
+                    }
                     candidateDirs.add(File(extRoot, "AliceInCradle"))
                     candidateDirs.add(File(extRoot, "game"))
                     candidateDirs.add(extRoot)
                 }
                 context.filesDir?.let { filesRoot ->
+                    val internalGamesRoot = File(filesRoot, "Games")
+                    if (internalGamesRoot.isDirectory) {
+                        internalGamesRoot.listFiles()
+                            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                            ?.sortedByDescending { it.lastModified() }
+                            ?.forEach { candidateDirs.add(it) }
+                    }
                     candidateDirs.add(File(filesRoot, "AliceInCradle"))
                     candidateDirs.add(File(filesRoot, "game"))
                 }
