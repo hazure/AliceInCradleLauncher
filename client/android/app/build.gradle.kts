@@ -95,6 +95,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.6.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.apache.commons:commons-compress:1.21")
+    implementation("org.tukaani:xz:1.9")
     debugImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:133.0.20241209150345")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")
