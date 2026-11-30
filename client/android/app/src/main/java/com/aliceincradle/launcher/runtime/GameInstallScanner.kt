@@ -91,4 +91,58 @@ object GameInstallScanner {
             ).takeIf { it.itemId.isNotBlank() && it.executableRelativePath.isNotBlank() }
         }.getOrNull()
     }
+
+    /**
+     * Reconciles disk state for the default game install directory ("AliceInCradle")
+     * so that app updates or cleared preferences never lose an existing installation.
+     */
+    fun reconcileInstalledGame(
+        context: Context,
+        defaultSubDir: String = "AliceInCradle",
+        config: LaunchTargetConfig = LaunchTargetConfig()
+    ): InstalledGameInstance? {
+        return runCatching {
+            val installDir = StoragePathProvider.resolveGameInstallDir(context, defaultSubDir)
+            if (!installDir.isDirectory || installDir.listFiles().isNullOrEmpty()) {
+                return@runCatching loadActiveInstance(context)?.takeIf {
+                    File(it.installDirPath).isDirectory && !File(it.installDirPath).listFiles().isNullOrEmpty()
+                }
+            }
+            val scanResult = scan(installDir, config)
+            val execRel = when (scanResult) {
+                is GameScanResult.Found -> scanResult.relativePath
+                is GameScanResult.NotFound -> config.defaultExecutableName
+            }
+            val existing = loadActiveInstance(context)
+            val instance = InstalledGameInstance(
+                itemId = existing?.itemId?.takeIf { it.isNotBlank() } ?: defaultSubDir,
+                title = existing?.title?.takeIf { it.isNotBlank() } ?: defaultSubDir,
+                installDirPath = installDir.absolutePath,
+                executableRelativePath = execRel,
+                installedAtMs = existing?.installedAtMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+            saveActiveInstance(context, instance)
+            instance
+        }.getOrNull()
+    }
+
+    /**
+     * Scans [downloadDir] for completed (non-.part) archive files matching game packages
+     * when catalog itemIds or filenames shift across app/catalog updates.
+     */
+    fun findFallbackArchive(downloadDir: File?, expectedFileName: String): File? {
+        if (downloadDir == null || !downloadDir.isDirectory) return null
+        return runCatching {
+            val exact = File(downloadDir, expectedFileName)
+            if (exact.isFile && exact.length() > 0L) return@runCatching exact
+            val candidates = downloadDir.listFiles()?.filter { file ->
+                file.isFile &&
+                    file.length() > 0L &&
+                    !file.name.endsWith(".part", ignoreCase = true) &&
+                    (file.name.endsWith(".7z", ignoreCase = true) || file.name.endsWith(".zip", ignoreCase = true))
+            }.orEmpty()
+            candidates.firstOrNull { it.name.contains("AliceInCradle", ignoreCase = true) }
+                ?: candidates.maxByOrNull { it.lastModified() }
+        }.getOrNull()
+    }
 }

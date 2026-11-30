@@ -253,15 +253,48 @@ class MainViewModel @JvmOverloads constructor(
             val result = catalogFetcher.fetchCatalog(downloadDir)
             val elapsedSec = (System.currentTimeMillis() - startMs).coerceAtLeast(1L) / 1000.0
             result.onSuccess { fetched ->
+                val reconciledItems = fetched.map { item ->
+                    if (item.status != DownloadContentStatus.DOWNLOADED &&
+                        item.localFilePath.isNullOrBlank() &&
+                        (item.fileName.endsWith(".7z", ignoreCase = true) || item.fileName.endsWith(".zip", ignoreCase = true))
+                    ) {
+                        val fallback = com.aliceincradle.launcher.runtime.GameInstallScanner.findFallbackArchive(
+                            downloadDir,
+                            item.fileName
+                        )
+                        if (fallback != null) {
+                            item.copy(
+                                status = DownloadContentStatus.DOWNLOADED,
+                                progressPercent = 100,
+                                localFilePath = fallback.absolutePath
+                            )
+                        } else {
+                            item
+                        }
+                    } else {
+                        item
+                    }
+                }
+                appContext?.let { ctx ->
+                    val reconciledGame = com.aliceincradle.launcher.runtime.GameInstallScanner.reconcileInstalledGame(ctx)
+                    if (reconciledGame != null) {
+                        _acquisitionState.value = _acquisitionState.value.copy(
+                            phase = AcquisitionPhase.READY,
+                            progressPercent = 100,
+                            statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
+                            resolvedGameDir = File(reconciledGame.installDirPath)
+                        )
+                    }
+                }
                 _uiState.update { state ->
-                    val filtered = DownloadCatalogFilter.filterItems(fetched, state.downloadPage.filter)
+                    val filtered = DownloadCatalogFilter.filterItems(reconciledItems, state.downloadPage.filter)
                     state.copy(
                         downloadPage = state.downloadPage.copy(
-                            allItems = fetched,
+                            allItems = reconciledItems,
                             items = filtered,
                             isLoadingCatalog = false,
                             catalogError = null,
-                            statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", fetched.size, elapsedSec)
+                            statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", reconciledItems.size, elapsedSec)
                         )
                     )
                 }
