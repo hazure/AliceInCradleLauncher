@@ -169,21 +169,12 @@ fun PlaceholderLogoBox(
     size: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.size(size),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1
-            )
-        }
-    }
+    BrandLogoImage(
+        size = size,
+        modifier = modifier,
+        contentDescription = text,
+        usePlaceholder = true
+    )
 }
 
 @Composable
