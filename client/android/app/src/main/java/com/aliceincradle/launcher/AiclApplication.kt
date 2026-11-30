@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.app.Application
 import android.util.Log
 import com.aliceincradle.launcher.brand.BrandAssets
@@ -13,7 +15,8 @@ import java.util.Locale
 class AiclApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        com.aliceincradle.launcher.runtime.AiclLogger.init(this)
+        com.aliceincradle.launcher.logging.AppLogger.init(this)
+        com.aliceincradle.launcher.logging.CrashCaptureHandler.install(this)
         installCrashSummaryHandler()
         BrandAssets.initialize(filesDir)
         initCapabilities()
@@ -24,7 +27,7 @@ class AiclApplication : Application() {
             AppCapabilities.initialize(this, EditionBootstrapFactory.create())
             AppCapabilities.componentManager?.requestRestore()
         } catch (t: Exception) {
-            Log.e("AICL_CAPABILITY", "Capability bootstrap failed; falling back to relay-only", t)
+            AppLogger.e("AICL_CAPABILITY", "Capability bootstrap failed; falling back to relay-only", t)
         }
     }
 
@@ -51,7 +54,7 @@ class AiclApplication : Application() {
                 }
                 File(diagDir, "last_crash_summary.txt").writeText(summary, Charsets.UTF_8)
             } catch (t: Throwable) {
-                Log.e("AICL_CRASH", "Failed to persist crash summary", t)
+                AppLogger.e("AICL_CRASH", "Failed to persist crash summary", t)
             }
             previousHandler?.uncaughtException(thread, throwable)
         }

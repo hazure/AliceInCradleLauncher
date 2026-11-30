@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.bridge
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.Context
 import android.util.Log
 import com.aliceincradle.launcher.data.SafeProbeIo
@@ -135,7 +137,7 @@ class GameSourceResolver(
         fetchShortLinkRedirect(shortUrl)
     },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val pipelineLogger: (String) -> Unit = { msg -> runCatching { Log.i(TAG, msg) } }
+    private val pipelineLogger: (String) -> Unit = { msg -> runCatching { AppLogger.i(TAG, msg) } }
 ) {
     @Volatile
     private var metadataCache: CachedMetadata? = null
@@ -296,7 +298,7 @@ class GameSourceResolver(
         }
 
         private fun logPipeline(message: String) {
-            runCatching { Log.i(TAG, message) }
+            runCatching { AppLogger.i(TAG, message) }
         }
 
         private suspend fun fetchDirectFromOfficial(): GameSource? = withContext(Dispatchers.IO) {

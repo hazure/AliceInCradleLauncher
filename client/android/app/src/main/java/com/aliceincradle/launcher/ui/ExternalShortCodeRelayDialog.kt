@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.ui
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -71,7 +73,7 @@ fun ExternalShortCodeRelayDialog(
                 ?.getItemAt(0)?.coerceToText(context)?.toString()
             stateMachine.onResumeClipboardText(clipText)
         } catch (t: Throwable) {
-            Log.w("AICL_RELAY", "Failed reading clipboard", t)
+            AppLogger.w("AICL_RELAY", "Failed reading clipboard", t)
         }
     }
 
@@ -117,7 +119,7 @@ fun ExternalShortCodeRelayDialog(
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("AICL Official URL", GameSourceResolver.OFFICIAL_WIN_URL))
                         } catch (t: Throwable) {
-                            Log.w("AICL_RELAY", "Failed copying official URL", t)
+                            AppLogger.w("AICL_RELAY", "Failed copying official URL", t)
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

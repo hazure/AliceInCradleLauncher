@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.ui
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -8,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +44,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -245,7 +253,7 @@ fun SettingsScreen(
             }
             pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "unknown"
         } catch (e: Exception) {
-            Log.e("SettingsTab", "Failed to read package versionName", e)
+            AppLogger.e("SettingsTab", "Failed to read package versionName", e)
             "unknown"
         }
     }
@@ -598,6 +606,8 @@ fun SettingsScreen(
             }
         }
 
+        DiagnosticsLoggingCard(context = context)
+
         // 5. 开发者选项（彩蛋解锁）
         if (state.isDevModeUnlocked) {
             ElevatedCard(
@@ -849,6 +859,164 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = onDismissManualShortCodeDialog) {
                     Text(text = "取消")
+                }
+            }
+        )
+    }
+}
+
+
+@Composable
+private fun DiagnosticsLoggingCard(context: android.content.Context) {
+    var config by remember { mutableStateOf(com.aliceincradle.launcher.logging.AppLogger.config) }
+    var showPreviewDialog by remember { mutableStateOf(false) }
+    var previewFilter by remember { mutableStateOf(com.aliceincradle.launcher.logging.LogLevel.INFO) }
+    val levelOptions = listOf("DEBUG", "INFO", "WARN", "ERROR")
+
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_card_diagnostics_logging")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "诊断与日志",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            SettingsDropdownItem(
+                title = "最低日志级别",
+                selectedValue = config.minLevel.label,
+                options = levelOptions,
+                onOptionSelected = { selected ->
+                    val updated = config.copy(
+                        minLevel = com.aliceincradle.launcher.logging.LogLevel.fromLabel(selected)
+                    )
+                    config = updated
+                    com.aliceincradle.launcher.logging.AppLogger.applyConfig(updated)
+                    com.aliceincradle.launcher.logging.LoggingConfigStore.save(context, updated)
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("启用文件滚动落盘", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = config.fileLoggingEnabled,
+                    onCheckedChange = { checked ->
+                        val updated = config.copy(fileLoggingEnabled = checked)
+                        config = updated
+                        com.aliceincradle.launcher.logging.AppLogger.applyConfig(updated)
+                        com.aliceincradle.launcher.logging.LoggingConfigStore.save(context, updated)
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showPreviewDialog = true },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("查看近期日志", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val file = com.aliceincradle.launcher.logging.LogExportHelper.exportDiagnosticBundle(context)
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                            val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(share, "导出诊断日志"))
+                        }.onFailure {
+                            android.widget.Toast.makeText(context, "导出失败: ${it.message}", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("一键导出", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            TextButton(
+                onClick = {
+                    com.aliceincradle.launcher.logging.AppLogger.clearAllLogs()
+                    android.widget.Toast.makeText(context, "已清理日志", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text("清理日志")
+            }
+        }
+    }
+
+    if (showPreviewDialog) {
+        val records = remember(showPreviewDialog, previewFilter) {
+            com.aliceincradle.launcher.logging.AppLogger.ringBufferSink.snapshot(minLevel = previewFilter, limit = 150)
+        }
+        val previewText = remember(records) {
+            if (records.isEmpty()) "暂无日志记录" else records.joinToString("\n") { it.formattedLine }
+        }
+        AlertDialog(
+            onDismissRequest = { showPreviewDialog = false },
+            title = { Text("近期日志 (${records.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            com.aliceincradle.launcher.logging.LogLevel.DEBUG,
+                            com.aliceincradle.launcher.logging.LogLevel.INFO,
+                            com.aliceincradle.launcher.logging.LogLevel.WARN,
+                            com.aliceincradle.launcher.logging.LogLevel.ERROR
+                        ).forEach { lvl ->
+                            FilterChip(
+                                selected = previewFilter == lvl,
+                                onClick = { previewFilter = lvl },
+                                label = { Text(lvl.label) }
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = previewText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("AICL Logs", previewText))
+                        android.widget.Toast.makeText(context, "已复制到剪贴板", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("复制")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPreviewDialog = false }) {
+                    Text("关闭")
                 }
             }
         )

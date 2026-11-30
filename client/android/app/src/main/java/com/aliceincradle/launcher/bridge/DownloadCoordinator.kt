@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.bridge
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.util.Log
 
 sealed class ResolveOutcome {
@@ -26,7 +28,7 @@ sealed class ResolveOutcome {
 class DownloadCoordinator(
     private val resolver: GameSourceResolver,
     private val shortCodeStore: ShortCodeCacheStore,
-    private val pipelineLogger: (String) -> Unit = { msg -> runCatching { Log.i("AICL_PIPELINE", msg) } }
+    private val pipelineLogger: (String) -> Unit = { msg -> runCatching { AppLogger.i("AICL_PIPELINE", msg) } }
 ) {
     suspend fun start(
         expectedVersion: String? = null,

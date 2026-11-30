@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.data
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.util.Log
 import java.io.File
 import java.io.IOException
@@ -7,7 +9,7 @@ import java.io.IOException
 internal object SafeProbeIo {
     fun warn(tag: String, message: String, throwable: Throwable? = null) {
         try {
-            if (throwable != null) Log.w(tag, message, throwable) else Log.w(tag, message)
+            if (throwable != null) AppLogger.w(tag, message, throwable) else AppLogger.w(tag, message)
         } catch (e: RuntimeException) {
             System.err.println("[$tag] WARN: $message (${throwable?.message ?: e.message})")
         }
@@ -15,7 +17,7 @@ internal object SafeProbeIo {
 
     fun debug(tag: String, message: String) {
         try {
-            Log.d(tag, message)
+            AppLogger.d(tag, message)
         } catch (e: RuntimeException) {
             System.err.println("[$tag] DEBUG: $message (${e.message})")
         }

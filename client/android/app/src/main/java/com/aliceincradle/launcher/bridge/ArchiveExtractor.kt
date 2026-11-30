@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.bridge
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.util.Log
 import com.aliceincradle.launcher.data.SafeProbeIo
 import java.io.File
@@ -111,7 +113,7 @@ class ArchiveExtractor(
     ): Result<File> {
         val startMs = System.currentTimeMillis()
         val container = detectContainer(archiveFile)
-        runCatching { Log.i(TAG, "EXTRACTING start container=$container fp=$urlFingerprint") }
+        runCatching { AppLogger.i(TAG, "EXTRACTING start container=$container fp=$urlFingerprint") }
 
         val tempDir = File(cacheDir, "extract_tmp_${System.currentTimeMillis()}")
         val checkpointFile = File(cacheDir, EXTRACT_CHECKPOINT_FILE)
@@ -203,7 +205,7 @@ class ArchiveExtractor(
                 Charsets.UTF_8
             )
             checkpointFile.delete()
-            runCatching { Log.i(TAG, "EXTRACTING ok elapsedMs=${System.currentTimeMillis() - startMs}") }
+            runCatching { AppLogger.i(TAG, "EXTRACTING ok elapsedMs=${System.currentTimeMillis() - startMs}") }
             Result.success(targetDir)
         } catch (e: SecurityException) {
             SafeProbeIo.warn(TAG, "Permission denied extracting archive", e)

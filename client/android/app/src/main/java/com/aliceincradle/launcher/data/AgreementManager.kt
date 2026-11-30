@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.data
 
+import com.aliceincradle.launcher.logging.AppLogger
+
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +26,7 @@ class AgreementManager(context: Context) {
             prefs.edit().putBoolean(KEY_AGREED, true).apply()
             _isAgreed.value = true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to persist agreement state", e)
+            AppLogger.e(TAG, "Failed to persist agreement state", e)
         }
     }
 
@@ -32,7 +34,7 @@ class AgreementManager(context: Context) {
         return try {
             prefs.getBoolean(KEY_AGREED, false)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to read agreement state", e)
+            AppLogger.e(TAG, "Failed to read agreement state", e)
             false
         }
     }
