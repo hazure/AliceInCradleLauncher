@@ -34,7 +34,7 @@ interface RuntimeModule {
 
 data class CaptureCallbacks(
     val onCaptured: (shortCode: String, fileName: String) -> Unit,
-    val onDirectDownloadUrl: (url: String, fileName: String) -> Unit,
+    val onDirectDownloadUrl: (url: String, fileName: String, preOpenedStream: java.io.InputStream?, contentLength: Long) -> Unit,
     val onFallbackExternalRelay: () -> Unit,
     val onFallbackManual: () -> Unit,
     val onDismiss: () -> Unit

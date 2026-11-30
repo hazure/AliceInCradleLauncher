@@ -41,8 +41,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -391,7 +395,12 @@ private fun DownloadCatalogRowCard(
                     .testTag("status_icon_${item.id}")
             )
 
-            PlaceholderLogoBox(text = item.logoText, size = 48.dp)
+            CatalogItemIcon(
+                iconUrl = item.iconUrl,
+                downloadUrl = item.downloadUrl,
+                fallbackText = item.logoText,
+                size = 48.dp
+            )
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -547,4 +556,88 @@ private fun DownloadCatalogDetailDialog(
             }
         }
     )
+}
+
+@Composable
+private fun CatalogItemIcon(
+    iconUrl: String?,
+    downloadUrl: String,
+    fallbackText: String,
+    size: androidx.compose.ui.unit.Dp
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val resolvedUrl = androidx.compose.runtime.remember(iconUrl, downloadUrl) {
+        val explicit = iconUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        if (explicit != null) {
+            explicit
+        } else {
+            runCatching {
+                val parsed = java.net.URI(downloadUrl.trim())
+                val scheme = parsed.scheme?.lowercase()
+                val host = parsed.host
+                if ((scheme == "http" || scheme == "https") && !host.isNullOrBlank()) {
+                    "$scheme://$host/favicon.ico"
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+    }
+
+    var bitmap by androidx.compose.runtime.remember(resolvedUrl) {
+        androidx.compose.runtime.mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(resolvedUrl) {
+        if (resolvedUrl == null) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val cacheDir = java.io.File(context.cacheDir, "catalog_icons").apply { mkdirs() }
+                val hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(resolvedUrl.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                val cacheFile = java.io.File(cacheDir, "$hash.img")
+                val bytes = if (cacheFile.exists() && cacheFile.length() > 0L) {
+                    cacheFile.readBytes()
+                } else {
+                    val conn = (java.net.URL(resolvedUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        instanceFollowRedirects = true
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { it.readBytes() }.also { downloaded ->
+                                if (downloaded.isNotEmpty()) {
+                                    runCatching { cacheFile.writeBytes(downloaded) }
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    ?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        androidx.compose.foundation.Image(
+            bitmap = loaded,
+            contentDescription = fallbackText,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(8.dp))
+        )
+    } else {
+        PlaceholderLogoBox(text = fallbackText, size = size)
+    }
 }

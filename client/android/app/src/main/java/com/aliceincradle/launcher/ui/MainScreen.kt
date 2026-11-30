@@ -362,7 +362,9 @@ fun MainScreen(viewModel: MainViewModel) {
             captureProvider.CaptureContent(
                 CaptureCallbacks(
                     onCaptured = { code, fileName -> viewModel.onShortCodeCaptured(code, fileName) },
-                    onDirectDownloadUrl = { url, fileName -> viewModel.onDirectDownloadUrlCaptured(url, fileName) },
+                    onDirectDownloadUrl = { url, fileName, stream, len ->
+                        viewModel.onDirectDownloadUrlCaptured(url, fileName, stream, len)
+                    },
                     onFallbackExternalRelay = { useExternalRelayFallback = true },
                     onFallbackManual = { viewModel.onShortCodeCaptureCancelled(openManualDialog = true) },
                     onDismiss = { viewModel.onShortCodeCaptureCancelled(openManualDialog = false) }

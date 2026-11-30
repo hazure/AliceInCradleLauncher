@@ -55,7 +55,7 @@ private class GeckoRefHolder<T>(var ref: T? = null)
 @Composable
 fun GeckoCaptureDialog(
     onCaptured: (shortCode: String, fileName: String) -> Unit,
-    onDirectDownloadUrl: (url: String, fileName: String) -> Unit,
+    onDirectDownloadUrl: (url: String, fileName: String, preOpenedStream: java.io.InputStream?, contentLength: Long) -> Unit,
     onFallbackExternalRelay: () -> Unit,
     onFallbackManual: () -> Unit,
     onDismiss: () -> Unit
@@ -257,11 +257,16 @@ fun GeckoCaptureDialog(
                                                 session: GeckoSession,
                                                 response: WebResponse
                                             ) {
+                                                var handedOffStream = false
                                                 try {
                                                     val uri = response.uri
                                                     val contentDisp = response.headers.entries
                                                         .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
                                                         ?.value
+                                                    val contentLength = response.headers.entries
+                                                        .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+                                                        ?.value
+                                                        ?.toLongOrNull() ?: -1L
                                                     val fileName = GeckoDesktopIdentity.extractFileNameFromContentDisposition(
                                                         contentDisposition = contentDisp,
                                                         fallbackUrl = uri
@@ -271,16 +276,22 @@ fun GeckoCaptureDialog(
                                                         !disposed.get() &&
                                                         completed.compareAndSet(false, true)
                                                     ) {
+                                                        val bodyStream = response.body
+                                                        handedOffStream = bodyStream != null
                                                         mainHandler.post {
                                                             if (!disposed.get()) {
-                                                                onDirectDownloadUrl(uri, fileName)
+                                                                onDirectDownloadUrl(uri, fileName, bodyStream, contentLength)
+                                                            } else {
+                                                                runCatching { bodyStream?.close() }
                                                             }
                                                         }
                                                     }
                                                 } catch (t: Throwable) {
                                                     Log.e("AICL_GECKO", "Failed handling Gecko onExternalResponse", t)
                                                 } finally {
-                                                    runCatching { response.body?.close() }
+                                                    if (!handedOffStream) {
+                                                        runCatching { response.body?.close() }
+                                                    }
                                                 }
                                             }
                                         }
