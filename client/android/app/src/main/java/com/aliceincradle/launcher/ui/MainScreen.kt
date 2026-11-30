@@ -41,10 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -68,7 +65,6 @@ import com.aliceincradle.launcher.data.DeviceInfo
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
-    val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showGameDirPicker by remember { mutableStateOf(false) }
@@ -83,47 +79,6 @@ fun MainScreen(viewModel: MainViewModel) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissInjectionSnackbar()
         }
-    }
-
-    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING ||
-        acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACT_FAILED
-    ) {
-        AlertDialog(
-            onDismissRequest = {
-                if (acquisitionState.phase != MainViewModel.AcquisitionPhase.EXTRACTING) {
-                    viewModel.dismissAcquisitionDialog()
-                }
-            },
-            title = {
-                Text(
-                    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING) "正在解压游戏本体"
-                    else "解压失败"
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(acquisitionState.statusMessage.orEmpty())
-                    if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACTING) {
-                        val pct = acquisitionState.progressPercent.coerceIn(0, 100)
-                        LinearProgressIndicator(
-                            progress = { pct / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "解压进度: $pct%",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (acquisitionState.phase != MainViewModel.AcquisitionPhase.EXTRACTING) {
-                    TextButton(onClick = { viewModel.dismissAcquisitionDialog() }) {
-                        Text("确定")
-                    }
-                }
-            }
-        )
     }
 
     Scaffold(
@@ -209,7 +164,25 @@ fun MainScreen(viewModel: MainViewModel) {
                 onDownloadClick = { viewModel.triggerCatalogDownload(it) },
                 onCancelDownload = { viewModel.cancelCatalogDownload(it) },
                 onOpenDownloadedFile = { item ->
-                    viewModel.installOrLaunchCatalogItem(item.id)
+                    val path = item.localFilePath
+                    if (!path.isNullOrBlank()) {
+                        runCatching {
+                            val file = File(path)
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "*/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "打开或查看"))
+                        }.onFailure { err ->
+                            com.aliceincradle.launcher.logging.AppLogger.w("AICL_UI", "Failed opening downloaded file", err, "path" to path)
+                            Toast.makeText(context, "无法打开文件：$path", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 onOpenCienFallback = {
                     runCatching {

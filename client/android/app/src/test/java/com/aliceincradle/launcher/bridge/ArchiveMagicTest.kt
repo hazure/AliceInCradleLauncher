@@ -22,9 +22,9 @@ class ArchiveMagicTest {
             writeBytes(byteArrayOf(0x01, 0x02, 0x03, 0x04))
         }
 
-        val extractor = ArchiveExtractor()
-        assertEquals(ArchiveContainer.SEVEN_Z, extractor.detectContainer(fakeZipActually7z))
-        assertEquals(ArchiveContainer.ZIP, extractor.detectContainer(fake7zActuallyZip))
-        assertEquals(ArchiveContainer.UNKNOWN, extractor.detectContainer(unknown))
+        val detector = ArchiveMagicDetector()
+        assertEquals(ArchiveContainer.SEVEN_Z, detector.detectContainer(fakeZipActually7z))
+        assertEquals(ArchiveContainer.ZIP, detector.detectContainer(fake7zActuallyZip))
+        assertEquals(ArchiveContainer.UNKNOWN, detector.detectContainer(unknown))
     }
 }

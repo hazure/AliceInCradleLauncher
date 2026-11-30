@@ -6,7 +6,7 @@ import android.content.Context
 import android.os.Environment
 import android.util.Log
 import com.aliceincradle.launcher.bridge.ArchiveContainer
-import com.aliceincradle.launcher.bridge.ArchiveExtractor
+import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
 import com.aliceincradle.launcher.bridge.GameSourceResolver
 import java.io.File
 import java.io.FileInputStream
@@ -523,10 +523,10 @@ class DownloadQueueManager(
             destFile: File,
             expectedSha256: String?,
             fp: String,
-            extractor: ArchiveExtractor = ArchiveExtractor()
+            magicDetector: ArchiveMagicDetector = ArchiveMagicDetector()
         ): Result<File> {
             return runCatching {
-                val container = extractor.detectContainer(partFile)
+                val container = magicDetector.detectContainer(partFile)
                 runCatching {
                     AppLogger.i(
                         "AICL_PIPELINE",
