@@ -28,6 +28,7 @@ class BrandAssetProviderTest {
 
     private val knownValidValidator: (android.content.res.Resources, Int) -> Boolean = { _, resId ->
         resId == R.drawable.ic_brand_logo ||
+            resId == R.drawable.ic_brand_logo_light ||
             resId == R.drawable.ic_stat_aicl ||
             resId == R.drawable.ic_brand_placeholder
     }
@@ -38,13 +39,14 @@ class BrandAssetProviderTest {
         val res = context.resources
         assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(res))
         assertEquals(R.drawable.ic_stat_aicl, provider.resolveNotificationIconRes(res))
+        assertEquals(R.drawable.ic_brand_logo_light, provider.resolveLogoRes(res, light = true))
     }
 
     @Test
     fun invalidPackResourceDegradesToDefaultThenSafePlaceholder() {
         val provider = BrandAssetProvider(resourceValidator = knownValidValidator)
         val res = context.resources
-        provider.registerPack(BrandAssetPack("broken", "Broken", 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f))
+        provider.registerPack(BrandAssetPack("broken", "Broken", 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f))
         assertTrue(provider.setActivePack("broken"))
         assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(res))
 
@@ -56,7 +58,7 @@ class BrandAssetProviderTest {
     @Test
     fun packCanBeSwitchedAndExited() {
         val provider = BrandAssetProvider(resourceValidator = knownValidValidator)
-        provider.registerPack(BrandAssetPack("alt", "Alt", R.drawable.ic_brand_placeholder, R.drawable.ic_brand_placeholder, R.drawable.ic_stat_aicl))
+        provider.registerPack(BrandAssetPack("alt", "Alt", R.drawable.ic_brand_placeholder, R.drawable.ic_brand_placeholder, R.drawable.ic_brand_placeholder, R.drawable.ic_stat_aicl))
         assertTrue(provider.setActivePack("alt"))
         assertEquals(R.drawable.ic_brand_placeholder, provider.resolveLogoRes(context.resources))
         assertTrue(provider.unregisterPack("alt"))

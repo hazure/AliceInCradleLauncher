@@ -48,16 +48,17 @@ class BrandIconPixelTest {
         assertEquals(1152, splash.width)
         assertEquals(1152, splash.height)
         val (sw, sh) = contentRatio(splash)
-        assertTrue("splash width ratio $sw", sw in 0.70..0.75)
-        assertTrue("splash height ratio $sh", sh in 0.51..0.56)
+        assertTrue("splash width ratio $sw", sw in 0.40..0.48)
+        assertTrue("splash height ratio $sh", sh in 0.28..0.36)
 
-        for (name in listOf("ic_launcher_foreground", "ic_brand_logo", "ic_launcher_monochrome")) {
+        for (name in listOf("ic_launcher_foreground", "ic_launcher_monochrome", "ic_brand_logo", "ic_brand_logo_light")) {
+            val size = if (name.startsWith("ic_brand")) 512 else 432
             val img = load("drawable-nodpi/$name.png")
-            assertEquals(432, img.width)
-            assertEquals(432, img.height)
+            assertEquals(size, img.width)
+            assertEquals(size, img.height)
             val (w, h) = contentRatio(img)
-            assertTrue("$name width ratio $w", w in 0.70..0.75)
-            assertTrue("$name height ratio $h", h in 0.51..0.56)
+            assertTrue("$name width ratio $w", w in 0.40..0.48)
+            assertTrue("$name height ratio $h", h in 0.28..0.36)
         }
     }
 
@@ -81,8 +82,8 @@ class BrandIconPixelTest {
             assertTrue("$rel must have visible pixels", visible)
         }
         val (w, h) = contentRatio(load("drawable-xxxhdpi/ic_stat_aicl.png"))
-        assertTrue("ic_stat_aicl width ratio $w", w in 0.70..0.78)
-        assertTrue("ic_stat_aicl height ratio $h", h in 0.51..0.60)
+        assertTrue("ic_stat_aicl width ratio $w", w in 0.75..0.88)
+        assertTrue("ic_stat_aicl height ratio $h", h in 0.50..0.70)
     }
 
     @Test
@@ -114,7 +115,7 @@ class BrandIconPixelTest {
             }
         }
         val ratio = (maxX + 1 - minX).toDouble() / img.width
-        assertTrue("mipmap-xxxhdpi/ic_launcher non-bg width ratio $ratio", ratio in 0.70..0.75)
+        assertTrue("mipmap-xxxhdpi/ic_launcher non-bg width ratio $ratio", ratio in 0.40..0.48)
 
         val colors = File(res, "values/colors.xml").readText()
         assertTrue(Regex("""name="ic_launcher_background">#[0-9A-Fa-f]{6}<""").containsMatchIn(colors))

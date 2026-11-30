@@ -5,8 +5,10 @@ Strictly preserves original pixel dimensions and original canvas proportions
 (zero cropping, zero magnification).
 
   python3 scripts/generate_brand_icons.py \
-      --input docs/brand/AICL_logo_1152_splash_transparent.png \
-      --foreground docs/brand/AICL_logo_432_foreground_transparent.png \
+      --input docs/brand/AICL_logo_dark_theme_1152_transparent.png \
+      --foreground docs/brand/AICL_logo_dark_theme_432_transparent.png \
+      --brand-dark docs/brand/AICL_logo_dark_theme_512_transparent.png \
+      --brand-light docs/brand/AICL_logo_light_theme_512_transparent.png \
       --res-dir client/android/app/src/main/res \
       --bg-color '#000000'
 
@@ -22,6 +24,8 @@ from PIL import Image, ImageDraw
 ADAPTIVE_CANVAS = 432          # 108dp @ xxxhdpi
 SPLASH_CANVAS = 1152           # original 1152x1152 splash master
 LEGACY_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+BRAND_CANVAS = 512
+STAT_FILL_RATIO = 20 / 24      # notification body: 20px of a 24px box (Icon.md standard)
 STAT_SIZES = {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}
 
 
@@ -50,6 +54,19 @@ def to_white_silhouette(img):
     white = Image.new("RGBA", img.size, (255, 255, 255, 0))
     white.putalpha(alpha)
     return white
+
+
+def fit_silhouette(foreground, size):
+    """Pure-white silhouette of the artwork, aspect ratio preserved, body = STAT_FILL_RATIO of the box."""
+    bbox = foreground.getchannel("A").point(lambda a: 255 if a > 0 else 0).getbbox()
+    art = foreground.crop(bbox)
+    box = max(1, round(size * STAT_FILL_RATIO))
+    scale = box / max(art.width, art.height)
+    new = (max(1, round(art.width * scale)), max(1, round(art.height * scale)))
+    small = art.resize(new, Image.LANCZOS)
+    out = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    out.paste(to_white_silhouette(small), ((size - new[0]) // 2, (size - new[1]) // 2))
+    return out
 
 
 def pixels(img):
@@ -87,6 +104,13 @@ COLORS_XML = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+def load_brand(path, label):
+    img = require_transparent_rgba(Image.open(path), label)
+    if img.size != (BRAND_CANVAS, BRAND_CANVAS):
+        raise SystemExit(f"{label} must be {BRAND_CANVAS}x{BRAND_CANVAS}, got {img.size}")
+    return img
+
+
 def generate(args):
     master = require_transparent_rgba(Image.open(args.input), "--input")
     if args.foreground:
@@ -102,7 +126,10 @@ def generate(args):
 
     # Exact original size & proportion transparent assets (no cropping, no magnification).
     save(foreground, os.path.join(res, "drawable-nodpi", "ic_launcher_foreground.png"))
-    save(foreground, os.path.join(res, "drawable-nodpi", "ic_brand_logo.png"))
+    brand_dark = load_brand(args.brand_dark, "--brand-dark") if args.brand_dark else foreground
+    save(brand_dark, os.path.join(res, "drawable-nodpi", "ic_brand_logo.png"))
+    if args.brand_light:
+        save(load_brand(args.brand_light, "--brand-light"), os.path.join(res, "drawable-nodpi", "ic_brand_logo_light.png"))
     save(to_white_silhouette(foreground), os.path.join(res, "drawable-nodpi", "ic_launcher_monochrome.png"))
     save(splash, os.path.join(res, "drawable-nodpi", "ic_splash_aicl.png"))
 
@@ -121,10 +148,9 @@ def generate(args):
         round_img.putalpha(mask)
         save(round_img, os.path.join(res, "mipmap-" + density, "ic_launcher_round.png"))
 
-    # Status bar notification icons: resize full canvas directly (preserving margins), pure white.
+    # Status bar notification icons: artwork fitted into 20/24 of the box, aspect preserved, pure white.
     for density, size in STAT_SIZES.items():
-        fg_scaled = master.resize((size, size), Image.LANCZOS)
-        save(to_white_silhouette(fg_scaled), os.path.join(res, "drawable-" + density, "ic_stat_aicl.png"))
+        save(fit_silhouette(foreground, size), os.path.join(res, "drawable-" + density, "ic_stat_aicl.png"))
 
     write_text(os.path.join(res, "mipmap-anydpi-v26", "ic_launcher.xml"), ADAPTIVE_XML)
     write_text(os.path.join(res, "mipmap-anydpi-v26", "ic_launcher_round.xml"), ADAPTIVE_XML)
@@ -173,10 +199,10 @@ def verify(args):
         if splash.getchannel("A").getextrema()[0] != 0:
             errors.append("ic_splash_aicl must have transparent background")
         wr, hr = content_ratios(splash)
-        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+        if not (0.40 <= wr <= 0.48 and 0.28 <= hr <= 0.36):
             errors.append(f"ic_splash_aicl proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
-    for name in ("ic_launcher_foreground", "ic_brand_logo", "ic_launcher_monochrome"):
+    for name in ("ic_launcher_foreground", "ic_launcher_monochrome"):
         img = load(f"drawable-nodpi/{name}.png")
         if img is None:
             continue
@@ -185,7 +211,7 @@ def verify(args):
         if img.getchannel("A").getextrema()[0] != 0:
             errors.append(f"{name} must have transparent background")
         wr, hr = content_ratios(img)
-        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+        if not (0.40 <= wr <= 0.48 and 0.28 <= hr <= 0.36):
             errors.append(f"{name} proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     mono = load("drawable-nodpi/ic_launcher_monochrome.png")
@@ -194,6 +220,18 @@ def verify(args):
             if a > 0 and (r, g, b) != (255, 255, 255):
                 errors.append("monochrome contains non-white visible pixel")
                 break
+
+    for name in ("ic_brand_logo", "ic_brand_logo_light"):
+        img = load(f"drawable-nodpi/{name}.png")
+        if img is None:
+            continue
+        if img.size != (BRAND_CANVAS, BRAND_CANVAS):
+            errors.append(f"{name} wrong size {img.size}")
+        if img.getchannel("A").getextrema()[0] != 0:
+            errors.append(f"{name} must have transparent background")
+        wr, hr = content_ratios(img)
+        if not (0.40 <= wr <= 0.48 and 0.28 <= hr <= 0.36):
+            errors.append(f"{name} proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     for density, size in LEGACY_SIZES.items():
         for name in ("ic_launcher", "ic_launcher_round"):
@@ -207,7 +245,7 @@ def verify(args):
     xxxhdpi_sq = load("mipmap-xxxhdpi/ic_launcher.png")
     if xxxhdpi_sq is not None:
         wr, hr = nonbg_ratios(xxxhdpi_sq, args.bg_color)
-        if not (0.70 <= wr <= 0.75 and 0.51 <= hr <= 0.56):
+        if not (0.40 <= wr <= 0.48 and 0.28 <= hr <= 0.36):
             errors.append(f"mipmap-xxxhdpi/ic_launcher proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     for density, size in STAT_SIZES.items():
@@ -224,7 +262,7 @@ def verify(args):
                 break
         if density == "xxxhdpi":
             wr, hr = content_ratios(img)
-            if not (0.70 <= wr <= 0.78 and 0.51 <= hr <= 0.60):
+            if not (0.75 <= wr <= 0.88 and 0.50 <= hr <= 0.70):
                 errors.append(f"drawable-xxxhdpi/ic_stat_aicl proportion out of range: {wr:.3f}w x {hr:.3f}h")
 
     colors = os.path.join(res, "values", "colors.xml")
@@ -245,8 +283,10 @@ def verify(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--input", help="transparent RGBA 1152x1152 logo master (PNG)")
+    p.add_argument("--input", help="transparent RGBA 1152x1152 dark-theme logo master (PNG)")
     p.add_argument("--foreground", help="optional transparent RGBA 432x432 foreground PNG")
+    p.add_argument("--brand-dark", help="optional transparent RGBA 512x512 in-app logo for black backgrounds")
+    p.add_argument("--brand-light", help="optional transparent RGBA 512x512 in-app logo for white backgrounds")
     p.add_argument("--res-dir", required=True, help="Android res/ directory to write into")
     p.add_argument("--bg-color", type=parse_color, default=parse_color("#000000"), help="opaque background #RRGGBB")
     p.add_argument("--verify-only", action="store_true", help="only validate an existing res tree")

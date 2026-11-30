@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/brand/AICL_logo_1152_splash_transparent.png" alt="AICL Logo" width="160" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/AICL_logo_dark_theme_512_transparent.png">
+    <img src="docs/brand/AICL_logo_light_theme_512_transparent.png" alt="AICL Logo" width="160" />
+  </picture>
 </p>
 
 # Alice In Cradle Launcher

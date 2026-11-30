@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,7 +35,8 @@ import com.aliceincradle.launcher.brand.BrandAssets
 import com.aliceincradle.launcher.brand.CreditsRepository
 import com.aliceincradle.launcher.capability.AppCapabilities
 
-enum class BrandLogoBackground { BLACK, WHITE }
+/** AUTO follows the active Material theme (dark surface -> black bg, light surface -> white bg). */
+enum class BrandLogoBackground { AUTO, BLACK, WHITE }
 
 /** Brand image resolved through [com.aliceincradle.launcher.brand.BrandAssetProvider] (override > pack > safe vector). */
 @Composable
@@ -43,15 +45,20 @@ fun BrandLogoImage(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     usePlaceholder: Boolean = false,
-    background: BrandLogoBackground = BrandLogoBackground.BLACK
+    background: BrandLogoBackground = BrandLogoBackground.AUTO
 ) {
     val context = LocalContext.current
     val provider = BrandAssets.provider
     val activeId by provider.activePackId.collectAsState()
     val custom = remember(activeId) { provider.loadCustomLogo()?.asImageBitmap() }
-    val bgColorRes = when (background) {
-        BrandLogoBackground.BLACK -> R.color.brand_surface_black
+    val resolvedBackground = when (background) {
+        BrandLogoBackground.AUTO ->
+            if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) BrandLogoBackground.BLACK else BrandLogoBackground.WHITE
+        else -> background
+    }
+    val bgColorRes = when (resolvedBackground) {
         BrandLogoBackground.WHITE -> R.color.brand_surface_white
+        else -> R.color.brand_surface_black
     }
     Surface(
         modifier = modifier.size(size),
@@ -61,9 +68,9 @@ fun BrandLogoImage(
         if (custom != null) {
             Image(bitmap = custom, contentDescription = contentDescription, contentScale = ContentScale.Fit)
         } else {
-            val res = remember(activeId, usePlaceholder) {
+            val res = remember(activeId, usePlaceholder, resolvedBackground) {
                 if (usePlaceholder) provider.resolvePlaceholderRes(context.resources)
-                else provider.resolveLogoRes(context.resources)
+                else provider.resolveLogoRes(context.resources, light = resolvedBackground == BrandLogoBackground.WHITE)
             }
             Image(painter = painterResource(res), contentDescription = contentDescription, contentScale = ContentScale.Fit)
         }

@@ -17,6 +17,8 @@ data class BrandAssetPack(
     val displayName: String,
     @DrawableRes val logoRes: Int,
     @DrawableRes val placeholderRes: Int,
+    /** Variant drawn on white backgrounds; falls back to [logoRes] when the pack has none. */
+    @DrawableRes val logoLightRes: Int = logoRes,
     /** Single source of truth for status-bar notification small icons (downloads / foreground service). */
     @DrawableRes val notificationIconRes: Int
 )
@@ -61,8 +63,16 @@ class BrandAssetProvider(
         packs[_activePackId.value] ?: packs[DEFAULT_PACK_ID] ?: packs.values.firstOrNull()
     }
 
-    fun resolveLogoRes(resources: Resources): Int =
-        firstValid(resources, activePack()?.logoRes, packs[DEFAULT_PACK_ID]?.logoRes) ?: SAFE_PLACEHOLDER_RES
+    fun resolveLogoRes(resources: Resources, light: Boolean = false): Int {
+        val active = activePack()
+        val default = packs[DEFAULT_PACK_ID]
+        val candidates = if (light) {
+            arrayOf(active?.logoLightRes, default?.logoLightRes, active?.logoRes, default?.logoRes)
+        } else {
+            arrayOf(active?.logoRes, default?.logoRes)
+        }
+        return firstValid(resources, *candidates) ?: SAFE_PLACEHOLDER_RES
+    }
 
     fun resolvePlaceholderRes(resources: Resources): Int =
         firstValid(resources, activePack()?.placeholderRes, packs[DEFAULT_PACK_ID]?.placeholderRes)
@@ -141,6 +151,7 @@ class BrandAssetProvider(
             displayName = "AICL 默认品牌包",
             logoRes = R.drawable.ic_brand_logo,
             placeholderRes = R.drawable.ic_brand_logo,
+            logoLightRes = R.drawable.ic_brand_logo_light,
             notificationIconRes = R.drawable.ic_stat_aicl
         )
 
