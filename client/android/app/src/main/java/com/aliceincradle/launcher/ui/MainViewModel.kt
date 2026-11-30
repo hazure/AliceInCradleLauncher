@@ -379,12 +379,20 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun onDirectDownloadUrlCaptured(url: String, fileName: String) {
+    fun onDirectDownloadUrlCaptured(
+        url: String,
+        fileName: String,
+        preOpenedStream: java.io.InputStream? = null,
+        contentLength: Long = -1L
+    ) {
         val pendingItemId = _uiState.value.downloadPage.pendingCaptureItemId
         _uiState.update { state ->
             state.copy(downloadPage = state.downloadPage.copy(pendingCaptureItemId = null))
         }
-        if (pendingItemId.isNullOrBlank() || url.isBlank()) return
+        if (pendingItemId.isNullOrBlank() || url.isBlank()) {
+            runCatching { preOpenedStream?.close() }
+            return
+        }
         val target = _uiState.value.downloadPage.allItems.find { it.id == pendingItemId }
         val cleanName = fileName.ifBlank { target?.fileName?.ifBlank { "$pendingItemId.7z" } ?: "$pendingItemId.7z" }
         val downloadDir = DownloadQueueManager.resolveDownloadDirectory(appContext)
@@ -394,7 +402,9 @@ class MainViewModel @JvmOverloads constructor(
                 url = url,
                 destFile = File(downloadDir, cleanName),
                 expectedBytes = target?.sizeBytes ?: 0L,
-                sourceChannel = com.aliceincradle.launcher.data.DownloadSourceChannel.HTTP_FALLBACK
+                sourceChannel = com.aliceincradle.launcher.data.DownloadSourceChannel.HTTP_FALLBACK,
+                preOpenedStream = preOpenedStream,
+                preOpenedContentLength = contentLength
             )
         )
     }
@@ -2292,5 +2302,96 @@ class MainViewModel @JvmOverloads constructor(
         val dir = _acquisitionState.value.resolvedGameDir ?: return
         setInjectionGameDir(dir)
         selectTab(MainTab.HOME)
+    }
+
+    fun installOrLaunchCatalogItem(itemId: String) {
+        val ctx = appContext ?: return
+        val item = _uiState.value.downloadPage.allItems.find { it.id == itemId } ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            val active = com.aliceincradle.launcher.runtime.GameInstallScanner.loadActiveInstance(ctx)
+            if (active != null && active.itemId == itemId) {
+                val exeFile = File(active.installDirPath, active.executableRelativePath)
+                if (exeFile.isFile) {
+                    val backend = com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry.resolveBestBackend()
+                    if (backend != null) {
+                        val res = backend.launch(
+                            com.aliceincradle.launcher.runtime.RuntimeLaunchRequest(
+                                gameRootDir = File(active.installDirPath),
+                                executableFile = exeFile
+                            )
+                        )
+                        _acquisitionState.value = _acquisitionState.value.copy(statusMessage = res.message)
+                    } else {
+                        _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "未找到可用的游戏运行时后端")
+                    }
+                    return@launch
+                }
+            }
+
+            val archivePath = item.localFilePath
+            if (archivePath.isNullOrBlank()) {
+                _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "未找到已下载的归档文件")
+                return@launch
+            }
+            val archiveFile = File(archivePath)
+            val extractor = com.aliceincradle.launcher.runtime.ArchiveExtractorRegistry.resolveForFile(archiveFile)
+            if (extractor == null) {
+                _acquisitionState.value = _acquisitionState.value.copy(statusMessage = "不支持的归档格式: ${archiveFile.extension}")
+                return@launch
+            }
+            val gamesRoot = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGamesRoot(ctx)
+            val tempDir = File(gamesRoot, ".installing_$itemId").apply { deleteRecursively() }
+            val finalDir = com.aliceincradle.launcher.runtime.StoragePathProvider.resolveGameInstallDir(ctx, itemId)
+            try {
+                _acquisitionState.value = _acquisitionState.value.copy(
+                    phase = AcquisitionPhase.EXTRACTING,
+                    statusMessage = "正在解压安装 ${item.title}..."
+                )
+                extractor.extract(archiveFile, tempDir) { progress ->
+                    updateCatalogItem(itemId) {
+                        it.copy(progressPercent = progress.percent)
+                    }
+                }
+                val scanResult = com.aliceincradle.launcher.runtime.GameInstallScanner.scan(tempDir)
+                when (scanResult) {
+                    is com.aliceincradle.launcher.runtime.GameScanResult.Found -> {
+                        if (finalDir.exists()) finalDir.deleteRecursively()
+                        if (!tempDir.renameTo(finalDir)) {
+                            tempDir.copyRecursively(finalDir, overwrite = true)
+                            tempDir.deleteRecursively()
+                        }
+                        com.aliceincradle.launcher.runtime.GameInstallScanner.saveActiveInstance(
+                            ctx,
+                            com.aliceincradle.launcher.runtime.InstalledGameInstance(
+                                itemId = itemId,
+                                title = item.title,
+                                installDirPath = finalDir.absolutePath,
+                                executableRelativePath = scanResult.relativePath,
+                                installedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                        _acquisitionState.value = _acquisitionState.value.copy(
+                            phase = AcquisitionPhase.READY,
+                            progressPercent = 100,
+                            statusMessage = "安装完成，已识别 ${scanResult.executableFile.name}",
+                            resolvedGameDir = finalDir
+                        )
+                    }
+                    is com.aliceincradle.launcher.runtime.GameScanResult.NotFound -> {
+                        tempDir.deleteRecursively()
+                        _acquisitionState.value = _acquisitionState.value.copy(
+                            phase = AcquisitionPhase.GAME_NOT_FOUND,
+                            statusMessage = scanResult.reason
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                tempDir.deleteRecursively()
+                _acquisitionState.value = _acquisitionState.value.copy(
+                    phase = AcquisitionPhase.EXTRACT_FAILED,
+                    statusMessage = "解压安装失败: ${e.message ?: "未知错误"}"
+                )
+            }
+        }
     }
 }

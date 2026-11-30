@@ -26,11 +26,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.aliceincradle.launcher.bridge.GameSourceResolver
@@ -52,7 +55,7 @@ private class GeckoRefHolder<T>(var ref: T? = null)
 @Composable
 fun GeckoCaptureDialog(
     onCaptured: (shortCode: String, fileName: String) -> Unit,
-    onDirectDownloadUrl: (url: String, fileName: String) -> Unit,
+    onDirectDownloadUrl: (url: String, fileName: String, preOpenedStream: java.io.InputStream?, contentLength: Long) -> Unit,
     onFallbackExternalRelay: () -> Unit,
     onFallbackManual: () -> Unit,
     onDismiss: () -> Unit
@@ -123,11 +126,21 @@ fun GeckoCaptureDialog(
         return true
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = "应用内下载验证（Gecko）") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "应用内下载验证（Gecko）",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Text(
                     text = errorMessage ?: if (isLoading) "正在加载官方下载页..." else "请完成验证并点击下载按钮",
                     style = MaterialTheme.typography.bodySmall,
@@ -142,7 +155,9 @@ fun GeckoCaptureDialog(
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -161,8 +176,8 @@ fun GeckoCaptureDialog(
                 } else {
                     Box(
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .height(340.dp)
                     ) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -174,13 +189,10 @@ fun GeckoCaptureDialog(
                                     )
                                 }
                                 try {
-                                    val desktopUa = GeckoDesktopIdentity.buildDesktopFirefoxUserAgent()
-                                    Log.i("AICL_GECKO", "GeckoSession Desktop Firefox UA: $desktopUa")
                                     val sessionSettings = GeckoSessionSettings.Builder()
                                         .usePrivateMode(false)
                                         .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
                                         .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
-                                        .userAgentOverride(desktopUa)
                                         .build()
                                     val session = GeckoSession(sessionSettings).apply {
                                         progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -245,11 +257,16 @@ fun GeckoCaptureDialog(
                                                 session: GeckoSession,
                                                 response: WebResponse
                                             ) {
+                                                var handedOffStream = false
                                                 try {
                                                     val uri = response.uri
                                                     val contentDisp = response.headers.entries
                                                         .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
                                                         ?.value
+                                                    val contentLength = response.headers.entries
+                                                        .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+                                                        ?.value
+                                                        ?.toLongOrNull() ?: -1L
                                                     val fileName = GeckoDesktopIdentity.extractFileNameFromContentDisposition(
                                                         contentDisposition = contentDisp,
                                                         fallbackUrl = uri
@@ -259,16 +276,22 @@ fun GeckoCaptureDialog(
                                                         !disposed.get() &&
                                                         completed.compareAndSet(false, true)
                                                     ) {
+                                                        val bodyStream = response.body
+                                                        handedOffStream = bodyStream != null
                                                         mainHandler.post {
                                                             if (!disposed.get()) {
-                                                                onDirectDownloadUrl(uri, fileName)
+                                                                onDirectDownloadUrl(uri, fileName, bodyStream, contentLength)
+                                                            } else {
+                                                                runCatching { bodyStream?.close() }
                                                             }
                                                         }
                                                     }
                                                 } catch (t: Throwable) {
                                                     Log.e("AICL_GECKO", "Failed handling Gecko onExternalResponse", t)
                                                 } finally {
-                                                    runCatching { response.body?.close() }
+                                                    if (!handedOffStream) {
+                                                        runCatching { response.body?.close() }
+                                                    }
                                                 }
                                             }
                                         }
@@ -277,7 +300,15 @@ fun GeckoCaptureDialog(
                                     gv.setSession(session)
                                     sessionHolder.ref = session
                                     viewHolder.ref = gv
-                                    session.loadUri(GameSourceResolver.OFFICIAL_WIN_URL)
+                                    GeckoRuntimeManager.ensureSvgCompatExtension(runtime) {
+                                        if (!disposed.get()) {
+                                            mainHandler.post {
+                                                if (!disposed.get()) {
+                                                    session.loadUri(GameSourceResolver.OFFICIAL_WIN_URL)
+                                                }
+                                            }
+                                        }
+                                    }
                                 } catch (t: Throwable) {
                                     Log.e("AICL_GECKO", "Failed creating GeckoSession", t)
                                     mainHandler.post {
@@ -294,22 +325,22 @@ fun GeckoCaptureDialog(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     OutlinedButton(onClick = onFallbackExternalRelay) {
-                        Text(text = "改用外部浏览器打开")
+                        Text(text = "改用外部浏览器打开", maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onFallbackManual) {
+                        Text(text = "手动填入短码", maxLines = 1)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(text = "取消", maxLines = 1)
                     }
                 }
             }
-        },
-        confirmButton = {
-            OutlinedButton(onClick = onFallbackManual) {
-                Text(text = "手动填入短码")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "取消")
-            }
         }
-    )
+    }
 }

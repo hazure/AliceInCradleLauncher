@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.WebExtension
 
 enum class GeckoRuntimeStatus {
     IDLE,
@@ -30,6 +31,9 @@ object GeckoRuntimeManager {
     @Volatile
     private var runtime: GeckoRuntime? = null
 
+    @Volatile
+    private var svgCompatExtension: WebExtension? = null
+
     private val _state = MutableStateFlow(GeckoRuntimeState())
     val state: StateFlow<GeckoRuntimeState> = _state.asStateFlow()
 
@@ -48,6 +52,7 @@ object GeckoRuntimeManager {
                 runtime = created
                 _state.value = GeckoRuntimeState(status = GeckoRuntimeStatus.READY)
                 Log.i(TAG, "GeckoRuntime initialized (Desktop Firefox ${GeckoDesktopIdentity.GECKO_MAJOR_VERSION})")
+                ensureSvgCompatExtension(created) {}
                 created
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to initialize GeckoRuntime", t)
@@ -57,6 +62,38 @@ object GeckoRuntimeManager {
                 )
                 null
             }
+        }
+    }
+
+    fun ensureSvgCompatExtension(
+        runtime: GeckoRuntime,
+        onReady: () -> Unit
+    ) {
+        if (svgCompatExtension != null) {
+            onReady()
+            return
+        }
+        try {
+            runtime.webExtensionController
+                .ensureBuiltIn(
+                    "resource://android/assets/extensions/aicl_svg_fix/",
+                    "aicl-svg-fix@aliceincradle.launcher"
+                )
+                .accept(
+                    { ext ->
+                        if (ext != null) {
+                            svgCompatExtension = ext
+                        }
+                        onReady()
+                    },
+                    { err ->
+                        Log.w(TAG, "Failed installing SVG compat WebExtension", err)
+                        onReady()
+                    }
+                )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed scheduling SVG compat WebExtension", t)
+            onReady()
         }
     }
 }

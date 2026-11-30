@@ -16,6 +16,7 @@ data class DownloadCatalogItem(
     val sizeLabel: String,
     val status: DownloadContentStatus,
     val logoText: String = "Logo",
+    val iconUrl: String? = null,
     val appName: String = "AIC",
     val versionChannel: String = "稳定版",
     val category: String = "武器强化",
