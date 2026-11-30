@@ -552,7 +552,7 @@ fun SettingsScreen(
                             .weight(1f)
                             .testTag("settings_export_logs_button")
                     ) {
-                        Text(text = "导出日志")
+                        Text(text = "导出日志", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(
@@ -565,7 +565,7 @@ fun SettingsScreen(
                             .weight(1f)
                             .testTag("settings_disclaimer_button")
                     ) {
-                        Text(text = "查看免责声明")
+                        Text(text = "查看免责声明", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(
                         onClick = onOpenLicensesDialog,
@@ -573,7 +573,7 @@ fun SettingsScreen(
                             .weight(1f)
                             .testTag("settings_licenses_button")
                     ) {
-                        Text(text = "开源协议")
+                        Text(text = "开源协议", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 HorizontalDivider()
@@ -651,7 +651,7 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(64.dp))
+        Spacer(modifier = Modifier.height(84.dp))
     }
 
     if (state.isResetContainerDialogOpen) {

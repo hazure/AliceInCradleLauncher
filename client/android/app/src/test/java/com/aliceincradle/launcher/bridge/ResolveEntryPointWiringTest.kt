@@ -54,7 +54,6 @@ class ResolveEntryPointWiringTest {
         )
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false,
             catalogFetcher = fetcher,
             downloadQueueManagerOverride = queue,
             autoFetchCatalog = true,

@@ -75,6 +75,7 @@ fun ModuleManagementContent(
             modules.forEach { module ->
                 Row(
                     modifier = Modifier.fillMaxWidth().testTag("module_row_${module.id}"),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -123,6 +124,7 @@ private fun ComponentRow(
     val d = item.descriptor
     Row(
         modifier = Modifier.fillMaxWidth().testTag("component_row_${d.id}"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {

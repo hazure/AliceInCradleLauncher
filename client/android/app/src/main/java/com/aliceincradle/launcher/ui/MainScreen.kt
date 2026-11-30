@@ -61,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliceincradle.launcher.data.DeviceInfo
-import com.aliceincradle.launcher.data.SystemTelemetry
 
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
@@ -147,9 +146,7 @@ fun MainScreen(viewModel: MainViewModel) {
         when (uiState.selectedTab) {
             MainTab.HOME -> HomeTabContent(
                 deviceInfo = uiState.deviceInfo,
-                telemetry = uiState.telemetry,
                 injectionState = uiState.injectionState,
-                onGaugeClick = { viewModel.openTelemetryDialog(it) },
                 onPickGameDir = { showGameDirPicker = true },
                 onRefreshProbe = { viewModel.refreshInjectionState() },
                 onRequestInject = { viewModel.requestInjection() },
@@ -326,12 +323,6 @@ fun MainScreen(viewModel: MainViewModel) {
         }
     }
 
-    TelemetryDetailDialog(
-        dialogType = uiState.activeDialog,
-        telemetry = uiState.telemetry,
-        onDismiss = { viewModel.dismissTelemetryDialog() }
-    )
-
     uiState.injectionState.pendingPlan?.let { plan ->
         InjectConfirmDialog(
             plan = plan,
@@ -390,9 +381,7 @@ fun MainScreen(viewModel: MainViewModel) {
 @Composable
 private fun HomeTabContent(
     deviceInfo: DeviceInfo,
-    telemetry: SystemTelemetry,
     injectionState: com.aliceincradle.launcher.bridge.InjectionUiState,
-    onGaugeClick: (TelemetryDialogType) -> Unit,
     onPickGameDir: () -> Unit,
     onRefreshProbe: () -> Unit,
     onRequestInject: () -> Unit,
@@ -404,11 +393,6 @@ private fun HomeTabContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        TelemetryDashboardCard(
-            telemetry = telemetry,
-            onGaugeClick = onGaugeClick
-        )
-
         InjectionStatusCard(
             state = injectionState,
             onPickGameDir = onPickGameDir,
@@ -437,6 +421,8 @@ private fun HomeTabContent(
                 InfoRow(label = "AIC 目录", value = deviceInfo.aicVersion)
             }
         }
+
+        Spacer(modifier = Modifier.height(84.dp))
     }
 }
 

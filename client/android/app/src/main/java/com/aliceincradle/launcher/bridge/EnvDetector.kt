@@ -2,12 +2,26 @@ package com.aliceincradle.launcher.bridge
 
 import android.content.Context
 import android.os.Build
-import com.aliceincradle.launcher.data.GameProcessState
-import com.aliceincradle.launcher.data.GameRunStatus
 import com.aliceincradle.launcher.data.SafeProbeIo
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+enum class GameRunStatus {
+    STOPPED,
+    RUNNING,
+    TERMINATED
+}
+
+data class GameProcessState(
+    val status: GameRunStatus = GameRunStatus.STOPPED,
+    val versionName: String = "AIC 0.3.0",
+    val pid: Int? = null,
+    val isSimulated: Boolean = false
+) {
+    val isAlive: Boolean
+        get() = status == GameRunStatus.RUNNING && pid != null
+}
 
 data class PythonProbeResult(
     val isInstalled: Boolean,

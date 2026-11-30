@@ -10,7 +10,6 @@ import com.aliceincradle.launcher.data.FilePaneSide
 import com.aliceincradle.launcher.data.PosixPermissions
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.data.SettingsManager
-import com.aliceincradle.launcher.data.SystemTelemetryProvider
 import com.aliceincradle.launcher.data.validateEnvVars
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -28,17 +27,6 @@ import org.junit.rules.TemporaryFolder
 class MainViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
-
-    @Test
-    fun telemetryDialogsOpenAndDismissCorrectly() {
-        val vm = MainViewModel()
-        TelemetryDialogType.entries.filter { it != TelemetryDialogType.NONE }.forEach { type ->
-            vm.openTelemetryDialog(type)
-            assertEquals(type, vm.uiState.value.activeDialog)
-            vm.dismissTelemetryDialog()
-            assertEquals(TelemetryDialogType.NONE, vm.uiState.value.activeDialog)
-        }
-    }
 
     @Test
     fun downloadPageFetchesCatalogFiltersAndRunsChannelQueue() {
@@ -106,7 +94,6 @@ class MainViewModelTest {
         )
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false,
             catalogFetcher = fetcher,
             downloadQueueManagerOverride = queue,
             autoFetchCatalog = true,
@@ -145,7 +132,6 @@ class MainViewModelTest {
 
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false,
             autoFetchCatalog = false
         )
         vm.initFileDirectoriesForTest(leftDir, rightDir)
@@ -233,36 +219,28 @@ class MainViewModelTest {
     }
 
     @Test
-    fun refreshTelemetryAndEnvDrivesRealState() = runBlocking {
+    fun refreshDeviceInfoAndEnvDrivesRealState() = runBlocking {
         val proc = tempFolder.newFolder("proc_vm")
-        val sys = tempFolder.newFolder("sys_vm")
         File(proc, "meminfo").writeText(
             """
             MemTotal:       4096000 kB
             MemAvailable:   1024000 kB
             """.trimIndent()
         )
-        val zone0 = File(sys, "class/thermal/thermal_zone0").apply { mkdirs() }
-        File(zone0, "type").writeText("gpu-thermal")
-        File(zone0, "temp").writeText("51200")
 
         val vm = MainViewModel(
-            telemetryProvider = SystemTelemetryProvider(procRoot = proc, sysRoot = sys),
             envDetector = EnvDetector(
                 procRoot = proc,
                 allowBareCommandFallback = false,
                 envProvider = { emptyMap() }
             ),
-            ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false
+            ioDispatcher = Dispatchers.Unconfined
         )
 
-        vm.refreshTelemetryAndEnv(includeEnv = true)
+        vm.refreshDeviceInfoAndEnv(procRoot = proc)
         val refreshed = vm.uiState.value
         assertFalse(refreshed.isLoading)
-        assertTrue(refreshed.telemetry.memory.isAvailable)
-        assertEquals(0.75f, refreshed.telemetry.memory.usagePercent, 0.01f)
-        assertEquals(51, refreshed.telemetry.thermal.headlineTempC)
+        assertTrue(refreshed.deviceInfo.memory.contains("/"))
         assertEquals(EnvDetector.MISSING_PYTHON_LABEL, refreshed.deviceInfo.pythonVersion)
     }
 
@@ -276,7 +254,6 @@ class MainViewModelTest {
         )
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false,
             settingsManager = manager
         )
 
@@ -323,7 +300,6 @@ class MainViewModelTest {
         }
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            autoStartPolling = false,
             catalogFetcher = failingFetcher,
             autoFetchCatalog = true
         )

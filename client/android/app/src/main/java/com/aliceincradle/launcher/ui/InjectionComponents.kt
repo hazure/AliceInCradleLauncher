@@ -98,14 +98,14 @@ fun InjectionStatusCard(
                     enabled = !state.isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(text = "选择游戏目录", maxLines = 1)
+                    Text(text = "选择游戏目录", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = onRefreshProbe,
                     enabled = !state.isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(text = "重新探测", maxLines = 1)
+                    Text(text = "重新探测", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Button(

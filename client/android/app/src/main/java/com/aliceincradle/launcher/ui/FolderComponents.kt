@@ -667,6 +667,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "新建",
                 enabled = true,
                 testTag = "file_action_create",
+                modifier = Modifier.weight(1f),
                 onClick = onCreateClick
             )
             ActionIconButton(
@@ -674,6 +675,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "重命名",
                 enabled = enabled,
                 testTag = "file_action_rename",
+                modifier = Modifier.weight(1f),
                 onClick = onRenameClick
             )
             ActionIconButton(
@@ -681,6 +683,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "删除",
                 enabled = enabled,
                 testTag = "file_action_delete",
+                modifier = Modifier.weight(1f),
                 onClick = onDeleteClick
             )
             ActionIconButton(
@@ -688,6 +691,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "复制",
                 enabled = enabled,
                 testTag = "file_action_copy",
+                modifier = Modifier.weight(1f),
                 onClick = onCopyClick
             )
             ActionIconButton(
@@ -695,6 +699,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "粘贴",
                 enabled = hasClipboard,
                 testTag = "file_action_paste",
+                modifier = Modifier.weight(1f),
                 onClick = onPasteClick
             )
             ActionIconButton(
@@ -702,6 +707,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "信息",
                 enabled = enabled,
                 testTag = "file_action_info",
+                modifier = Modifier.weight(1f),
                 onClick = onInfoClick
             )
             ActionIconButton(
@@ -709,6 +715,7 @@ private fun FileManagerBottomActionBar(
                 contentDescription = "导出",
                 enabled = enabled,
                 testTag = "file_action_export",
+                modifier = Modifier.weight(1f),
                 onClick = onExportClick
             )
         }
@@ -721,12 +728,13 @@ private fun ActionIconButton(
     contentDescription: String,
     enabled: Boolean,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.testTag(testTag)
+        modifier = modifier.testTag(testTag)
     ) {
         Icon(
             imageVector = icon,
