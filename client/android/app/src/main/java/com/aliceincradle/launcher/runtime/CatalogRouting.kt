@@ -365,14 +365,31 @@ class ExternalSevenZipCliExtractor(
         } catch (e: SecurityException) {
             throw IOException("无权限启动 7z 进程: ${e.message}", e)
         }
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        val finished = process.waitFor(10, TimeUnit.MINUTES)
-        if (!finished) {
-            process.destroyForcibly()
-            throw IOException("7z 解压超时")
+        val output: String
+        val finished: Boolean
+        val exitCode: Int
+        try {
+            process.outputStream.close()
+            output = process.inputStream.bufferedReader().use { it.readText() }
+            finished = process.waitFor(10, TimeUnit.MINUTES)
+            if (!finished) {
+                process.destroyForcibly()
+                throw IOException("7z 解压超时")
+            }
+            exitCode = process.exitValue()
+        } finally {
+            runCatching { process.inputStream.close() }.onFailure {
+                AppLogger.w("AICL_INSTALL", "Failed closing 7z stdout stream", it)
+            }
+            runCatching { process.errorStream.close() }.onFailure {
+                AppLogger.w("AICL_INSTALL", "Failed closing 7z stderr stream", it)
+            }
+            runCatching { process.outputStream.close() }.onFailure {
+                AppLogger.w("AICL_INSTALL", "Failed closing 7z stdin stream", it)
+            }
         }
-        if (process.exitValue() != 0) {
-            throw IOException("7z 解压失败 (exit=${process.exitValue()}): ${output.takeLast(200)}")
+        if (exitCode != 0) {
+            throw IOException("7z 解压失败 (exit=$exitCode): ${output.takeLast(200)}")
         }
         val strippedRoot = CatalogExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
         onProgress(ExtractProgress(1, totalBytes, totalBytes))

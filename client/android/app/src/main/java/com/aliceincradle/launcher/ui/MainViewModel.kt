@@ -366,7 +366,8 @@ class MainViewModel @JvmOverloads constructor(
                     itemVersion = item.version,
                     tags = item.tags,
                     fileName = payloadFile?.name ?: item.fileName,
-                    title = item.title
+                    title = item.title,
+                    fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest"
                 )
                 File(File(storageProvider.gameBaseDir, CapabilityStoragePathProvider.GAMES_DIR), "$ver-${CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME}")
             }
