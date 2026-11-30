@@ -35,9 +35,6 @@ import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.data.SettingsData
 import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.data.SettingsPageState
-import com.aliceincradle.launcher.data.SystemTelemetry
-import com.aliceincradle.launcher.data.SystemTelemetryProvider
-import com.aliceincradle.launcher.data.TelemetryPreviewFactory
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.data.validateEnvVars
 import com.aliceincradle.launcher.ui.file.ConfigTemplateRegistry
@@ -72,19 +69,9 @@ enum class MainTab(val label: String) {
     SETTINGS("设置")
 }
 
-enum class TelemetryDialogType {
-    NONE,
-    MEMORY,
-    CPU,
-    GPU,
-    THERMAL
-}
-
 data class MainUiState(
     val isLoading: Boolean = true,
     val deviceInfo: DeviceInfo = DeviceInfo(),
-    val telemetry: SystemTelemetry = TelemetryPreviewFactory.createPreview(),
-    val activeDialog: TelemetryDialogType = TelemetryDialogType.NONE,
     val selectedTab: MainTab = MainTab.HOME,
     val downloadPage: DownloadPageState = DownloadPageState(),
     val folderPage: FolderPageState = FolderPageState(),
@@ -93,12 +80,9 @@ data class MainUiState(
 )
 
 class MainViewModel @JvmOverloads constructor(
-    private val telemetryProvider: SystemTelemetryProvider = SystemTelemetryProvider(),
     private val envDetector: EnvDetector = EnvDetector(),
     private val pathProvider: PathProvider = DefaultPathProvider(envDetector),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    autoStartPolling: Boolean = true,
-    private val refreshIntervalMs: Long = 2_000L,
     private var settingsManager: SettingsManager? = null,
     private val fileRepository: RealFileSystemRepository = RealFileSystemRepository(),
     private val catalogFetcher: RemoteCatalogFetcher = RemoteCatalogFetcher(),
@@ -179,15 +163,6 @@ class MainViewModel @JvmOverloads constructor(
             }
         })
 
-        if (autoStartPolling) {
-            probeScope.launch {
-                refreshTelemetryAndEnv(includeEnv = true)
-                while (isActive) {
-                    delay(refreshIntervalMs)
-                    refreshTelemetryAndEnv(includeEnv = false)
-                }
-            }
-        }
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
         }
@@ -217,37 +192,26 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         probeScope.launch {
-            refreshTelemetryAndEnv(includeEnv = true)
+            refreshDeviceInfoAndEnv()
             refreshFilePanesSync()
             refreshCacheSizeSync()
             refreshInjectionStateSync()
         }
     }
 
-    suspend fun refreshTelemetryAndEnv(includeEnv: Boolean = true) {
+    suspend fun refreshDeviceInfoAndEnv(procRoot: File = File("/proc")) {
         refreshMutex.withLock {
             val ctx = appContext
-            val sampledTelemetry = telemetryProvider.sample(ctx)
-            val updatedDeviceInfo = if (includeEnv) {
-                DeviceInfoProvider.load(
-                    context = ctx,
-                    telemetryProvider = telemetryProvider,
-                    envDetector = envDetector,
-                    cachedTelemetry = sampledTelemetry
-                )
-            } else {
-                null
-            }
+            val updatedDeviceInfo = DeviceInfoProvider.load(
+                context = ctx,
+                envDetector = envDetector,
+                procRoot = procRoot
+            )
 
             _uiState.update { state ->
-                val nextInfo = updatedDeviceInfo ?: state.deviceInfo.copy(
-                    gpu = sampledTelemetry.gpu.renderer,
-                    memory = DeviceInfoProvider.formatMemorySummary(sampledTelemetry.memory)
-                )
                 state.copy(
                     isLoading = false,
-                    deviceInfo = nextInfo,
-                    telemetry = sampledTelemetry
+                    deviceInfo = updatedDeviceInfo
                 )
             }
         }
@@ -269,18 +233,6 @@ class MainViewModel @JvmOverloads constructor(
             MainTab.SETTINGS -> refreshCacheSize()
             else -> Unit
         }
-    }
-
-    fun openTelemetryDialog(type: TelemetryDialogType) {
-        _uiState.update { it.copy(activeDialog = type) }
-    }
-
-    fun dismissTelemetryDialog() {
-        _uiState.update { it.copy(activeDialog = TelemetryDialogType.NONE) }
-    }
-
-    fun updateTelemetry(telemetry: SystemTelemetry) {
-        _uiState.update { it.copy(telemetry = telemetry) }
     }
 
     // ==================== Download Catalog & Queue ====================
