@@ -7,9 +7,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -21,10 +26,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,8 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
@@ -59,6 +69,14 @@ fun MainScreen(viewModel: MainViewModel) {
         if (!message.isNullOrBlank()) {
             snackbarHostState.showSnackbar(message)
             viewModel.consumeAicpSnackbar()
+        }
+    }
+
+    LaunchedEffect(uiState.gameRuntime.snackbarToken) {
+        val message = uiState.gameRuntime.snackbarMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.consumeRuntimeSnackbar()
         }
     }
 
@@ -111,7 +129,10 @@ fun MainScreen(viewModel: MainViewModel) {
             ) {
                 AicpPatchPanel(
                     state = uiState.aicpPatch,
-                    onApplyPatch = { viewModel.applyAicpPatch() }
+                    runtimeState = uiState.gameRuntime,
+                    onApplyPatch = { viewModel.applyAicpPatch() },
+                    onLaunchGame = { viewModel.launchGame() },
+                    onOpenRuntimeConsole = { viewModel.openRuntimeConsole() }
                 )
             }
 
@@ -238,13 +259,28 @@ fun MainScreen(viewModel: MainViewModel) {
             onDismiss = { viewModel.dismissUninstallDialog() }
         )
     }
+
+    if (uiState.gameRuntime.isConsoleVisible) {
+        RuntimeLogConsoleDialog(
+            state = uiState.gameRuntime,
+            onStopGame = { viewModel.stopGame() },
+            onClearLogs = { viewModel.clearRuntimeLogs() },
+            onDismiss = { viewModel.dismissRuntimeConsole() }
+        )
+    }
 }
 
 @Composable
 private fun AicpPatchPanel(
     state: AicpPatchUiState,
-    onApplyPatch: () -> Unit
+    runtimeState: GameRuntimeUiState,
+    onApplyPatch: () -> Unit,
+    onLaunchGame: () -> Unit,
+    onOpenRuntimeConsole: () -> Unit
 ) {
+    val isGameActive = runtimeState.phase == GameLaunchPhase.PREPARING ||
+        runtimeState.phase == GameLaunchPhase.RUNNING
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -252,12 +288,35 @@ private fun AicpPatchPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Button(
-            onClick = onApplyPatch,
-            enabled = state.phase != AicpPatchPhase.RUNNING,
-            modifier = Modifier.testTag("aicp_apply_patch_button")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = if (state.phase == AicpPatchPhase.RUNNING) "正在应用补丁..." else "应用补丁")
+            Button(
+                onClick = onLaunchGame,
+                enabled = state.phase != AicpPatchPhase.RUNNING,
+                modifier = Modifier.testTag("runtime_launch_game_button")
+            ) {
+                Text(text = if (isGameActive) "运行中 (查看日志)" else "启动游戏")
+            }
+
+            OutlinedButton(
+                onClick = onApplyPatch,
+                enabled = state.phase != AicpPatchPhase.RUNNING && !isGameActive,
+                modifier = Modifier.testTag("aicp_apply_patch_button")
+            ) {
+                Text(text = if (state.phase == AicpPatchPhase.RUNNING) "正在应用补丁..." else "应用补丁")
+            }
+        }
+
+        if (runtimeState.logs.isNotEmpty() && !runtimeState.isConsoleVisible) {
+            TextButton(
+                onClick = onOpenRuntimeConsole,
+                modifier = Modifier.testTag("runtime_open_console_button")
+            ) {
+                val exitSuffix = runtimeState.exitCode?.let { " (exit=$it)" }.orEmpty()
+                Text(text = "查看运行日志$exitSuffix")
+            }
         }
 
         if (state.phase == AicpPatchPhase.RUNNING) {
@@ -288,6 +347,122 @@ private fun AicpPatchPanel(
             )
         }
     }
+}
+
+@Composable
+private fun RuntimeLogConsoleDialog(
+    state: GameRuntimeUiState,
+    onStopGame: () -> Unit,
+    onClearLogs: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val isActive = state.phase == GameLaunchPhase.PREPARING || state.phase == GameLaunchPhase.RUNNING
+
+    LaunchedEffect(state.logs.size) {
+        if (state.logs.isNotEmpty()) {
+            listState.animateScrollToItem(state.logs.lastIndex)
+        }
+    }
+
+    val titleSuffix = when {
+        state.exitCode != null -> " (退出码: ${state.exitCode})"
+        isActive -> " (运行中)"
+        state.phase == GameLaunchPhase.FAILED -> " (失败)"
+        else -> ""
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("runtime_log_console"),
+        title = {
+            Text(text = "运行时日志$titleSuffix")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!state.statusMessage.isNullOrBlank()) {
+                    Text(
+                        text = state.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.phase == GameLaunchPhase.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 320.dp)
+                ) {
+                    if (state.logs.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "暂无日志输出",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(state.logs) { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isActive) {
+                    TextButton(
+                        onClick = onStopGame,
+                        modifier = Modifier.testTag("runtime_stop_button")
+                    ) {
+                        Text("停止")
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(state.logs.joinToString("\n")))
+                        Toast.makeText(context, "已复制运行日志", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = state.logs.isNotEmpty()
+                ) {
+                    Text("复制")
+                }
+                TextButton(
+                    onClick = onClearLogs,
+                    enabled = state.logs.isNotEmpty()
+                ) {
+                    Text("清空")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("关闭")
+                }
+            }
+        }
+    )
 }
 
 @Composable

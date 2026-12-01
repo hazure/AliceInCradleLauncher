@@ -14,7 +14,9 @@ data class RuntimeLaunchResult(
     val success: Boolean,
     val backendId: String,
     val message: String,
-    val isPlaceholder: Boolean = false
+    val isPlaceholder: Boolean = false,
+    val exitCode: Int? = null,
+    val commandLine: List<String> = emptyList()
 )
 
 interface GameRuntimeBackend {
@@ -23,6 +25,8 @@ interface GameRuntimeBackend {
     val priority: Int
     fun isAvailable(): Boolean
     suspend fun launch(request: RuntimeLaunchRequest): RuntimeLaunchResult
+    fun stop(): Boolean = false
+    fun isRunning(): Boolean = false
 }
 
 object GameRuntimeBackendRegistry {

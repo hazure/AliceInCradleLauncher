@@ -50,7 +50,14 @@ class StoragePathProvider(
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
+    val runtimeConfigFile: File get() = File(configDir, RUNTIME_CONFIG_NAME)
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
+    val depsWineDir: File get() = File(depsDir, WINE_DIR)
+    val depsFexDir: File get() = File(depsDir, FEX_DIR)
+    val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
+    val runtimeRootDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), RUNTIME_DIR), "Runtime")
+    val wineRuntimeDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINE_DIR), "Runtime/wine")
+    val winePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINEPREFIX_DIR), "Runtime/wineprefix")
     val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
     val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
     val aicpNativeBinaryFile: File? get() = nativeLibraryDirProvider()?.let { File(it, AICP_NATIVE_LIB_NAME) }
@@ -161,6 +168,12 @@ class StoragePathProvider(
         const val COMPONENTS_DIR = "components"
         const val CONFIG_DIR = "config"
         const val DEPS_DIR = "deps"
+        const val WINE_DIR = "wine"
+        const val FEX_DIR = "fex"
+        const val DXVK_DIR = "dxvk"
+        const val RUNTIME_DIR = "runtime"
+        const val WINEPREFIX_DIR = "wineprefix"
+        const val RUNTIME_CONFIG_NAME = "runtime_env.json"
         const val AICP_DIR = "aicp"
         const val MANIFESTS_DIR = "manifests"
         const val AICP_NATIVE_LIB_NAME = "libaicp.so"

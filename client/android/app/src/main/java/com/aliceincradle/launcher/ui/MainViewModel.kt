@@ -9,6 +9,7 @@ import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
 import com.aliceincradle.launcher.capability.AicpEngineProvider
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
+import com.aliceincradle.launcher.capability.GameRuntimeProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
@@ -40,11 +41,14 @@ import com.aliceincradle.launcher.runtime.AicpApplySummary
 import com.aliceincradle.launcher.runtime.AicpEnvelopeParser
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.FexWineRuntimeConfig
 import com.aliceincradle.launcher.runtime.GameInstallScanner
+import com.aliceincradle.launcher.runtime.GameRuntimeBackend
 import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import com.aliceincradle.launcher.runtime.GameScanResult
 import com.aliceincradle.launcher.runtime.InstalledGameInstance
 import com.aliceincradle.launcher.runtime.LaunchTargetConfig
+import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
 import com.aliceincradle.launcher.runtime.SafeUninstallManager
 import com.aliceincradle.launcher.runtime.SafeUninstallResult
 import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
@@ -96,12 +100,32 @@ data class AicpPatchUiState(
     val snackbarToken: Long = 0L
 )
 
+enum class GameLaunchPhase {
+    IDLE,
+    PREPARING,
+    RUNNING,
+    EXITED,
+    FAILED
+}
+
+data class GameRuntimeUiState(
+    val phase: GameLaunchPhase = GameLaunchPhase.IDLE,
+    val isConsoleVisible: Boolean = false,
+    val backendName: String = "",
+    val exitCode: Int? = null,
+    val statusMessage: String? = null,
+    val logs: List<String> = emptyList(),
+    val snackbarMessage: String? = null,
+    val snackbarToken: Long = 0L
+)
+
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
     val downloadPage: DownloadPageState = DownloadPageState(),
     val aboutPage: AboutPageState = AboutPageState(),
-    val aicpPatch: AicpPatchUiState = AicpPatchUiState()
+    val aicpPatch: AicpPatchUiState = AicpPatchUiState(),
+    val gameRuntime: GameRuntimeUiState = GameRuntimeUiState()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -117,7 +141,8 @@ class MainViewModel @JvmOverloads constructor(
     private val updateCheckerOverride: AppUpdateChecker? = null,
     private val updateChannelStoreOverride: UpdateChannelStore? = null,
     private val aboutConfigOverride: AboutConfig? = null,
-    private val aicpClientOverride: AICPClient? = null
+    private val aicpClientOverride: AICPClient? = null,
+    private val gameRuntimeBackendOverride: GameRuntimeBackend? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -129,6 +154,9 @@ class MainViewModel @JvmOverloads constructor(
     private val extractMutex = Mutex()
     private var catalogFetchJob: Job? = null
     private var updateCheckJob: Job? = null
+    private var gameLaunchJob: Job? = null
+    @Volatile
+    private var activeGameBackend: GameRuntimeBackend? = null
 
     private val appUpdateChecker: AppUpdateChecker = updateCheckerOverride
         ?: AppUpdateChecker(ioDispatcher = ioDispatcher)
@@ -294,6 +322,12 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
+        try {
+            activeGameBackend?.stop()
+        } catch (t: Throwable) {
+            AppLogger.w("AICL_RUNTIME", "Failed stopping active game backend on ViewModel clear", t)
+        }
+        gameLaunchJob?.cancel()
         downloadQueueManager.close()
         workerScope.cancel()
         super.onCleared()
@@ -1462,5 +1496,217 @@ class MainViewModel @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    fun openRuntimeConsole() {
+        _uiState.update { state ->
+            state.copy(gameRuntime = state.gameRuntime.copy(isConsoleVisible = true))
+        }
+    }
+
+    fun dismissRuntimeConsole() {
+        _uiState.update { state ->
+            state.copy(gameRuntime = state.gameRuntime.copy(isConsoleVisible = false))
+        }
+    }
+
+    fun clearRuntimeLogs() {
+        _uiState.update { state ->
+            state.copy(gameRuntime = state.gameRuntime.copy(logs = emptyList()))
+        }
+    }
+
+    fun consumeRuntimeSnackbar() {
+        _uiState.update { state ->
+            state.copy(gameRuntime = state.gameRuntime.copy(snackbarMessage = null))
+        }
+    }
+
+    fun stopGame() {
+        val backend = activeGameBackend
+        if (backend != null) {
+            appendRuntimeLog("[STOP] 正在请求停止游戏进程...")
+            try {
+                backend.stop()
+            } catch (t: Throwable) {
+                AppLogger.w("AICL_RUNTIME", "Failed stopping game backend", t)
+                appendRuntimeLog("[ERROR] 停止进程异常: ${t.message}")
+            }
+        }
+        gameLaunchJob?.cancel()
+    }
+
+    fun launchGame(
+        gameDirOverride: File? = null,
+        executableOverride: File? = null,
+        envOverrides: Map<String, String> = emptyMap()
+    ) {
+        val currentPhase = _uiState.value.gameRuntime.phase
+        if (currentPhase == GameLaunchPhase.PREPARING || currentPhase == GameLaunchPhase.RUNNING) {
+            openRuntimeConsole()
+            return
+        }
+
+        val backend = gameRuntimeBackendOverride
+            ?: (AppCapabilities.registry.resolve(CapabilityType.GAME_RUNTIME) as? GameRuntimeProvider)?.backend()
+            ?: GameRuntimeBackendRegistry.resolveBestBackend()
+        if (backend == null) {
+            val msg = "未找到可用的游戏运行时后端"
+            _uiState.update { state ->
+                state.copy(
+                    gameRuntime = state.gameRuntime.copy(
+                        phase = GameLaunchPhase.FAILED,
+                        isConsoleVisible = true,
+                        statusMessage = msg,
+                        logs = appendBoundedLog(state.gameRuntime.logs, "[ERROR] $msg"),
+                        snackbarMessage = msg,
+                        snackbarToken = state.gameRuntime.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        val ctx = appContext
+        val storagePaths = ctx?.let { CapabilityStoragePathProvider(it) }
+        val activeInstance = ctx?.let { GameInstallScanner.loadActiveInstance(it) }
+        val resolvedGameDir = gameDirOverride
+            ?: activeInstance?.installDirPath?.let(::File)?.takeIf { it.isDirectory }
+            ?: storagePaths?.gamesDir?.listFiles { file -> file.isDirectory }?.firstOrNull()
+
+        if (resolvedGameDir == null || !resolvedGameDir.isDirectory) {
+            val msg = "未检测到已安装的游戏目录，请先下载或导入游戏本体"
+            _uiState.update { state ->
+                state.copy(
+                    gameRuntime = state.gameRuntime.copy(
+                        phase = GameLaunchPhase.FAILED,
+                        isConsoleVisible = true,
+                        backendName = backend.displayName,
+                        statusMessage = msg,
+                        logs = appendBoundedLog(state.gameRuntime.logs, "[ERROR] $msg"),
+                        snackbarMessage = msg,
+                        snackbarToken = state.gameRuntime.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        val runtimeCfg = storagePaths?.let { FexWineRuntimeConfig.loadFromFile(it.runtimeConfigFile) }
+            ?: FexWineRuntimeConfig()
+        val resolvedExe = executableOverride
+            ?: activeInstance?.let { File(resolvedGameDir, it.executableRelativePath) }?.takeIf { it.isFile }
+            ?: findCandidateExecutable(resolvedGameDir, runtimeCfg.targetExecutableCandidates)
+            ?: File(resolvedGameDir, runtimeCfg.targetExecutableCandidates.firstOrNull() ?: LaunchTargetConfig().defaultExecutableName)
+
+        activeGameBackend = backend
+        _uiState.update { state ->
+            state.copy(
+                gameRuntime = GameRuntimeUiState(
+                    phase = GameLaunchPhase.PREPARING,
+                    isConsoleVisible = true,
+                    backendName = backend.displayName,
+                    exitCode = null,
+                    statusMessage = "正在初始化运行环境 (${backend.displayName})...",
+                    logs = listOf("[INFO] 准备启动: ${resolvedExe.name} (后端: ${backend.displayName})"),
+                    snackbarToken = state.gameRuntime.snackbarToken
+                )
+            )
+        }
+
+        gameLaunchJob = workerScope.launch {
+            try {
+                _uiState.update { state ->
+                    state.copy(
+                        gameRuntime = state.gameRuntime.copy(
+                            phase = GameLaunchPhase.RUNNING,
+                            statusMessage = "游戏运行中 (${resolvedExe.name})"
+                        )
+                    )
+                }
+                val result = backend.launch(
+                    RuntimeLaunchRequest(
+                        gameRootDir = resolvedGameDir,
+                        executableFile = resolvedExe,
+                        envOverrides = envOverrides,
+                        onLog = { line -> appendRuntimeLog(line) }
+                    )
+                )
+                val finalPhase = if (result.success) GameLaunchPhase.EXITED else GameLaunchPhase.FAILED
+                _uiState.update { state ->
+                    state.copy(
+                        gameRuntime = state.gameRuntime.copy(
+                            phase = finalPhase,
+                            exitCode = result.exitCode,
+                            statusMessage = result.message,
+                            snackbarMessage = result.message,
+                            snackbarToken = state.gameRuntime.snackbarToken + 1L
+                        )
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { state ->
+                    state.copy(
+                        gameRuntime = state.gameRuntime.copy(
+                            phase = GameLaunchPhase.EXITED,
+                            statusMessage = "游戏启动已停止"
+                        )
+                    )
+                }
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "启动游戏发生未知异常"
+                AppLogger.e("AICL_RUNTIME", "Unexpected game launch failure", t)
+                appendRuntimeLog("[ERROR] $errMsg")
+                _uiState.update { state ->
+                    state.copy(
+                        gameRuntime = state.gameRuntime.copy(
+                            phase = GameLaunchPhase.FAILED,
+                            statusMessage = errMsg,
+                            snackbarMessage = errMsg,
+                            snackbarToken = state.gameRuntime.snackbarToken + 1L
+                        )
+                    )
+                }
+            } finally {
+                if (activeGameBackend === backend) {
+                    activeGameBackend = null
+                }
+            }
+        }
+    }
+
+    private fun appendRuntimeLog(line: String) {
+        _uiState.update { state ->
+            state.copy(
+                gameRuntime = state.gameRuntime.copy(
+                    logs = appendBoundedLog(state.gameRuntime.logs, line)
+                )
+            )
+        }
+    }
+
+    private fun appendBoundedLog(current: List<String>, line: String): List<String> {
+        val next = ArrayList<String>(minOf(current.size + 1, MAX_RUNTIME_LOG_LINES))
+        val dropCount = (current.size + 1 - MAX_RUNTIME_LOG_LINES).coerceAtLeast(0)
+        for (i in dropCount until current.size) {
+            next.add(current[i])
+        }
+        next.add(line)
+        return next
+    }
+
+    private fun findCandidateExecutable(gameRootDir: File, candidates: List<String>): File? {
+        for (candidate in candidates) {
+            val scan = GameInstallScanner.scan(gameRootDir, LaunchTargetConfig(defaultExecutableName = candidate))
+            if (scan is GameScanResult.Found && scan.executableFile.isFile) {
+                return scan.executableFile
+            }
+        }
+        return null
+    }
+
+    companion object {
+        private const val MAX_RUNTIME_LOG_LINES = 500
     }
 }

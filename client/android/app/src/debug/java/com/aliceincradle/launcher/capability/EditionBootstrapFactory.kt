@@ -2,6 +2,7 @@ package com.aliceincradle.launcher.capability
 
 import android.content.Context
 import com.aliceincradle.launcher.runtime.AicpEngineModule
+import com.aliceincradle.launcher.runtime.FexWineRuntimeModule
 
 /** Offline full edition (debug build type): registers every bundled module. */
 object EditionBootstrapFactory {
@@ -12,11 +13,13 @@ object EditionBootstrapFactory {
             registry: CapabilityRegistry,
             sourceConfigProvider: () -> ComponentSourceConfig
         ) {
+            val storagePaths = StoragePathProvider(context)
             registry.register(GeckoCaptureEngineModule())
             registry.register(ExternalRelayCaptureModule())
             registry.register(OnlineComponentSourceModule(sourceConfigProvider))
             registry.register(BundledComponentSourceModule(context))
-            registry.register(AicpEngineModule(StoragePathProvider(context)))
+            registry.register(AicpEngineModule(storagePaths))
+            registry.register(FexWineRuntimeModule(storagePaths))
         }
     }
 }
