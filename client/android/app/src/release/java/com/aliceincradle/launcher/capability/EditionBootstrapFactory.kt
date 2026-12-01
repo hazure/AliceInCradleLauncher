@@ -1,6 +1,7 @@
 package com.aliceincradle.launcher.capability
 
 import android.content.Context
+import com.aliceincradle.launcher.runtime.AicpEngineModule
 
 /** Online lite edition (release build type): relay fallback + on-demand component fetcher only. */
 object EditionBootstrapFactory {
@@ -13,6 +14,7 @@ object EditionBootstrapFactory {
         ) {
             registry.register(ExternalRelayCaptureModule())
             registry.register(OnlineComponentSourceModule(sourceConfigProvider))
+            registry.register(AicpEngineModule(StoragePathProvider(context)))
         }
     }
 }

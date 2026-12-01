@@ -6,6 +6,9 @@ import com.aliceincradle.launcher.bridge.DownloadCoordinator
 import com.aliceincradle.launcher.bridge.GameSourceResolver
 import com.aliceincradle.launcher.bridge.ResolveOutcome
 import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
+import com.aliceincradle.launcher.capability.AicpEngineProvider
+import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
@@ -32,6 +35,9 @@ import com.aliceincradle.launcher.data.UpdateCheckPhase
 import com.aliceincradle.launcher.data.UpdateCheckState
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.runtime.AICPClient
+import com.aliceincradle.launcher.runtime.AicpApplySummary
+import com.aliceincradle.launcher.runtime.AicpEnvelopeParser
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
 import com.aliceincradle.launcher.runtime.GameInstallScanner
@@ -73,11 +79,29 @@ enum class MoreDestination {
     ABOUT
 }
 
+enum class AicpPatchPhase {
+    IDLE,
+    RUNNING,
+    SUCCESS,
+    ERROR
+}
+
+data class AicpPatchUiState(
+    val phase: AicpPatchPhase = AicpPatchPhase.IDLE,
+    val progressPercent: Int = 0,
+    val progressDetail: String = "",
+    val summaryMessage: String? = null,
+    val errorMessage: String? = null,
+    val snackbarMessage: String? = null,
+    val snackbarToken: Long = 0L
+)
+
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
     val downloadPage: DownloadPageState = DownloadPageState(),
-    val aboutPage: AboutPageState = AboutPageState()
+    val aboutPage: AboutPageState = AboutPageState(),
+    val aicpPatch: AicpPatchUiState = AicpPatchUiState()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -92,7 +116,8 @@ class MainViewModel @JvmOverloads constructor(
     private val useWebViewPrimaryOverride: Boolean? = null,
     private val updateCheckerOverride: AppUpdateChecker? = null,
     private val updateChannelStoreOverride: UpdateChannelStore? = null,
-    private val aboutConfigOverride: AboutConfig? = null
+    private val aboutConfigOverride: AboutConfig? = null,
+    private val aicpClientOverride: AICPClient? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -1281,6 +1306,161 @@ class MainViewModel @JvmOverloads constructor(
     fun consumePendingExternalUrl() {
         _acquisitionState.update { state ->
             state.copy(pendingExternalUrl = null)
+        }
+    }
+
+    fun consumeAicpSnackbar() {
+        _uiState.update { state ->
+            state.copy(aicpPatch = state.aicpPatch.copy(snackbarMessage = null))
+        }
+    }
+
+    fun applyAicpPatch(
+        manifestPath: String? = null,
+        gameDir: String? = null,
+        dryRun: Boolean = false
+    ) {
+        if (_uiState.value.aicpPatch.phase == AicpPatchPhase.RUNNING) {
+            return
+        }
+        val client = aicpClientOverride
+            ?: (AppCapabilities.registry.resolve(CapabilityType.AICP_ENGINE) as? AicpEngineProvider)?.client()
+        if (client == null) {
+            val msg = "AICP 补丁引擎不可用：未找到可执行二进制或模块未注册"
+            _uiState.update { state ->
+                state.copy(
+                    aicpPatch = state.aicpPatch.copy(
+                        phase = AicpPatchPhase.ERROR,
+                        errorMessage = msg,
+                        snackbarMessage = msg,
+                        snackbarToken = state.aicpPatch.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        val ctx = appContext
+        val resolvedGameDir = gameDir?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ctx?.let { context ->
+                GameInstallScanner.loadActiveInstance(context)?.installDirPath
+                    ?.takeIf { File(it).isDirectory }
+                    ?: CapabilityStoragePathProvider(context).gamesDir
+                        .listFiles { file -> file.isDirectory }
+                        ?.firstOrNull()
+                        ?.absolutePath
+            }
+        if (resolvedGameDir.isNullOrBlank()) {
+            val msg = "未检测到已安装的游戏目录，请先下载或导入游戏"
+            _uiState.update { state ->
+                state.copy(
+                    aicpPatch = state.aicpPatch.copy(
+                        phase = AicpPatchPhase.ERROR,
+                        errorMessage = msg,
+                        snackbarMessage = msg,
+                        snackbarToken = state.aicpPatch.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        val resolvedManifestPath = manifestPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ctx?.let { context ->
+                CapabilityStoragePathProvider(context).aicpManifestsDir
+                    .listFiles { file -> file.isFile && file.name.endsWith(".json", ignoreCase = true) }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?.absolutePath
+            }
+        if (resolvedManifestPath.isNullOrBlank()) {
+            val msg = "未找到可用的 AICP 补丁清单 (manifest.json)"
+            _uiState.update { state ->
+                state.copy(
+                    aicpPatch = state.aicpPatch.copy(
+                        phase = AicpPatchPhase.ERROR,
+                        errorMessage = msg,
+                        snackbarMessage = msg,
+                        snackbarToken = state.aicpPatch.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                aicpPatch = state.aicpPatch.copy(
+                    phase = AicpPatchPhase.RUNNING,
+                    progressPercent = 0,
+                    progressDetail = "正在启动 AICP 引擎...",
+                    summaryMessage = null,
+                    errorMessage = null
+                )
+            )
+        }
+
+        workerScope.launch {
+            val envelope = client.apply(
+                manifestPath = resolvedManifestPath,
+                gameDir = resolvedGameDir,
+                dryRun = dryRun,
+                onProgress = { update ->
+                    _uiState.update { state ->
+                        state.copy(
+                            aicpPatch = state.aicpPatch.copy(
+                                progressPercent = update.percent,
+                                progressDetail = update.detail.ifBlank { "${update.percent}%" }
+                            )
+                        )
+                    }
+                }
+            )
+            if (envelope.success) {
+                val summary: AicpApplySummary? = AicpEnvelopeParser.parseApplySummary(envelope)
+                val summaryText = if (summary != null) {
+                    "补丁 ${summary.patchId} v${summary.patchVersion} 应用成功（变更 ${summary.changedCount} 项，耗时 ${summary.durationMs}ms）"
+                } else {
+                    "补丁应用成功"
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        aicpPatch = state.aicpPatch.copy(
+                            phase = AicpPatchPhase.SUCCESS,
+                            progressPercent = 100,
+                            progressDetail = "完成",
+                            summaryMessage = summaryText,
+                            errorMessage = null,
+                            snackbarMessage = summaryText,
+                            snackbarToken = state.aicpPatch.snackbarToken + 1L
+                        )
+                    )
+                }
+            } else {
+                val errDetail = envelope.error
+                val errText = buildString {
+                    append(errDetail?.message ?: "补丁应用失败")
+                    if (!errDetail?.code.isNullOrBlank()) {
+                        append(" [").append(errDetail?.code).append(']')
+                    }
+                }
+                AppLogger.w(
+                    "AICL_AICP",
+                    "AICP apply failed",
+                    null,
+                    "code" to (errDetail?.code ?: "UNKNOWN"),
+                    "details" to (errDetail?.details ?: "")
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        aicpPatch = state.aicpPatch.copy(
+                            phase = AicpPatchPhase.ERROR,
+                            errorMessage = errText,
+                            snackbarMessage = errText,
+                            snackbarToken = state.aicpPatch.snackbarToken + 1L
+                        )
+                    )
+                }
+            }
         }
     }
 }

@@ -4,17 +4,37 @@ import android.content.Context
 import java.io.File
 import java.io.IOException
 
+enum class AicpBinarySource {
+    NATIVE_LIB,
+    FILES_FALLBACK,
+    MISSING
+}
+
+data class AicpBinaryResolution(
+    val file: File?,
+    val source: AicpBinarySource,
+    val diagnostic: String
+)
+
 /** Resolves every component, mod, and game-storage path from sandbox roots; nothing is hardcoded. */
 class StoragePathProvider(
     private val filesDirProvider: () -> File,
     private val cacheDirProvider: () -> File,
-    private val externalFilesDirProvider: () -> File? = { null }
+    private val externalFilesDirProvider: () -> File? = { null },
+    private val nativeLibraryDirProvider: () -> File? = { null }
 ) {
     constructor(context: Context) : this(
         filesDirProvider = { context.applicationContext.filesDir },
         cacheDirProvider = { context.applicationContext.cacheDir },
         externalFilesDirProvider = {
             kotlin.runCatching { context.applicationContext.getExternalFilesDir(null) }.getOrNull()
+        },
+        nativeLibraryDirProvider = {
+            kotlin.runCatching {
+                context.applicationContext.applicationInfo?.nativeLibraryDir
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(::File)
+            }.getOrNull()
         }
     )
 
@@ -30,7 +50,54 @@ class StoragePathProvider(
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
+    val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
+    val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
+    val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
+    val aicpNativeBinaryFile: File? get() = nativeLibraryDirProvider()?.let { File(it, AICP_NATIVE_LIB_NAME) }
+    val aicpFallbackBinaryFile: File get() = File(aicpDir, AICP_BINARY_NAME)
     private val tempRoot: File get() = File(cacheDirProvider(), COMPONENTS_DIR)
+
+    /**
+     * Resolves the executable `aicp` binary, preferring `nativeLibraryDir/libaicp.so`
+     * (Android 10+ W^X `noexec` compliant) before falling back to `files/aicp/aicp`.
+     */
+    fun resolveAicpBinary(): AicpBinaryResolution {
+        val checked = mutableListOf<String>()
+        val nativeCandidate = aicpNativeBinaryFile
+        if (nativeCandidate != null) {
+            if (nativeCandidate.isFile && nativeCandidate.canExecute()) {
+                return AicpBinaryResolution(
+                    file = nativeCandidate,
+                    source = AicpBinarySource.NATIVE_LIB,
+                    diagnostic = "Resolved native AICP binary: ${nativeCandidate.absolutePath}"
+                )
+            }
+            checked += "${nativeCandidate.absolutePath} (isFile=${nativeCandidate.isFile}, canExecute=${nativeCandidate.canExecute()})"
+        } else {
+            checked += "<nativeLibraryDir unavailable>"
+        }
+
+        val fallbackCandidate = aicpFallbackBinaryFile
+        if (fallbackCandidate.isFile) {
+            if (!fallbackCandidate.canExecute()) {
+                fallbackCandidate.setExecutable(true, false)
+            }
+            if (fallbackCandidate.canExecute()) {
+                return AicpBinaryResolution(
+                    file = fallbackCandidate,
+                    source = AicpBinarySource.FILES_FALLBACK,
+                    diagnostic = "Resolved fallback AICP binary: ${fallbackCandidate.absolutePath}"
+                )
+            }
+        }
+        checked += "${fallbackCandidate.absolutePath} (isFile=${fallbackCandidate.isFile}, canExecute=${fallbackCandidate.canExecute()})"
+
+        return AicpBinaryResolution(
+            file = null,
+            source = AicpBinarySource.MISSING,
+            diagnostic = "AICP binary unavailable; checked: ${checked.joinToString("; ")}"
+        )
+    }
 
     internal fun sandboxRoots(context: Context? = null): List<File> = buildList {
         add(filesRoot)
@@ -93,6 +160,11 @@ class StoragePathProvider(
     companion object {
         const val COMPONENTS_DIR = "components"
         const val CONFIG_DIR = "config"
+        const val DEPS_DIR = "deps"
+        const val AICP_DIR = "aicp"
+        const val MANIFESTS_DIR = "manifests"
+        const val AICP_NATIVE_LIB_NAME = "libaicp.so"
+        const val AICP_BINARY_NAME = "aicp"
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"
         const val INSTALLED_DIR = "installed"

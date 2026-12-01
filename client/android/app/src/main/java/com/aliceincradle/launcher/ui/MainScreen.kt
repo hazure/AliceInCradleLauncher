@@ -15,12 +15,16 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -47,6 +52,15 @@ fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.aicpPatch.snackbarToken) {
+        val message = uiState.aicpPatch.snackbarMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.consumeAicpSnackbar()
+        }
+    }
 
     BackHandler(enabled = uiState.selectedTab == MainTab.MORE && uiState.moreDestination != MoreDestination.MENU) {
         viewModel.navigateBackInMore()
@@ -67,6 +81,7 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar {
                 MainTab.entries.forEach { tab ->
@@ -91,8 +106,14 @@ fun MainScreen(viewModel: MainViewModel) {
 
         when (uiState.selectedTab) {
             MainTab.HOME -> Box(
-                modifier = contentModifier.testTag("home_empty_container")
-            )
+                modifier = contentModifier.testTag("home_empty_container"),
+                contentAlignment = Alignment.Center
+            ) {
+                AicpPatchPanel(
+                    state = uiState.aicpPatch,
+                    onApplyPatch = { viewModel.applyAicpPatch() }
+                )
+            }
 
             MainTab.DOWNLOAD -> DownloadScreen(
                 state = uiState.downloadPage,
@@ -216,6 +237,56 @@ fun MainScreen(viewModel: MainViewModel) {
             onConfirm = { viewModel.confirmUninstall() },
             onDismiss = { viewModel.dismissUninstallDialog() }
         )
+    }
+}
+
+@Composable
+private fun AicpPatchPanel(
+    state: AicpPatchUiState,
+    onApplyPatch: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Button(
+            onClick = onApplyPatch,
+            enabled = state.phase != AicpPatchPhase.RUNNING,
+            modifier = Modifier.testTag("aicp_apply_patch_button")
+        ) {
+            Text(text = if (state.phase == AicpPatchPhase.RUNNING) "正在应用补丁..." else "应用补丁")
+        }
+
+        if (state.phase == AicpPatchPhase.RUNNING) {
+            LinearProgressIndicator(
+                progress = { (state.progressPercent.coerceIn(0, 100)) / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("aicp_patch_progress")
+            )
+            Text(
+                text = "${state.progressPercent}% ${state.progressDetail}".trim(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (state.phase == AicpPatchPhase.SUCCESS && !state.summaryMessage.isNullOrBlank()) {
+            Text(
+                text = state.summaryMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("aicp_patch_summary")
+            )
+        } else if (state.phase == AicpPatchPhase.ERROR && !state.errorMessage.isNullOrBlank()) {
+            Text(
+                text = state.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("aicp_patch_error")
+            )
+        }
     }
 }
 

@@ -7,6 +7,7 @@ object CapabilityType {
     const val CAPTURE_ENGINE = "capture_engine"
     const val COMPONENT_SOURCE = "component_source"
     const val COMPONENT_PACKAGE = "component_package"
+    const val AICP_ENGINE = "aicp_engine"
 }
 
 /**
@@ -50,6 +51,11 @@ interface CaptureEngineProvider : RuntimeModule {
 interface ComponentSourceProvider : RuntimeModule {
     /** Returns raw manifest JSON. Blocking; callers run it off the main thread. */
     fun loadManifestJson(): String
+}
+
+/** Provides the AICP CLI patcher client capability. */
+interface AicpEngineProvider : RuntimeModule {
+    fun client(): com.aliceincradle.launcher.runtime.AICPClient
 }
 
 /** Snapshot of a registered module for UI rendering; carries no behaviour. */
