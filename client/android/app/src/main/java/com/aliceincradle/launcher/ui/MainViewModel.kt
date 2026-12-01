@@ -21,6 +21,7 @@ import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.DownloadRequest
 import com.aliceincradle.launcher.data.DownloadSourceChannel
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
+import com.aliceincradle.launcher.data.UninstallDialogState
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
@@ -30,6 +31,8 @@ import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import com.aliceincradle.launcher.runtime.GameScanResult
 import com.aliceincradle.launcher.runtime.InstalledGameInstance
 import com.aliceincradle.launcher.runtime.LaunchTargetConfig
+import com.aliceincradle.launcher.runtime.SafeUninstallManager
+import com.aliceincradle.launcher.runtime.SafeUninstallResult
 import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
 import java.io.File
 import java.io.IOException
@@ -48,6 +51,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class MainTab(val label: String) {
     HOME("主页"),
@@ -869,26 +873,28 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             try {
-                val targetDir = CatalogInstallRouter.installItemPayload(
-                    item = item,
-                    payloadFile = fallbackFile,
-                    storageProvider = storageProvider,
-                    fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest",
-                    onProgress = { progress ->
-                        val pct = progress.percent
-                        updateCatalogItem(item.id) { current ->
-                            if (current.installProgressPercent == pct) current
-                            else current.copy(installProgressPercent = pct)
+                val targetDir = withContext(ioDispatcher) {
+                    CatalogInstallRouter.installItemPayload(
+                        item = item,
+                        payloadFile = fallbackFile,
+                        storageProvider = storageProvider,
+                        fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest",
+                        onProgress = { progress ->
+                            val pct = progress.percent
+                            updateCatalogItem(item.id) { current ->
+                                if (current.installProgressPercent == pct) current
+                                else current.copy(installProgressPercent = pct)
+                            }
+                            _acquisitionState.update { state ->
+                                state.copy(
+                                    phase = AcquisitionPhase.EXTRACTING,
+                                    progressPercent = pct,
+                                    statusMessage = "正在安装 ${item.title}: $pct%"
+                                )
+                            }
                         }
-                        _acquisitionState.update { state ->
-                            state.copy(
-                                phase = AcquisitionPhase.EXTRACTING,
-                                progressPercent = pct,
-                                statusMessage = "正在安装 ${item.title}: $pct%"
-                            )
-                        }
-                    }
-                )
+                    )
+                }
 
                 val isGameInstall = item.categoryEnum == CatalogCategory.VANILLA_GAME ||
                     item.categoryEnum == CatalogCategory.MODPACK
@@ -986,6 +992,184 @@ class MainViewModel @JvmOverloads constructor(
                 phase = nextPhase,
                 showCompletionDialog = false
             )
+        }
+    }
+
+    fun requestUninstall(item: DownloadCatalogItem) {
+        if (!item.isInstalled || item.installedPath.isNullOrBlank()) return
+        _uiState.update { state ->
+            state.copy(
+                downloadPage = state.downloadPage.copy(
+                    uninstallDialog = UninstallDialogState(
+                        targetItem = item,
+                        deleteArchive = false,
+                        isProcessing = false,
+                        error = null
+                    )
+                )
+            )
+        }
+    }
+
+    fun updateUninstallDeleteArchive(deleteArchive: Boolean) {
+        _uiState.update { state ->
+            val current = state.downloadPage.uninstallDialog
+            if (current.targetItem == null || current.isProcessing) return@update state
+            state.copy(
+                downloadPage = state.downloadPage.copy(
+                    uninstallDialog = current.copy(deleteArchive = deleteArchive, error = null)
+                )
+            )
+        }
+    }
+
+    fun dismissUninstallDialog() {
+        _uiState.update { state ->
+            if (state.downloadPage.uninstallDialog.isProcessing) return@update state
+            state.copy(
+                downloadPage = state.downloadPage.copy(uninstallDialog = UninstallDialogState())
+            )
+        }
+    }
+
+    fun confirmUninstall() {
+        val dialogState = _uiState.value.downloadPage.uninstallDialog
+        val item = dialogState.targetItem ?: return
+        if (dialogState.isProcessing) return
+        val ctx = appContext
+        if (ctx == null) {
+            _uiState.update { state ->
+                state.copy(
+                    downloadPage = state.downloadPage.copy(
+                        uninstallDialog = state.downloadPage.uninstallDialog.copy(
+                            error = "应用上下文未就绪，无法卸载"
+                        )
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                downloadPage = state.downloadPage.copy(
+                    uninstallDialog = state.downloadPage.uninstallDialog.copy(
+                        isProcessing = true,
+                        error = null
+                    )
+                )
+            )
+        }
+        val storageProvider = CapabilityStoragePathProvider(ctx)
+        val downloadDir = DownloadQueueManager.resolveDownloadDirectory(ctx)
+        workerScope.launch {
+            uninstallItemWithStorage(
+                item = item,
+                deleteArchive = dialogState.deleteArchive,
+                storageProvider = storageProvider,
+                context = ctx,
+                downloadDir = downloadDir
+            )
+        }
+    }
+
+    internal suspend fun uninstallItemWithStorage(
+        item: DownloadCatalogItem,
+        deleteArchive: Boolean,
+        storageProvider: CapabilityStoragePathProvider,
+        context: Context? = appContext,
+        downloadDir: File? = context?.let { DownloadQueueManager.resolveDownloadDirectory(it) }
+    ): Result<SafeUninstallResult> {
+        return extractMutex.withLock {
+            val installPath = item.installedPath?.takeIf { it.isNotBlank() }
+                ?: run {
+                    _uiState.update { state ->
+                        state.copy(
+                            downloadPage = state.downloadPage.copy(
+                                uninstallDialog = state.downloadPage.uninstallDialog.copy(
+                                    isProcessing = false,
+                                    error = "未找到已安装目录"
+                                )
+                            )
+                        )
+                    }
+                    return@withLock Result.failure(IllegalStateException("未找到已安装目录"))
+                }
+
+            val installDir = File(installPath)
+            val effectiveDownloadDir = downloadDir ?: File(storageProvider.filesRoot, "downloads")
+            val archiveFile = item.localFilePath?.takeIf { it.isNotBlank() }?.let(::File)
+                ?: item.fileName.takeIf { it.isNotBlank() }?.let { File(effectiveDownloadDir, it) }
+
+            try {
+                val result = SafeUninstallManager.uninstall(
+                    context = context,
+                    installDir = installDir,
+                    archiveFile = archiveFile,
+                    deleteArchive = deleteArchive,
+                    storageProvider = storageProvider,
+                    downloadDir = effectiveDownloadDir
+                )
+                val hasRetainedArchive = !deleteArchive &&
+                    archiveFile != null &&
+                    archiveFile.isFile &&
+                    archiveFile.length() > 0L
+
+                updateCatalogItem(item.id) { current ->
+                    current.copy(
+                        status = if (hasRetainedArchive) DownloadContentStatus.DOWNLOADED else DownloadContentStatus.AVAILABLE,
+                        progressPercent = if (hasRetainedArchive) 100 else 0,
+                        downloadedBytes = if (hasRetainedArchive) archiveFile!!.length() else 0L,
+                        localFilePath = if (hasRetainedArchive) archiveFile!!.absolutePath else null,
+                        isInstalling = false,
+                        installProgressPercent = 0,
+                        isInstalled = false,
+                        installedPath = null,
+                        errorMessage = null
+                    )
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        downloadPage = state.downloadPage.copy(uninstallDialog = UninstallDialogState())
+                    )
+                }
+                _acquisitionState.update { state ->
+                    val resolvedCanonical = state.resolvedGameDir?.let {
+                        runCatching { it.canonicalPath }.getOrNull()
+                    }
+                    if (resolvedCanonical == result.removedInstallDir.canonicalPath) {
+                        AcquisitionUiState(
+                            phase = AcquisitionPhase.IDLE,
+                            statusMessage = "已卸载 ${item.title}",
+                            resolvedGameDir = null,
+                            showCompletionDialog = false,
+                            noticeToken = state.noticeToken + 1L
+                        )
+                    } else {
+                        state
+                    }
+                }
+                Result.success(result)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val errMsg = t.message ?: "卸载失败"
+                runCatching {
+                    AppLogger.e("AICL_UNINSTALL", "CATALOG_ITEM_UNINSTALL_FAILED", t, "itemId" to item.id)
+                }
+                updateCatalogItem(item.id) { current ->
+                    current.copy(errorMessage = errMsg)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        downloadPage = state.downloadPage.copy(
+                            uninstallDialog = state.downloadPage.uninstallDialog.copy(
+                                isProcessing = false,
+                                error = errMsg
+                            )
+                        )
+                    )
+                }
+                Result.failure(t)
+            }
         }
     }
 

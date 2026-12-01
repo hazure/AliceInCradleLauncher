@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,7 +16,9 @@ import com.aliceincradle.launcher.data.CatalogOriginType
 import com.aliceincradle.launcher.data.CatalogSourceType
 import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
+import com.aliceincradle.launcher.data.UninstallDialogState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,6 +94,88 @@ class T46ComposeCardTest {
             composeRule.onNodeWithText("复制哈希").assertExists()
             composeRule.onNodeWithText("打开来源页").assertExists().performClick()
             assertEquals("https://github.com/example/no-icon-mod", openedSourceUrl)
+        } finally {
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun installedCardShowsUninstallAndConfirmDialogTransitionsCardStatesCorrectly() {
+        val installedItem = DownloadCatalogItem(
+            id = "aic-win-latest",
+            title = "AliceInCradle 0.30i",
+            tags = listOf("0.30i"),
+            sizeLabel = "500 MB",
+            status = DownloadContentStatus.DOWNLOADED,
+            version = "0.30i",
+            categoryEnum = CatalogCategory.VANILLA_GAME,
+            localFilePath = "/tmp/Download/AliceInCradle_ver030i.7z",
+            isInstalled = true,
+            installedPath = "/tmp/Games/0.30i-AliceInCradle"
+        )
+        val cardState = mutableStateOf(installedItem)
+        val dialogState = mutableStateOf(UninstallDialogState())
+        var deleteArchiveChosen: Boolean? = null
+        var confirmClicked = false
+
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            controller.get().setContent {
+                MaterialTheme {
+                    DownloadCatalogRowCard(
+                        item = cardState.value,
+                        onDownloadClick = {},
+                        onCancelDownload = {},
+                        onOpenDownloadedFile = {},
+                        onDetailClick = {},
+                        onUninstallClick = { item ->
+                            dialogState.value = UninstallDialogState(targetItem = item, deleteArchive = false)
+                        }
+                    )
+                    if (dialogState.value.isDialogOpen) {
+                        UninstallConfirmBody(
+                            state = dialogState.value,
+                            onDeleteArchiveChange = {
+                                deleteArchiveChosen = it
+                                dialogState.value = dialogState.value.copy(deleteArchive = it)
+                            },
+                            onConfirm = { confirmClicked = true },
+                            onDismiss = { dialogState.value = UninstallDialogState() }
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("已安装").assertExists()
+            composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertExists().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("仅卸载游戏目录").assertExists()
+            composeRule.onNodeWithText("删除已下载安装包").assertExists()
+            composeRule.onNodeWithTag("uninstall_option_with_archive").performClick()
+            composeRule.waitForIdle()
+            assertEquals(true, deleteArchiveChosen)
+            composeRule.onNodeWithText("确认卸载").performClick()
+            assertTrue(confirmClicked)
+
+            // Transition 1: kept archive -> "安装/查看" and no "卸载" button
+            dialogState.value = UninstallDialogState()
+            cardState.value = installedItem.copy(isInstalled = false, installedPath = null)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("安装/查看").assertExists()
+            composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertDoesNotExist()
+
+            // Transition 2: deleted archive -> "下载" and no "卸载" button
+            cardState.value = installedItem.copy(
+                status = DownloadContentStatus.AVAILABLE,
+                localFilePath = null,
+                isInstalled = false,
+                installedPath = null
+            )
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("下载").assertExists()
+            composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertDoesNotExist()
         } finally {
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

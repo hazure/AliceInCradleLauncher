@@ -18,6 +18,10 @@ class StoragePathProvider(
         }
     )
 
+    internal val filesRoot: File get() = filesDirProvider()
+    internal val cacheRoot: File get() = cacheDirProvider()
+    internal val externalFilesRoot: File? get() = externalFilesDirProvider()
+
     val componentsRoot: File get() = File(filesDirProvider(), COMPONENTS_DIR)
     val configDir: File get() = File(filesDirProvider(), CONFIG_DIR)
     val gameBaseDir: File
@@ -27,6 +31,22 @@ class StoragePathProvider(
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     private val tempRoot: File get() = File(cacheDirProvider(), COMPONENTS_DIR)
+
+    internal fun sandboxRoots(context: Context? = null): List<File> = buildList {
+        add(filesRoot)
+        add(cacheRoot)
+        externalFilesRoot?.let(::add)
+        if (context != null) {
+            val appCtx = context.applicationContext
+            add(appCtx.filesDir)
+            add(appCtx.cacheDir)
+            kotlin.runCatching { appCtx.getExternalFilesDir(null) }.getOrNull()?.let(::add)
+            kotlin.runCatching { appCtx.externalCacheDir }.getOrNull()?.let(::add)
+            kotlin.runCatching { appCtx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) }
+                .getOrNull()
+                ?.let(::add)
+        }
+    }.distinctBy { kotlin.runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
 
     fun installedDir(componentId: String): File = File(File(componentsRoot, INSTALLED_DIR), componentId)
     fun payloadFile(componentId: String): File = File(installedDir(componentId), PAYLOAD_NAME)

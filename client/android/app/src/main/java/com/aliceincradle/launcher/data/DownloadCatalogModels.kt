@@ -172,6 +172,15 @@ data class ManualShortCodeState(
     val error: String? = null
 )
 
+data class UninstallDialogState(
+    val targetItem: DownloadCatalogItem? = null,
+    val deleteArchive: Boolean = false,
+    val isProcessing: Boolean = false,
+    val error: String? = null
+) {
+    val isDialogOpen: Boolean get() = targetItem != null
+}
+
 data class DownloadPageState(
     val filter: DownloadFilterState = DownloadFilterState(),
     val statsText: String = "正在拉取远端资源列表...",
@@ -181,7 +190,8 @@ data class DownloadPageState(
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
     val pendingCaptureItemId: String? = null,
-    val manualShortCode: ManualShortCodeState = ManualShortCodeState()
+    val manualShortCode: ManualShortCodeState = ManualShortCodeState(),
+    val uninstallDialog: UninstallDialogState = UninstallDialogState()
 ) {
     val activeDownloadCount: Int
         get() = allItems.count {

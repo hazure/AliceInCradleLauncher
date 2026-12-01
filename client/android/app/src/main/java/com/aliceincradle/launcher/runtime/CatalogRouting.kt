@@ -1,5 +1,7 @@
 package com.aliceincradle.launcher.runtime
 
+import android.content.Context
+import android.os.Environment
 import com.aliceincradle.launcher.bridge.ArchiveContainer
 import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
@@ -7,17 +9,33 @@ import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogSourceType
 import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.logging.AppLogger
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.sf.sevenzipjbinding.ArchiveFormat
+import net.sf.sevenzipjbinding.ExtractAskMode
+import net.sf.sevenzipjbinding.ExtractOperationResult
+import net.sf.sevenzipjbinding.IArchiveExtractCallback
+import net.sf.sevenzipjbinding.IInArchive
+import net.sf.sevenzipjbinding.ISequentialOutStream
+import net.sf.sevenzipjbinding.PropID
+import net.sf.sevenzipjbinding.SevenZip
+import net.sf.sevenzipjbinding.SevenZipException
+import net.sf.sevenzipjbinding.SevenZipNativeInitializationException
+import net.sf.sevenzipjbinding.impl.RandomAccessFileInStream
 
 enum class SourceDownloadStrategy {
     IN_APP_CAPTURE,
@@ -117,7 +135,8 @@ data class ExtractProgress(
 data class ExtractedEntryExpectation(
     val relativePath: String,
     val expectedSize: Long,
-    val expectedCrc32: Long? = null
+    val expectedCrc32: Long? = null,
+    val expectedSha256: String? = null
 )
 
 data class ExtractManifest(
@@ -131,7 +150,16 @@ interface PluggableArchiveExtractor {
     val id: String
     val displayName: String
     val supportedExtensions: Set<String>
+    val priority: Int get() = 0
     fun isAvailable(): Boolean
+    fun extract(
+        archiveFile: File,
+        destDir: File,
+        onProgress: (ExtractProgress) -> Unit = {}
+    ) {
+        extractWithManifest(archiveFile, destDir, onProgress)
+    }
+
     fun extractWithManifest(
         archiveFile: File,
         destDir: File,
@@ -139,12 +167,15 @@ interface PluggableArchiveExtractor {
     ): ExtractManifest
 }
 
+typealias ArchiveExtractor = PluggableArchiveExtractor
+
 object CatalogExtractorRegistry {
     private const val TAG = "AICL_INSTALL"
     private val extractors = ConcurrentHashMap<String, PluggableArchiveExtractor>()
     private val magicDetector = ArchiveMagicDetector()
 
     init {
+        register(BuiltinSevenZipExtractor())
         register(BuiltinZipExtractor())
         register(ExternalSevenZipCliExtractor())
     }
@@ -157,6 +188,9 @@ object CatalogExtractorRegistry {
         extractors.remove(id)
     }
 
+    fun listRegistered(): List<PluggableArchiveExtractor> =
+        extractors.values.sortedWith(compareByDescending<PluggableArchiveExtractor> { it.priority }.thenBy { it.id })
+
     fun resolveForFile(file: File): PluggableArchiveExtractor? {
         val ext = if (file.isFile) {
             when (magicDetector.detectContainer(file)) {
@@ -167,8 +201,14 @@ object CatalogExtractorRegistry {
         } else {
             file.extension.lowercase(Locale.ROOT)
         }
-        return extractors.values.firstOrNull { ext in it.supportedExtensions && it.isAvailable() }
-            ?: extractors.values.firstOrNull { ext in it.supportedExtensions }
+        return extractors.values
+            .filter { ext in it.supportedExtensions }
+            .sortedWith(
+                compareByDescending<PluggableArchiveExtractor> { it.isAvailable() }
+                    .thenByDescending { it.priority }
+                    .thenBy { it.id }
+            )
+            .firstOrNull()
     }
 
     fun validateZipSlip(destDir: File, entryName: String): File {
@@ -231,10 +271,13 @@ object CatalogExtractorRegistry {
     }
 }
 
+typealias ArchiveExtractorRegistry = CatalogExtractorRegistry
+
 class BuiltinZipExtractor : PluggableArchiveExtractor {
     override val id: String = "extractor.zip_builtin"
     override val displayName: String = "内置 ZIP 解压器"
     override val supportedExtensions: Set<String> = setOf("zip")
+    override val priority: Int = 100
 
     override fun isAvailable(): Boolean = true
 
@@ -318,6 +361,336 @@ class BuiltinZipExtractor : PluggableArchiveExtractor {
     }
 }
 
+class BuiltinSevenZipExtractor : PluggableArchiveExtractor {
+    override val id: String = "extractor.seven_z"
+    override val displayName: String = "内置 7z 流式解压器 (BCJ2/LZMA2)"
+    override val supportedExtensions: Set<String> = setOf("7z")
+    override val priority: Int = 100
+
+    override fun isAvailable(): Boolean = true
+
+    override fun extractWithManifest(
+        archiveFile: File,
+        destDir: File,
+        onProgress: (ExtractProgress) -> Unit
+    ): ExtractManifest {
+        if (!archiveFile.isFile || !archiveFile.canRead()) {
+            throw IOException("归档文件不可读: ${archiveFile.name}")
+        }
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw IOException("无法创建解压目录: ${destDir.absolutePath}")
+        }
+
+        val archiveSize = archiveFile.length().coerceAtLeast(1L)
+        AppLogger.i(TAG, "Start native 7z extraction", "archive" to archiveFile.name, "archiveBytes" to archiveSize)
+        onProgress(ExtractProgress(0, 0L, archiveSize))
+
+        val raw = try {
+            NativeSevenZipRunner.extract(
+                archiveFile = archiveFile,
+                destDir = destDir,
+                archiveSize = archiveSize,
+                onProgress = onProgress
+            )
+        } catch (e: LinkageError) {
+            throw IOException("内置 7z 引擎在当前测试环境不可用: ${e.message}", e)
+        }
+
+        val strippedRoot = CatalogExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
+        val remapped = CatalogExtractorRegistry.remapEntriesAfterStrip(raw.expectations, strippedRoot)
+        onProgress(ExtractProgress(raw.extractedEntries, raw.finalTotal, raw.finalTotal))
+        AppLogger.i(
+            TAG,
+            "Completed native 7z extraction",
+            "archive" to archiveFile.name,
+            "entries" to raw.extractedEntries,
+            "bytes" to raw.finalTotal
+        )
+        return ExtractManifest(strippedRootDir = strippedRoot, entries = remapped)
+    }
+
+    internal data class NativeExtractRawResult(
+        val extractedEntries: Int,
+        val finalTotal: Long,
+        val expectations: List<ExtractedEntryExpectation>
+    )
+
+    /**
+     * Pure JVM extraction session & Zip-Slip/stream handler decoupled from native JNI classes
+     * so unit tests on JDK 17 can exercise callback streaming, buffering, and path safety directly.
+     */
+    internal class SevenZExtractSessionHandler(
+        private val archiveName: String,
+        private val destDir: File,
+        initialTotalBytes: Long,
+        private val onProgress: (ExtractProgress) -> Unit
+    ) {
+        @Volatile
+        var processedEntries: Int = 0
+            private set
+
+        @Volatile
+        var totalBytes: Long = initialTotalBytes.coerceAtLeast(1L)
+            private set
+
+        private var currentOut: OutputStream? = null
+        private var currentIsFolder: Boolean = false
+        private var currentEntryPath: String = ""
+        private var lastEmitMs: Long = 0L
+        private var lastEmitPercent: Int = 0
+
+        fun onSetTotal(total: Long) {
+            if (total > 0L) {
+                totalBytes = total
+            }
+        }
+
+        fun onSetCompleted(complete: Long) {
+            val safeTotal = totalBytes.coerceAtLeast(1L)
+            val clamped = complete.coerceIn(0L, (safeTotal - 1L).coerceAtLeast(0L))
+            val pct = ((clamped * 100L) / safeTotal).toInt().coerceIn(0, 99)
+            val now = System.currentTimeMillis()
+            if (pct != lastEmitPercent || now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                lastEmitMs = now
+                lastEmitPercent = pct
+                AppLogger.progress(
+                    key = "7z:$archiveName",
+                    tag = TAG,
+                    message = "Extracting 7z archive",
+                    percent = pct,
+                    "entries" to processedEntries
+                )
+                onProgress(ExtractProgress(processedEntries, clamped, safeTotal))
+            }
+        }
+
+        fun openEntryStream(rawPath: String?, isFolder: Boolean): OutputStream? {
+            closeCurrentStream()
+            val cleanRaw = rawPath?.takeIf { it.isNotBlank() } ?: return null
+            val entryPath = cleanRaw.replace('\\', '/')
+            currentEntryPath = entryPath
+            currentIsFolder = isFolder
+
+            val target = CatalogExtractorRegistry.validateZipSlip(destDir, entryPath)
+            if (isFolder) {
+                target.mkdirs()
+                return null
+            }
+            if (target.canonicalFile == destDir.canonicalFile) {
+                throw IOException("非法文件路径: $entryPath")
+            }
+            target.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw IOException("无法创建解压子目录: ${parent.absolutePath}")
+                }
+            }
+
+            val out = BufferedOutputStream(FileOutputStream(target), STREAM_BUFFER_SIZE)
+            currentOut = out
+            return out
+        }
+
+        fun writeChunk(data: ByteArray?): Int {
+            val out = currentOut ?: return 0
+            if (data == null || data.isEmpty()) return 0
+            out.write(data)
+            return data.size
+        }
+
+        fun finishEntry(ok: Boolean, statusName: String) {
+            closeCurrentStream()
+            if (!currentIsFolder) {
+                if (!ok) {
+                    throw IOException("7z 解压失败 ($statusName): $currentEntryPath")
+                }
+                processedEntries += 1
+            }
+        }
+
+        fun closeCurrentStreamQuietly() {
+            try {
+                closeCurrentStream()
+            } catch (t: Throwable) {
+                AppLogger.w(TAG, "Failed closing 7z entry stream", t, "entry" to currentEntryPath)
+            }
+        }
+
+        private fun closeCurrentStream() {
+            val out = currentOut ?: return
+            currentOut = null
+            out.use { it.flush() }
+        }
+    }
+
+    companion object {
+        const val STREAM_BUFFER_SIZE = 64 * 1024
+        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+        private const val TAG = "AICL_7Z"
+    }
+}
+
+/**
+ * Isolated native 7-Zip-JBinding bridge loaded lazily only when extracting a `.7z` archive,
+ * keeping Java-21 native binding classes out of registry initialization on JDK 17 test runners.
+ */
+private object NativeSevenZipRunner {
+    private const val TAG = "AICL_7Z"
+
+    fun extract(
+        archiveFile: File,
+        destDir: File,
+        archiveSize: Long,
+        onProgress: (ExtractProgress) -> Unit
+    ): BuiltinSevenZipExtractor.NativeExtractRawResult {
+        var extractedEntries = 0
+        var finalTotal = archiveSize
+        val expectations = mutableListOf<ExtractedEntryExpectation>()
+
+        try {
+            RandomAccessFile(archiveFile, "r").use { raf ->
+                val inStream = RandomAccessFileInStream(raf)
+                try {
+                    SevenZip.openInArchive(ArchiveFormat.SEVEN_ZIP, inStream).use { inArchive ->
+                        val itemCount = inArchive.numberOfItems
+                        val totalUnpacked = collectMetadataAndComputeTotal(
+                            inArchive = inArchive,
+                            itemCount = itemCount,
+                            fallbackBytes = archiveSize,
+                            outExpectations = expectations
+                        )
+                        finalTotal = totalUnpacked
+                        if (itemCount > 0) {
+                            val indices = IntArray(itemCount) { it }
+                            val handler = BuiltinSevenZipExtractor.SevenZExtractSessionHandler(
+                                archiveName = archiveFile.name,
+                                destDir = destDir,
+                                initialTotalBytes = totalUnpacked,
+                                onProgress = onProgress
+                            )
+                            val callback = NativeExtractCallback(
+                                handler = handler,
+                                pathResolver = { index -> inArchive.getStringProperty(index, PropID.PATH) },
+                                folderChecker = { index -> (inArchive.getProperty(index, PropID.IS_FOLDER) as? Boolean) ?: false },
+                                antiChecker = { index -> (inArchive.getProperty(index, PropID.IS_ANTI) as? Boolean) ?: false }
+                            )
+                            try {
+                                inArchive.extract(indices, false, callback)
+                            } finally {
+                                handler.closeCurrentStreamQuietly()
+                            }
+                            extractedEntries = handler.processedEntries
+                            finalTotal = handler.totalBytes
+                        }
+                    }
+                } finally {
+                    try {
+                        inStream.close()
+                    } catch (t: Throwable) {
+                        AppLogger.w(TAG, "Failed closing 7z input stream", t, "archive" to archiveFile.name)
+                    }
+                }
+            }
+        } catch (e: SevenZipNativeInitializationException) {
+            throw IOException("内置 7z 引擎初始化失败: ${e.message}", e)
+        } catch (e: SevenZipException) {
+            throw IOException("7z 解压失败: ${e.message}", e)
+        }
+
+        return BuiltinSevenZipExtractor.NativeExtractRawResult(
+            extractedEntries = extractedEntries,
+            finalTotal = finalTotal,
+            expectations = expectations
+        )
+    }
+
+    private fun collectMetadataAndComputeTotal(
+        inArchive: IInArchive,
+        itemCount: Int,
+        fallbackBytes: Long,
+        outExpectations: MutableList<ExtractedEntryExpectation>
+    ): Long {
+        var total = 0L
+        for (idx in 0 until itemCount) {
+            val isFolder = (inArchive.getProperty(idx, PropID.IS_FOLDER) as? Boolean) ?: false
+            val isAnti = (inArchive.getProperty(idx, PropID.IS_ANTI) as? Boolean) ?: false
+            if (isFolder || isAnti) continue
+
+            val rawPath = inArchive.getStringProperty(idx, PropID.PATH)?.takeIf { it.isNotBlank() } ?: continue
+            val normalizedPath = rawPath.replace('\\', '/').trimStart('/')
+            val size = (inArchive.getProperty(idx, PropID.SIZE) as? Number)?.toLong()?.coerceAtLeast(0L) ?: -1L
+            if (size > 0L) total += size
+            val crc32 = (inArchive.getProperty(idx, PropID.CRC) as? Number)?.toLong()?.and(0xFFFFFFFFL)
+            val sha256Hex = (inArchive.getProperty(idx, PropID.SHA256) as? ByteArray)
+                ?.takeIf { it.isNotEmpty() }
+                ?.joinToString("") { "%02x".format(it) }
+
+            outExpectations.add(
+                ExtractedEntryExpectation(
+                    relativePath = normalizedPath,
+                    expectedSize = size,
+                    expectedCrc32 = crc32,
+                    expectedSha256 = sha256Hex
+                )
+            )
+        }
+        return total.coerceAtLeast(fallbackBytes)
+    }
+
+    private class NativeExtractCallback(
+        private val handler: BuiltinSevenZipExtractor.SevenZExtractSessionHandler,
+        private val pathResolver: (Int) -> String?,
+        private val folderChecker: (Int) -> Boolean,
+        private val antiChecker: (Int) -> Boolean
+    ) : IArchiveExtractCallback {
+
+        override fun setTotal(total: Long) = handler.onSetTotal(total)
+
+        override fun setCompleted(complete: Long) = handler.onSetCompleted(complete)
+
+        override fun getStream(index: Int, extractAskMode: ExtractAskMode): ISequentialOutStream? {
+            if (extractAskMode != ExtractAskMode.EXTRACT || antiChecker(index)) {
+                handler.closeCurrentStreamQuietly()
+                return null
+            }
+            if (Thread.currentThread().isInterrupted) {
+                handler.closeCurrentStreamQuietly()
+                throw SevenZipException("解压已取消")
+            }
+            val out = try {
+                handler.openEntryStream(pathResolver(index), folderChecker(index))
+            } catch (io: IOException) {
+                throw SevenZipException(io.message ?: "解压路径校验失败", io)
+            }
+            if (out == null) return null
+            return ISequentialOutStream { data ->
+                if (Thread.currentThread().isInterrupted) {
+                    throw SevenZipException("解压已取消")
+                }
+                try {
+                    handler.writeChunk(data)
+                } catch (io: IOException) {
+                    throw SevenZipException("写入解压文件失败", io)
+                }
+            }
+        }
+
+        override fun prepareOperation(extractAskMode: ExtractAskMode) = Unit
+
+        override fun setOperationResult(extractOperationResult: ExtractOperationResult) {
+            try {
+                handler.finishEntry(
+                    ok = extractOperationResult == ExtractOperationResult.OK,
+                    statusName = extractOperationResult.name
+                )
+            } catch (io: IOException) {
+                throw SevenZipException(io.message ?: "7z 解压失败", io)
+            }
+        }
+    }
+}
+
+typealias SevenZArchiveExtractorProvider = BuiltinSevenZipExtractor
+
 class ExternalSevenZipCliExtractor(
     private val envProvider: () -> Map<String, String> = {
         runCatching { System.getenv() }.getOrDefault(emptyMap())
@@ -326,6 +699,7 @@ class ExternalSevenZipCliExtractor(
     override val id: String = "extractor.seven_z_cli"
     override val displayName: String = "系统 7z CLI 解压器"
     override val supportedExtensions: Set<String> = setOf("7z")
+    override val priority: Int = 10
 
     fun resolveExecutable(): File? {
         val pathDirs = envProvider()["PATH"]
@@ -437,6 +811,13 @@ object PostInstallVerifier {
                     val actualCrc = computeCrc32(file)
                     if (actualCrc != expectedCrc) {
                         throw InstallVerificationException("校验失败：文件 CRC32 不匹配 ($rel)")
+                    }
+                }
+                val expectedSha = entry.expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+                if (expectedSha != null) {
+                    val actualSha = computeSha256Hex(file)
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        throw InstallVerificationException("校验失败：文件 SHA-256 不匹配 ($rel)")
                     }
                 }
             }
@@ -581,5 +962,130 @@ object CatalogInstallRouter {
             staging.copyRecursively(targetDir, overwrite = true)
             staging.deleteRecursively()
         }
+    }
+}
+
+data class SafeUninstallResult(
+    val removedInstallDir: File,
+    val deletedArchiveFile: File?
+)
+
+object SafeUninstallManager {
+    private const val TAG = "AICL_UNINSTALL"
+
+    fun resolveSandboxRoots(
+        context: Context?,
+        storageProvider: CapabilityStoragePathProvider
+    ): List<File> = storageProvider.sandboxRoots(context)
+
+    fun resolveProtectedRoots(
+        context: Context?,
+        storageProvider: CapabilityStoragePathProvider,
+        downloadDir: File? = null
+    ): List<File> = buildList {
+        addAll(resolveSandboxRoots(context, storageProvider))
+        add(storageProvider.gameBaseDir)
+        add(storageProvider.gamesDir)
+        add(storageProvider.modsDir)
+        add(storageProvider.componentsRoot)
+        add(File(storageProvider.filesRoot, CapabilityStoragePathProvider.GAMES_DIR))
+        add(File(storageProvider.filesRoot, CapabilityStoragePathProvider.MODS_DIR))
+        add(File(storageProvider.filesRoot, "downloads"))
+        if (downloadDir != null) add(downloadDir)
+        if (context != null) {
+            val appCtx = context.applicationContext
+            kotlin.runCatching { appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }
+                .getOrNull()
+                ?.let(::add)
+        }
+    }.distinctBy { kotlin.runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+    fun assertPathWithinSandbox(
+        target: File,
+        sandboxRoots: List<File>,
+        protectedRoots: List<File>,
+        label: String
+    ): File {
+        val canonicalTarget = target.canonicalFile
+        val canonicalProtected = protectedRoots.map { it.canonicalFile }
+        if (canonicalProtected.any { it.path == canonicalTarget.path }) {
+            throw SecurityException("拒绝卸载根级目录 ($label): ${canonicalTarget.path}")
+        }
+        val canonicalSandbox = sandboxRoots.map { it.canonicalFile }
+        val insideSandbox = canonicalSandbox.any { root ->
+            canonicalTarget.path.startsWith(root.path + File.separator)
+        }
+        if (!insideSandbox) {
+            throw SecurityException("拒绝越界删除 ($label 位于应用私有目录外): ${canonicalTarget.path}")
+        }
+        return canonicalTarget
+    }
+
+    suspend fun uninstall(
+        context: Context?,
+        installDir: File,
+        archiveFile: File?,
+        deleteArchive: Boolean,
+        storageProvider: CapabilityStoragePathProvider,
+        downloadDir: File? = null
+    ): SafeUninstallResult = withContext(Dispatchers.IO) {
+        val sandboxRoots = resolveSandboxRoots(context, storageProvider)
+        val protectedRoots = resolveProtectedRoots(context, storageProvider, downloadDir)
+
+        val safeInstallDir = assertPathWithinSandbox(
+            target = installDir,
+            sandboxRoots = sandboxRoots,
+            protectedRoots = protectedRoots,
+            label = "游戏目录"
+        )
+        if (safeInstallDir.exists() && !safeInstallDir.isDirectory) {
+            throw IOException("卸载失败：目标不是有效目录 (${safeInstallDir.name})")
+        }
+
+        val safeArchive = if (deleteArchive && archiveFile != null) {
+            assertPathWithinSandbox(
+                target = archiveFile,
+                sandboxRoots = sandboxRoots,
+                protectedRoots = protectedRoots,
+                label = "安装包"
+            ).also { file ->
+                if (file.exists() && file.isDirectory) {
+                    throw IOException("卸载失败：安装包路径指向目录而非文件 (${file.name})")
+                }
+            }
+        } else {
+            null
+        }
+
+        if (safeInstallDir.exists() && (!safeInstallDir.deleteRecursively() || safeInstallDir.exists())) {
+            throw IOException("卸载失败：无法清理目录 ${safeInstallDir.name}")
+        }
+
+        var deletedArchive: File? = null
+        if (safeArchive != null && safeArchive.exists()) {
+            if (!safeArchive.delete() || safeArchive.exists()) {
+                throw IOException("已卸载游戏目录，但删除安装包失败: ${safeArchive.name}")
+            }
+            deletedArchive = safeArchive
+        }
+
+        if (context != null) {
+            GameInstallScanner.clearActiveInstance(context, installDir.absolutePath)
+            val active = GameInstallScanner.loadActiveInstance(context)
+            val activeCanonical = active?.let {
+                kotlin.runCatching { File(it.installDirPath).canonicalPath }.getOrNull()
+            }
+            if (active != null && activeCanonical == safeInstallDir.canonicalPath) {
+                GameInstallScanner.clearActiveInstance(context, active.installDirPath)
+            }
+        }
+
+        AppLogger.i(
+            TAG,
+            "SAFE_UNINSTALL_COMPLETED",
+            "installDir" to safeInstallDir.name,
+            "deletedArchive" to (deletedArchive?.name ?: "kept")
+        )
+        SafeUninstallResult(removedInstallDir = safeInstallDir, deletedArchiveFile = deletedArchive)
     }
 }

@@ -1,6 +1,7 @@
 package com.aliceincradle.launcher.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +71,7 @@ import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
 import com.aliceincradle.launcher.data.DownloadFilterState
 import com.aliceincradle.launcher.data.DownloadPageState
+import com.aliceincradle.launcher.data.UninstallDialogState
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
 import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
 
@@ -88,6 +92,7 @@ fun DownloadScreen(
     onDetailClick: (DownloadCatalogItem) -> Unit,
     onDismissDetail: () -> Unit,
     onOpenManualShortCode: () -> Unit = {},
+    onUninstallClick: (DownloadCatalogItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -218,7 +223,8 @@ fun DownloadScreen(
                             onDownloadClick = onDownloadClick,
                             onCancelDownload = onCancelDownload,
                             onOpenDownloadedFile = onOpenDownloadedFile,
-                            onDetailClick = onDetailClick
+                            onDetailClick = onDetailClick,
+                            onUninstallClick = onUninstallClick
                         )
                     }
                 }
@@ -368,15 +374,17 @@ internal fun DownloadCatalogRowCard(
     onDownloadClick: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenDownloadedFile: (DownloadCatalogItem) -> Unit,
-    onDetailClick: (DownloadCatalogItem) -> Unit
+    onDetailClick: (DownloadCatalogItem) -> Unit,
+    onUninstallClick: (DownloadCatalogItem) -> Unit = {}
 ) {
-    val (statusIcon, statusTint, statusDesc) = when (item.status) {
-        DownloadContentStatus.DOWNLOADED -> Triple(Icons.Default.Check, Color(0xFF2E7D32), "已下载")
-        DownloadContentStatus.AVAILABLE -> Triple(Icons.Default.Download, Color(0xFF1565C0), "可下载")
-        DownloadContentStatus.QUEUED,
-        DownloadContentStatus.DOWNLOADING -> Triple(Icons.Default.Download, Color(0xFFEF6C00), "下载中")
-        DownloadContentStatus.FAILED -> Triple(Icons.Default.ErrorOutline, Color(0xFFC62828), "下载失败")
-        DownloadContentStatus.DISABLED -> Triple(Icons.Default.Block, Color(0xFF757575), "已禁用或不兼容")
+    val (statusIcon, statusTint, statusDesc) = when {
+        item.isInstalled -> Triple(Icons.Default.Check, Color(0xFF2E7D32), "已安装")
+        item.status == DownloadContentStatus.DOWNLOADED -> Triple(Icons.Default.Check, Color(0xFF2E7D32), "已下载")
+        item.status == DownloadContentStatus.AVAILABLE -> Triple(Icons.Default.Download, Color(0xFF1565C0), "可下载")
+        item.status == DownloadContentStatus.QUEUED ||
+            item.status == DownloadContentStatus.DOWNLOADING -> Triple(Icons.Default.Download, Color(0xFFEF6C00), "下载中")
+        item.status == DownloadContentStatus.FAILED -> Triple(Icons.Default.ErrorOutline, Color(0xFFC62828), "下载失败")
+        else -> Triple(Icons.Default.Block, Color(0xFF757575), "已禁用或不兼容")
     }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -515,14 +523,16 @@ internal fun DownloadCatalogRowCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val canInstallDownloaded = item.status == DownloadContentStatus.DOWNLOADED && !item.localFilePath.isNullOrBlank()
+                    val canUninstall = item.isInstalled && !item.installedPath.isNullOrBlank()
                     val routeStrategy = CatalogSourceRouter.decide(item).strategy
-                    val actionEnabled = !item.isInstalling && (
+                    val actionEnabled = !item.isInstalling && !canUninstall && (
                         item.status == DownloadContentStatus.AVAILABLE ||
                             item.status == DownloadContentStatus.FAILED ||
                             canInstallDownloaded
                         )
                     val actionLabel = when {
                         item.isInstalling -> "安装中 ${item.installProgressPercent}%"
+                        canUninstall -> "已安装"
                         item.status == DownloadContentStatus.DOWNLOADED -> if (canInstallDownloaded) "安装/查看" else "已下载"
                         item.status == DownloadContentStatus.QUEUED -> "排队中"
                         item.status == DownloadContentStatus.DOWNLOADING -> "下载中 ${item.progressPercent}%"
@@ -549,6 +559,25 @@ internal fun DownloadCatalogRowCard(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1
                         )
+                    }
+                    if (canUninstall) {
+                        OutlinedButton(
+                            onClick = { onUninstallClick(item) },
+                            enabled = !item.isInstalling,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .testTag("download_uninstall_${item.id}")
+                        ) {
+                            Text(
+                                text = "卸载",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        }
                     }
                     TextButton(
                         onClick = { onDetailClick(item) },
@@ -599,6 +628,163 @@ internal fun DownloadCatalogDetailDialog(
             }
         }
     )
+}
+
+@Composable
+internal fun UninstallConfirmDialog(
+    state: UninstallDialogState,
+    onDeleteArchiveChange: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val item = state.targetItem ?: return
+    AlertDialog(
+        onDismissRequest = { if (!state.isProcessing) onDismiss() },
+        title = {
+            Text(
+                text = "确认卸载「${item.title}」",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            UninstallConfirmBody(
+                state = state,
+                onDeleteArchiveChange = onDeleteArchiveChange
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = !state.isProcessing,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text(text = if (state.isProcessing) "卸载中..." else "确认卸载")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !state.isProcessing
+            ) {
+                Text(text = "取消")
+            }
+        }
+    )
+}
+
+@Composable
+internal fun UninstallConfirmBody(
+    state: UninstallDialogState,
+    onDeleteArchiveChange: (Boolean) -> Unit,
+    onConfirm: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
+) {
+    val item = state.targetItem ?: return
+    val hasLocalArchive = !item.localFilePath.isNullOrBlank()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (!item.installedPath.isNullOrBlank()) {
+            Text(
+                text = "游戏目录：${item.installedPath}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (hasLocalArchive) {
+            Text(
+                text = "安装包：${item.localFilePath}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        UninstallOptionRow(
+            selected = !state.deleteArchive,
+            enabled = !state.isProcessing,
+            title = "仅卸载游戏目录",
+            subtitle = "清理已解压目录，保留安装包（卡片将恢复为「安装」）",
+            tag = "uninstall_option_dir_only",
+            onClick = { onDeleteArchiveChange(false) }
+        )
+        UninstallOptionRow(
+            selected = state.deleteArchive,
+            enabled = !state.isProcessing && hasLocalArchive,
+            title = "删除已下载安装包",
+            subtitle = if (hasLocalArchive) {
+                "同时卸载游戏目录并删除本地安装包（卡片将恢复为「下载」）"
+            } else {
+                "当前未关联本地安装包"
+            },
+            tag = "uninstall_option_with_archive",
+            onClick = { onDeleteArchiveChange(true) }
+        )
+
+        if (!state.error.isNullOrBlank()) {
+            Text(
+                text = state.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("uninstall_error_text")
+            )
+        }
+        if (onConfirm != null && onDismiss != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss, enabled = !state.isProcessing) {
+                    Text(text = "取消")
+                }
+                TextButton(onClick = onConfirm, enabled = !state.isProcessing) {
+                    Text(text = if (state.isProcessing) "卸载中..." else "确认卸载")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UninstallOptionRow(
+    selected: Boolean,
+    enabled: Boolean,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            enabled = enabled
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable

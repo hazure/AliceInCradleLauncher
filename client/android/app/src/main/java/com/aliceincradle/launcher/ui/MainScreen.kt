@@ -129,6 +129,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 onDetailClick = { viewModel.openCatalogItemDetail(it) },
                 onDismissDetail = { viewModel.dismissCatalogItemDetail() },
                 onOpenManualShortCode = { viewModel.openManualShortCodeDialog() },
+                onUninstallClick = { viewModel.requestUninstall(it) },
                 modifier = contentModifier
             )
 
@@ -202,6 +203,15 @@ fun MainScreen(viewModel: MainViewModel) {
                     Text("确定")
                 }
             }
+        )
+    }
+
+    if (uiState.downloadPage.uninstallDialog.isDialogOpen) {
+        UninstallConfirmDialog(
+            state = uiState.downloadPage.uninstallDialog,
+            onDeleteArchiveChange = { viewModel.updateUninstallDeleteArchive(it) },
+            onConfirm = { viewModel.confirmUninstall() },
+            onDismiss = { viewModel.dismissUninstallDialog() }
         )
     }
 }
