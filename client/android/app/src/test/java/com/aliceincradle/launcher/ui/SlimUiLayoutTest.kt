@@ -68,7 +68,7 @@ class SlimUiLayoutTest {
             assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
             composeRule.onNodeWithTag("more_menu_screen").assertExists()
             composeRule.onNodeWithTag("more_logo_showcase").assertExists()
-            composeRule.onNodeWithTag("more_brand_logo").assertExists()
+            composeRule.onNodeWithTag("more_brand_banner").assertExists()
             composeRule.onNodeWithTag("more_minimal_version").assertExists()
             composeRule.onNodeWithTag("more_menu_settings").assertExists()
             composeRule.onNodeWithTag("more_menu_about").assertExists()

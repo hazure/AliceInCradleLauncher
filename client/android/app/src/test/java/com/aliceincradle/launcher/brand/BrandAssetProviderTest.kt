@@ -29,17 +29,71 @@ class BrandAssetProviderTest {
     private val knownValidValidator: (android.content.res.Resources, Int) -> Boolean = { _, resId ->
         resId == R.drawable.ic_brand_logo ||
             resId == R.drawable.ic_brand_logo_light ||
+            resId == R.drawable.ic_aicl_banner ||
             resId == R.drawable.ic_stat_aicl ||
             resId == R.drawable.ic_brand_placeholder
     }
 
     @Test
-    fun defaultPackResolvesRealResources() {
+    fun defaultPackResolvesRealResourcesIncludingBanner() {
         val provider = BrandAssetProvider(resourceValidator = knownValidValidator)
         val res = context.resources
         assertEquals(R.drawable.ic_brand_logo, provider.resolveLogoRes(res))
         assertEquals(R.drawable.ic_stat_aicl, provider.resolveNotificationIconRes(res))
         assertEquals(R.drawable.ic_brand_logo_light, provider.resolveLogoRes(res, light = true))
+        assertEquals(R.drawable.ic_aicl_banner, provider.resolveBannerRes(res, light = true))
+        assertEquals(R.drawable.ic_aicl_banner, provider.resolveBannerRes(res, light = false))
+    }
+
+    @Test
+    fun customBannerOverrideLoadsOrDegradesGracefully() {
+        val file = File(tempFolder.root, "banner_override.png")
+        val provider = BrandAssetProvider(customBannerFileProvider = { file })
+        assertNull(provider.loadCustomBanner())
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        assertNull(provider.loadCustomBanner())
+
+        val src = File("src/main/res/drawable-nodpi/ic_aicl_banner.png")
+        file.writeBytes(src.readBytes())
+        val decoded = provider.loadCustomBanner()
+        assertNotNull(decoded)
+        assertEquals(1600, decoded!!.width)
+    }
+
+    @Test
+    fun dualThemeBannerAssetsHaveTargetDimensionsTransparencyAndCrimsonEmblem() {
+        val lightFile = File("src/main/res/drawable-nodpi/ic_aicl_banner.png")
+        val darkFile = File("src/main/res/drawable-night-nodpi/ic_aicl_banner.png")
+        assertTrue(lightFile.isFile)
+        assertTrue(darkFile.isFile)
+
+        listOf(lightFile, darkFile).forEach { file ->
+            val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+            assertNotNull("Banner unreadable: ${file.path}", bmp)
+            assertEquals(1600, bmp!!.width)
+            assertTrue(bmp.height in 450..470)
+            // Corner must stay transparent after 8px anti-alias padding + Lanczos downscale
+            assertEquals(0, bmp.getPixel(0, 0) ushr 24)
+            assertEquals(0, bmp.getPixel(bmp.width - 1, bmp.height - 1) ushr 24)
+
+            // Verify crimson emblem pixels are preserved (untinted)
+            var foundCrimson = false
+            for (y in 0 until bmp.height step 2) {
+                for (x in 0 until bmp.width step 2) {
+                    val argb = bmp.getPixel(x, y)
+                    val a = argb ushr 24
+                    val r = (argb ushr 16) and 0xFF
+                    val g = (argb ushr 8) and 0xFF
+                    val b = argb and 0xFF
+                    if (a > 200 && r >= 130 && g <= 60 && b <= 60) {
+                        foundCrimson = true
+                        break
+                    }
+                }
+                if (foundCrimson) break
+            }
+            assertTrue("Crimson emblem colors missing in ${file.path}", foundCrimson)
+        }
     }
 
     @Test

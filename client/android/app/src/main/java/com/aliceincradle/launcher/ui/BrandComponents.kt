@@ -2,9 +2,12 @@ package com.aliceincradle.launcher.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -99,6 +102,74 @@ fun BrandLogoImage(
                         color = if (resolvedBackground == BrandLogoBackground.WHITE) Color.Black else Color.White
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Dual-theme artistic Banner resolved through [com.aliceincradle.launcher.brand.BrandAssetProvider].
+ * Strictly omits ColorFilter.tint so original crimson emblem and text shading stay intact.
+ */
+@Composable
+fun BrandBannerImage(
+    modifier: Modifier = Modifier,
+    contentDescription: String? = "AICL",
+    isLightTheme: Boolean = MaterialTheme.colorScheme.surface.luminance() >= 0.5f,
+    aspectRatioFallback: Float = 1600f / 458f
+) {
+    val context = LocalContext.current
+    val provider = BrandAssets.provider
+    val activeId by provider.activePackId.collectAsState()
+    val custom = remember(activeId) { provider.loadCustomBanner()?.asImageBitmap() }
+
+    if (custom != null) {
+        val ratio = remember(custom) {
+            if (custom.width > 0 && custom.height > 0) custom.width.toFloat() / custom.height.toFloat()
+            else aspectRatioFallback
+        }
+        Image(
+            bitmap = custom,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .fillMaxWidth(0.94f)
+                .aspectRatio(ratio)
+        )
+    } else {
+        val res = remember(activeId, isLightTheme) {
+            provider.resolveBannerRes(context.resources, light = isLightTheme)
+        }
+        val canPaint = remember(res, context) { provider.hasValidResource(context.resources, res) }
+        if (canPaint) {
+            val painter = painterResource(res)
+            val intrinsic = painter.intrinsicSize
+            val ratio = if (intrinsic.width > 0f && intrinsic.height > 0f) {
+                intrinsic.width / intrinsic.height
+            } else {
+                aspectRatioFallback
+            }
+            Image(
+                painter = painter,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = modifier
+                    .fillMaxWidth(0.94f)
+                    .aspectRatio(ratio)
+                    .wrapContentHeight()
+            )
+        } else {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth(0.94f)
+                    .aspectRatio(aspectRatioFallback),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "AICL",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

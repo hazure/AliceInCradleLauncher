@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -158,30 +159,42 @@ private fun MoreRootMenuScreen(
     val context = LocalContext.current
     val versionMeta = remember(context) { resolveAppVersionMetadata(context) }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 20.dp)
-            .testTag("more_menu_screen"),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .testTag("more_menu_screen")
     ) {
-        // Upper section: centered generous whitespace showcase with soft-coded AICL Logo + minimal version
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .testTag("more_logo_showcase"),
-            contentAlignment = Alignment.Center
+        val compactMode = maxHeight < 360.dp
+        val rootModifier = if (compactMode) {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 16.dp)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .padding(vertical = 16.dp)
+        }
+
+        Column(
+            modifier = rootModifier,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (!compactMode) {
+                Spacer(modifier = Modifier.weight(0.75f))
+            }
+
+            // Upper section: centered Banner (94% width = 3% side margins) + minimal version
             Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("more_logo_showcase"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                BrandLogoImage(
-                    size = 112.dp,
-                    modifier = Modifier.testTag("more_brand_logo"),
-                    contentDescription = versionMeta.appName,
-                    cornerRadius = 22.dp
+                BrandBannerImage(
+                    modifier = Modifier.testTag("more_brand_banner"),
+                    contentDescription = versionMeta.appName
                 )
                 Text(
                     text = if (versionMeta.versionName.startsWith("v", ignoreCase = true) ||
@@ -197,20 +210,26 @@ private fun MoreRootMenuScreen(
                     modifier = Modifier.testTag("more_minimal_version")
                 )
             }
-        }
 
-        // Lower section: extensible soft-coded vertical list of full-width dark pill buttons
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            menuItems.forEach { item ->
-                MoreActionPillButton(
-                    item = item,
-                    onClick = { onItemClick(item.destination) }
-                )
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Lower section: extensible soft-coded vertical list of full-width dark pill buttons
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                menuItems.forEach { item ->
+                    MoreActionPillButton(
+                        item = item,
+                        onClick = { onItemClick(item.destination) }
+                    )
+                }
+            }
+
+            if (!compactMode) {
+                Spacer(modifier = Modifier.weight(0.55f))
             }
         }
     }
