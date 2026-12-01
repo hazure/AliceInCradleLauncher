@@ -1,5 +1,6 @@
 package com.aliceincradle.launcher.ui
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
@@ -30,45 +32,83 @@ class SlimUiLayoutTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun mainScreenHasThreeTabsEmptyHomeAndSettingsAndZeroFabs() {
-        assertEquals(listOf(MainTab.HOME, MainTab.DOWNLOAD, MainTab.SETTINGS), MainTab.entries)
+    fun mainScreenHasThreeTabsMoreLayoutAndSubpageNavigationWithoutFabs() {
+        assertEquals(listOf(MainTab.HOME, MainTab.DOWNLOAD, MainTab.MORE), MainTab.entries)
 
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
             autoFetchCatalog = false
         )
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
-        controller.get().setContent {
-            MaterialTheme {
-                MainScreen(viewModel = vm)
+        try {
+            controller.get().setContent {
+                MaterialTheme {
+                    MainScreen(viewModel = vm)
+                }
             }
+            composeRule.waitForIdle()
+
+            // Bottom bar tabs: HOME, DOWNLOAD, MORE only; FILES removed
+            composeRule.onNodeWithText("主页").assertExists()
+            composeRule.onNodeWithText("下载").assertExists()
+            composeRule.onNodeWithText("更多").assertExists()
+            composeRule.onNodeWithText("文件夹").assertDoesNotExist()
+            composeRule.onNodeWithText("设置").assertDoesNotExist()
+
+            // Home is completely empty & no FAB / cards
+            composeRule.onNodeWithTag("home_empty_container").assertExists()
+            composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
+            composeRule.onNodeWithText("BepInEx 注入状态").assertDoesNotExist()
+            composeRule.onNodeWithText("硬件与运行环境（动态探测）").assertDoesNotExist()
+
+            // Switch to MORE -> displays centered Logo + minimal version + two extensible pill buttons
+            composeRule.onNodeWithText("更多").performClick()
+            composeRule.waitForIdle()
+            assertEquals(MainTab.MORE, vm.uiState.value.selectedTab)
+            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
+            composeRule.onNodeWithTag("more_menu_screen").assertExists()
+            composeRule.onNodeWithTag("more_logo_showcase").assertExists()
+            composeRule.onNodeWithTag("more_brand_logo").assertExists()
+            composeRule.onNodeWithTag("more_minimal_version").assertExists()
+            composeRule.onNodeWithTag("more_menu_settings").assertExists()
+            composeRule.onNodeWithTag("more_menu_about").assertExists()
+            composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
+
+            // Tap "设置" pill -> enters blank Settings subpage with back button, then returns
+            composeRule.onNodeWithTag("more_menu_settings").performClick()
+            composeRule.waitForIdle()
+            assertEquals(MoreDestination.SETTINGS, vm.uiState.value.moreDestination)
+            composeRule.onNodeWithTag("settings_empty_container").assertExists()
+            composeRule.onNodeWithTag("more_subpage_back").assertExists().performClick()
+            composeRule.waitForIdle()
+            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
+
+            // Tap "关于" pill -> enters About subpage (version/edition, credits, MIT, disclaimer), then returns
+            composeRule.onNodeWithTag("more_menu_about").performClick()
+            composeRule.waitForIdle()
+            assertEquals(MoreDestination.ABOUT, vm.uiState.value.moreDestination)
+            composeRule.onNodeWithTag("about_version_card").assertExists()
+            composeRule.onNodeWithTag("about_edition_text").assertExists()
+            composeRule.onNodeWithTag("about_credits_card").assertExists()
+            composeRule.onNodeWithTag("about_mit_card").assertExists()
+            composeRule.onNodeWithTag("about_disclaimer_card").assertExists()
+            composeRule.onNodeWithTag("more_subpage_back").assertExists().performClick()
+            composeRule.waitForIdle()
+            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
+
+            // System back handler helper
+            vm.openMoreDestination(MoreDestination.ABOUT)
+            assertTrue(vm.navigateBackInMore())
+            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
+            assertFalse(vm.navigateBackInMore())
+        } finally {
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
-        composeRule.waitForIdle()
-
-        // Bottom bar tabs: HOME, DOWNLOAD, SETTINGS only; FILES removed
-        composeRule.onNodeWithText("主页").assertExists()
-        composeRule.onNodeWithText("下载").assertExists()
-        composeRule.onNodeWithText("设置").assertExists()
-        composeRule.onNodeWithText("文件夹").assertDoesNotExist()
-
-        // Home is completely empty & no FAB / cards
-        composeRule.onNodeWithTag("home_empty_container").assertExists()
-        composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
-        composeRule.onNodeWithText("BepInEx 注入状态").assertDoesNotExist()
-        composeRule.onNodeWithText("硬件与运行环境（动态探测）").assertDoesNotExist()
-
-        // Switch to Settings -> completely empty & no FAB / diagnostic / container cards
-        composeRule.onNodeWithText("设置").performClick()
-        composeRule.waitForIdle()
-        assertEquals(MainTab.SETTINGS, vm.uiState.value.selectedTab)
-        composeRule.onNodeWithTag("settings_empty_container").assertExists()
-        composeRule.onNodeWithTag("settings_card_diagnostics_logging").assertDoesNotExist()
-        composeRule.onNodeWithTag("settings_card_modules").assertDoesNotExist()
-        composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
     }
 
     @Test
-    fun manualShortCodeDialogStateStaysOnDownloadWithoutSwitchingToSettings() {
+    fun manualShortCodeDialogStateStaysOnDownloadWithoutLeavingTab() {
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
             autoFetchCatalog = false

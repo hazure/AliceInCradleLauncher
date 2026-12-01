@@ -52,11 +52,18 @@ import kotlinx.coroutines.sync.withLock
 enum class MainTab(val label: String) {
     HOME("主页"),
     DOWNLOAD("下载"),
-    SETTINGS("设置")
+    MORE("更多")
+}
+
+enum class MoreDestination {
+    MENU,
+    SETTINGS,
+    ABOUT
 }
 
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
+    val moreDestination: MoreDestination = MoreDestination.MENU,
     val downloadPage: DownloadPageState = DownloadPageState()
 )
 
@@ -159,7 +166,24 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun selectTab(tab: MainTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { state ->
+            val nextMore = if (tab == MainTab.MORE && state.selectedTab == MainTab.MORE) {
+                MoreDestination.MENU
+            } else {
+                state.moreDestination
+            }
+            state.copy(selectedTab = tab, moreDestination = nextMore)
+        }
+    }
+
+    fun openMoreDestination(destination: MoreDestination) {
+        _uiState.update { it.copy(selectedTab = MainTab.MORE, moreDestination = destination) }
+    }
+
+    fun navigateBackInMore(): Boolean {
+        if (_uiState.value.moreDestination == MoreDestination.MENU) return false
+        _uiState.update { it.copy(moreDestination = MoreDestination.MENU) }
+        return true
     }
 
     // ==================== Download Catalog & Queue ====================

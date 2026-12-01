@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.ui
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +48,10 @@ fun MainScreen(viewModel: MainViewModel) {
     val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
 
+    BackHandler(enabled = uiState.selectedTab == MainTab.MORE && uiState.moreDestination != MoreDestination.MENU) {
+        viewModel.navigateBackInMore()
+    }
+
     LaunchedEffect(acquisitionState.pendingExternalUrl, acquisitionState.noticeToken) {
         val externalUrl = acquisitionState.pendingExternalUrl
         if (!externalUrl.isNullOrBlank()) {
@@ -68,7 +73,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     val icon = when (tab) {
                         MainTab.HOME -> Icons.Filled.Home
                         MainTab.DOWNLOAD -> Icons.Filled.Download
-                        MainTab.SETTINGS -> Icons.Filled.Settings
+                        MainTab.MORE -> Icons.Rounded.MoreHoriz
                     }
                     NavigationBarItem(
                         selected = uiState.selectedTab == tab,
@@ -127,8 +132,11 @@ fun MainScreen(viewModel: MainViewModel) {
                 modifier = contentModifier
             )
 
-            MainTab.SETTINGS -> Box(
-                modifier = contentModifier.testTag("settings_empty_container")
+            MainTab.MORE -> MoreScreen(
+                destination = uiState.moreDestination,
+                onNavigate = { viewModel.openMoreDestination(it) },
+                onBack = { viewModel.navigateBackInMore() },
+                modifier = contentModifier
             )
         }
     }

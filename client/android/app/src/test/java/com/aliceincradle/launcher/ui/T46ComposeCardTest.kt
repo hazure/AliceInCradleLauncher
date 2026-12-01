@@ -1,5 +1,6 @@
 package com.aliceincradle.launcher.ui
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
@@ -59,34 +61,39 @@ class T46ComposeCardTest {
         val detailItemState = mutableStateOf<DownloadCatalogItem?>(null)
 
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
-        controller.get().setContent {
-            MaterialTheme {
-                DownloadCatalogRowCard(
-                    item = sampleItem,
-                    onDownloadClick = { downloadTriggeredId = it },
-                    onCancelDownload = {},
-                    onOpenDownloadedFile = {},
-                    onDetailClick = { detailItemState.value = it }
-                )
-                detailItemState.value?.let { selected ->
-                    DownloadCatalogDetailBody(
-                        item = selected,
-                        onOpenExternalUrl = { openedSourceUrl = it }
+        try {
+            controller.get().setContent {
+                MaterialTheme {
+                    DownloadCatalogRowCard(
+                        item = sampleItem,
+                        onDownloadClick = { downloadTriggeredId = it },
+                        onCancelDownload = {},
+                        onOpenDownloadedFile = {},
+                        onDetailClick = { detailItemState.value = it }
                     )
+                    detailItemState.value?.let { selected ->
+                        DownloadCatalogDetailBody(
+                            item = selected,
+                            onOpenExternalUrl = { openedSourceUrl = it }
+                        )
+                    }
                 }
             }
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("无图标模组").assertExists()
-        composeRule.onNodeWithText("Logo").assertDoesNotExist()
-        composeRule.onNodeWithText("下载").assertExists().performClick()
-        assertEquals("mod-no-icon", downloadTriggeredId)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("无图标模组").assertExists()
+            composeRule.onNodeWithText("Logo").assertDoesNotExist()
+            composeRule.onNodeWithText("下载").assertExists().performClick()
+            assertEquals("mod-no-icon", downloadTriggeredId)
 
-        composeRule.onNodeWithText("查看详情").assertExists().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("软件版权：MIT").assertExists()
-        composeRule.onNodeWithText("复制哈希").assertExists()
-        composeRule.onNodeWithText("打开来源页").assertExists().performClick()
-        assertEquals("https://github.com/example/no-icon-mod", openedSourceUrl)
+            composeRule.onNodeWithText("查看详情").assertExists().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("软件版权：MIT").assertExists()
+            composeRule.onNodeWithText("复制哈希").assertExists()
+            composeRule.onNodeWithText("打开来源页").assertExists().performClick()
+            assertEquals("https://github.com/example/no-icon-mod", openedSourceUrl)
+        } finally {
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 }
