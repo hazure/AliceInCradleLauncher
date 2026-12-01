@@ -996,7 +996,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun requestUninstall(item: DownloadCatalogItem) {
-        if (!item.isInstalled || item.installedPath.isNullOrBlank()) return
+        if (!item.isInstalled || item.installedPath.isNullOrBlank() || item.isInstalling) return
         _uiState.update { state ->
             state.copy(
                 downloadPage = state.downloadPage.copy(
