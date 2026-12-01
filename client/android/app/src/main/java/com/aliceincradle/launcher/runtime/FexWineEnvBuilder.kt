@@ -1,5 +1,6 @@
 package com.aliceincradle.launcher.runtime
 
+import com.aliceincradle.launcher.capability.ProotExecutables
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.io.IOException
@@ -102,16 +103,31 @@ data class FexWineRuntimeConfig(
     }
 }
 
+data class ProotGuestLayoutConfig(
+    val guestRoot: String = "/",
+    val guestWineBinPath: String = "/usr/bin/wine",
+    val guestWine64BinPath: String = "/usr/bin/wine64",
+    val guestWineserverBinPath: String = "/usr/bin/wineserver",
+    val guestWineRootDir: String = "/wine",
+    val guestWinePrefixDir: String = "/root/.wine",
+    val guestGameDir: String = "/game",
+    val guestTmpDir: String = "/tmp",
+    val guestHomeDir: String = "/root",
+    val guestDefaultPath: String = "/usr/bin:/wine/bin:/bin:/system/bin"
+)
+
 data class BuiltRuntimeEnv(
     val env: Map<String, String>,
     val warnings: List<String>,
     val fexRootFsStatus: FexRootFsStatus,
-    val resolvedFexRootFs: File?
+    val resolvedFexRootFs: File?,
+    val prootEnabled: Boolean = false
 )
 
 /**
  * Builds explicit, soft-coded FEX + Wine + DXVK environment variables with strict
- * non-empty `FEX_ROOTFS` validation and isolated writable `WINEPREFIX` enforcement.
+ * non-empty `FEX_ROOTFS` validation, isolated writable `WINEPREFIX` enforcement, and
+ * optional `proot` guest-view path mapping (`PROOT_TMP_DIR`, `PROOT_LOADER`, `WINEPREFIX=/root/.wine`).
  */
 object FexWineEnvBuilder {
     private val ROOTFS_IMAGE_EXTENSIONS = setOf("sqsh", "ero", "img", "squashfs")
@@ -125,10 +141,14 @@ object FexWineEnvBuilder {
         gameRootDir: File,
         config: FexWineRuntimeConfig = FexWineRuntimeConfig(),
         baseEnv: Map<String, String> = System.getenv(),
-        envOverrides: Map<String, String> = emptyMap()
+        envOverrides: Map<String, String> = emptyMap(),
+        prootExecutables: ProotExecutables? = null,
+        prootTmpDir: File? = null,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig()
     ): BuiltRuntimeEnv {
         validateWritableIsolatedWinePrefix(winePrefixDir, gameRootDir)
 
+        val useProot = prootExecutables != null && prootExecutables.isAvailable
         val warnings = mutableListOf<String>()
         val result = LinkedHashMap<String, String>()
         // Preserve essential parent environment keys while dropping stale/empty FEX_ROOTFS.
@@ -138,16 +158,46 @@ object FexWineEnvBuilder {
         }
 
         // 1. Explicit Wine prefix, loader/server mapping, precision & DXVK DLL overrides
-        result["WINEPREFIX"] = winePrefixDir.canonicalFile.absolutePath
-        result["WINELOADER"] = wineLayout.wineBinary.canonicalFile.absolutePath
-        wineLayout.wineserverBinary?.takeIf { it.isFile }?.let { srv ->
-            result["WINESERVER"] = srv.canonicalFile.absolutePath
+        if (useProot) {
+            val resolvedTmpDir = prootTmpDir
+                ?: throw FexWineEnvException("PROOT_TMP_DIR_REQUIRED", "启用 proot 时必须提供可写 PROOT_TMP_DIR")
+            if (!resolvedTmpDir.exists() && !resolvedTmpDir.mkdirs()) {
+                throw FexWineEnvException("PROOT_TMP_DIR_CREATE_FAILED", "无法创建 PROOT_TMP_DIR: ${resolvedTmpDir.absolutePath}")
+            }
+            if (!resolvedTmpDir.isDirectory || !resolvedTmpDir.canWrite()) {
+                throw FexWineEnvException("PROOT_TMP_DIR_NOT_WRITABLE", "PROOT_TMP_DIR 不可写: ${resolvedTmpDir.absolutePath}")
+            }
+            result["PROOT_TMP_DIR"] = resolvedTmpDir.canonicalFile.absolutePath
+            result["TMPDIR"] = guestLayout.guestTmpDir
+            result["HOME"] = guestLayout.guestHomeDir
+            prootExecutables!!.loader?.takeIf { it.isFile && it.canExecute() }?.let { loader ->
+                result["PROOT_LOADER"] = loader.canonicalFile.absolutePath
+            }
+            prootExecutables.loader32?.takeIf { it.isFile && it.canExecute() }?.let { loader32 ->
+                result["PROOT_LOADER_32"] = loader32.canonicalFile.absolutePath
+            }
+            result["WINEPREFIX"] = guestLayout.guestWinePrefixDir
+            result["WINELOADER"] = guestLayout.guestWineBinPath
+            if (wineLayout.wineserverBinary != null) {
+                result["WINESERVER"] = guestLayout.guestWineserverBinPath
+            }
+        } else {
+            result["WINEPREFIX"] = winePrefixDir.canonicalFile.absolutePath
+            result["WINELOADER"] = wineLayout.wineBinary.canonicalFile.absolutePath
+            wineLayout.wineserverBinary?.takeIf { it.isFile }?.let { srv ->
+                result["WINESERVER"] = srv.canonicalFile.absolutePath
+            }
         }
         result["FEX_X87REDUCEDPRECISION"] = config.fexX87ReducedPrecision
         result["WINEDLLOVERRIDES"] = config.wineDllOverrides
 
-        // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from extracted Wine runtime & native carrier
+        // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from proot guest view or host paths
         val pathDirs = buildList {
+            if (useProot) {
+                guestLayout.guestDefaultPath.split(File.pathSeparator)
+                    .filter { it.isNotBlank() }
+                    .forEach(::add)
+            }
             wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "bin").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
         }.distinct()
@@ -155,6 +205,18 @@ object FexWineEnvBuilder {
             result["PATH"] = prependPathList(pathDirs.joinToString(File.pathSeparator), result["PATH"])
         }
         val libDirs = buildList {
+            if (useProot) {
+                add("${guestLayout.guestWineRootDir}/lib")
+                if (File(wineLayout.runtimeRoot, "lib64").isDirectory) {
+                    add("${guestLayout.guestWineRootDir}/lib64")
+                }
+                if (File(wineLayout.runtimeRoot, "lib/aarch64-linux-gnu").isDirectory) {
+                    add("${guestLayout.guestWineRootDir}/lib/aarch64-linux-gnu")
+                }
+                if (File(wineLayout.runtimeRoot, "usr/lib/aarch64-linux-gnu").isDirectory) {
+                    add("${guestLayout.guestWineRootDir}/usr/lib/aarch64-linux-gnu")
+                }
+            }
             wineLayout.libDir?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib64").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
@@ -166,6 +228,10 @@ object FexWineEnvBuilder {
             result["LD_LIBRARY_PATH"] = prependPathList(libDirs.joinToString(File.pathSeparator), result["LD_LIBRARY_PATH"])
         }
         val dllDirs = buildList {
+            if (useProot) {
+                add("${guestLayout.guestWineRootDir}/lib/wine")
+                add("${guestLayout.guestWineRootDir}/lib/wine/aarch64-windows")
+            }
             wineLayout.arm64ecFexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             wineLayout.wow64FexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib/wine").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
@@ -222,7 +288,8 @@ object FexWineEnvBuilder {
             env = result,
             warnings = warnings,
             fexRootFsStatus = fexStatus,
-            resolvedFexRootFs = validRootFs
+            resolvedFexRootFs = validRootFs,
+            prootEnabled = useProot
         )
     }
 

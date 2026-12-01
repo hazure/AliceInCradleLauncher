@@ -24,6 +24,14 @@ data class NativeWineExecutables(
     val preferredWine: File? get() = wine ?: wine64
 }
 
+data class ProotExecutables(
+    val proot: File?,
+    val loader: File?,
+    val loader32: File?
+) {
+    val isAvailable: Boolean get() = proot != null && proot.isFile && proot.canExecute()
+}
+
 /** Resolves every component, mod, and game-storage path from sandbox roots; nothing is hardcoded. */
 class StoragePathProvider(
     private val filesDirProvider: () -> File,
@@ -64,6 +72,7 @@ class StoragePathProvider(
     val nativeLibraryDir: File? get() = nativeLibraryDirProvider()
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
     val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
+    val prootTmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), PROOT_TMP_DIR), "ProotTmp")
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
@@ -99,6 +108,21 @@ class StoragePathProvider(
             wine = probe(WINE_NATIVE_LIB_NAME),
             wine64 = probe(WINE64_NATIVE_LIB_NAME),
             wineserver = probe(WINESERVER_NATIVE_LIB_NAME)
+        )
+    }
+
+    /**
+     * Read-only probe for W^X-compliant `libproot.so` and its companion loader ELFs in `nativeLibraryDir`.
+     */
+    fun resolveProotExecutables(): ProotExecutables {
+        val dir = nativeLibraryDir?.takeIf { it.isDirectory }
+            ?: return ProotExecutables(proot = null, loader = null, loader32 = null)
+        fun probe(name: String): File? =
+            File(dir, name).takeIf { it.isFile && it.canExecute() }
+        return ProotExecutables(
+            proot = probe(PROOT_NATIVE_LIB_NAME),
+            loader = probe(PROOT_LOADER_NATIVE_LIB_NAME),
+            loader32 = probe(PROOT_LOADER32_NATIVE_LIB_NAME)
         )
     }
 
@@ -207,6 +231,10 @@ class StoragePathProvider(
         const val CONFIG_DIR = "config"
         const val DEPS_DIR = "deps"
         const val DEPS_CACHE_DIR = "deps_cache"
+        const val PROOT_TMP_DIR = "proot_tmp"
+        const val PROOT_NATIVE_LIB_NAME = "libproot.so"
+        const val PROOT_LOADER_NATIVE_LIB_NAME = "libproot_loader.so"
+        const val PROOT_LOADER32_NATIVE_LIB_NAME = "libproot_loader32.so"
         const val DEPS_MANIFEST_NAME = "deps_manifest.json"
         const val MOD_REGISTRY_CONFIG_NAME = "mod_registry.json"
         const val WINE_DIR = "wine"

@@ -2,6 +2,7 @@ package com.aliceincradle.launcher.runtime
 
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.GameRuntimeProvider
+import com.aliceincradle.launcher.capability.ProotExecutables
 import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.BufferedReader
@@ -100,6 +101,58 @@ object GamePathValidator {
     fun buildIndependentArgv(wineBinary: File, executableFile: File): List<String> =
         listOf(wineBinary.canonicalFile.absolutePath, executableFile.canonicalFile.absolutePath)
 
+    /**
+     * Constructs a `proot`-wrapped independent argv list using `nativeLibraryDir/libproot.so`
+     * (`-0 --link2symlink -r /` + soft-coded `-b` bind mounts) so Wine runs cleanly under Android W^X.
+     */
+    fun buildProotWrappedArgv(
+        prootBinary: File,
+        wineLayout: WineRuntimeLayout,
+        winePrefixDir: File,
+        gameRootDir: File,
+        executableFile: File,
+        prootTmpDir: File,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig()
+    ): List<String> {
+        val canonicalGameRoot = gameRootDir.canonicalFile
+        val canonicalExe = executableFile.canonicalFile
+        val relExe = canonicalExe.relativeTo(canonicalGameRoot).path.replace(File.separatorChar, '/')
+        val guestExePath = "${guestLayout.guestGameDir.trimEnd('/')}/$relExe"
+        val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
+        val wineBinCanonical = wineLayout.wineBinary.canonicalFile.absolutePath
+
+        return buildList {
+            add(prootBinary.canonicalFile.absolutePath)
+            add("-0")
+            add("--link2symlink")
+            add("-r")
+            add(guestLayout.guestRoot)
+            add("-b")
+            add("${prootTmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            add("-b")
+            add("$wineBinCanonical:${guestLayout.guestWineBinPath}")
+            val wine64 = File(File(wineLayout.runtimeRoot, "bin"), "wine64")
+            if (wine64.isFile && wine64.canonicalFile.absolutePath != wineBinCanonical) {
+                add("-b")
+                add("${wine64.canonicalFile.absolutePath}:${guestLayout.guestWine64BinPath}")
+            }
+            wineLayout.wineserverBinary?.takeIf { it.isFile }?.let { srv ->
+                add("-b")
+                add("${srv.canonicalFile.absolutePath}:${guestLayout.guestWineserverBinPath}")
+            }
+            add("-b")
+            add("$wineRootCanonical:${guestLayout.guestWineRootDir}")
+            add("-b")
+            add("${winePrefixDir.canonicalFile.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("-b")
+            add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
+            add("-w")
+            add(guestLayout.guestGameDir)
+            add(guestLayout.guestWineBinPath)
+            add(guestExePath)
+        }
+    }
+
     /** POSIX single-quote escaping for safe human-readable display or diagnostic shell logging. */
     fun escapeForShellArgument(arg: String): String {
         if (arg.isEmpty()) return "''"
@@ -149,6 +202,8 @@ class FexWineGameRuntimeBackend(
             procEnv.putAll(env)
         }.start()
     },
+    private val requireProotWrapper: Boolean = false,
+    private val guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GameRuntimeBackend {
 
@@ -260,6 +315,38 @@ class FexWineGameRuntimeBackend(
             )
         }
 
+        val prootExecs: ProotExecutables = pathProvider.resolveProotExecutables()
+        val useProot = prootExecs.isAvailable
+        if (!useProot && (requireProotWrapper || (wineLayout.noExecDetected && !wineLayout.usedNativeLibraryCarrier))) {
+            AppLogger.e(TAG, "libproot.so unavailable under W^X / proot-required environment")
+            request.onLog("[ERROR] $WX_EACCES_USER_MESSAGE")
+            return@withContext RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = WX_EACCES_USER_MESSAGE,
+                isPlaceholder = false,
+                errorCode = ERROR_CODE_WX_EACCES
+            )
+        }
+
+        val prootTmpDir = if (useProot) {
+            try {
+                pathProvider.prootTmpDir
+            } catch (t: Throwable) {
+                val msg = "无法创建 proot 临时目录: ${t.message}"
+                AppLogger.e(TAG, msg, t)
+                request.onLog("[ERROR] $msg")
+                return@withContext RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = msg,
+                    isPlaceholder = false
+                )
+            }
+        } else {
+            null
+        }
+
         val builtEnv = try {
             FexWineEnvBuilder.build(
                 wineLayout = wineLayout,
@@ -269,7 +356,10 @@ class FexWineGameRuntimeBackend(
                 gameRootDir = resolvedPaths.gameRootDir,
                 config = config,
                 baseEnv = baseEnvProvider(),
-                envOverrides = request.envOverrides
+                envOverrides = request.envOverrides,
+                prootExecutables = prootExecs.takeIf { useProot },
+                prootTmpDir = prootTmpDir,
+                guestLayout = guestLayout
             )
         } catch (t: Throwable) {
             val msg = t.message ?: "环境变量构建失败"
@@ -284,7 +374,8 @@ class FexWineGameRuntimeBackend(
         }
         builtEnv.warnings.forEach(request.onLog)
         request.onLog(
-            "[ENV] WINEPREFIX=${builtEnv.env["WINEPREFIX"]}, " +
+            "[ENV] proot=$useProot, WINEPREFIX=${builtEnv.env["WINEPREFIX"]}, " +
+                "PROOT_TMP_DIR=${builtEnv.env["PROOT_TMP_DIR"] ?: "<none>"}, " +
                 "FEX_X87REDUCEDPRECISION=${builtEnv.env["FEX_X87REDUCEDPRECISION"]}, " +
                 "WINEDLLOVERRIDES=${builtEnv.env["WINEDLLOVERRIDES"]}, " +
                 "FEX_ROOTFS=${builtEnv.env["FEX_ROOTFS"] ?: "<skipped>"}"
@@ -313,10 +404,22 @@ class FexWineGameRuntimeBackend(
             )
         }
 
-        val command = GamePathValidator.buildIndependentArgv(
-            wineBinary = wineLayout.wineBinary,
-            executableFile = resolvedPaths.executableFile
-        )
+        val command = if (useProot) {
+            GamePathValidator.buildProotWrappedArgv(
+                prootBinary = prootExecs.proot!!,
+                wineLayout = wineLayout,
+                winePrefixDir = winePrefixDir,
+                gameRootDir = resolvedPaths.gameRootDir,
+                executableFile = resolvedPaths.executableFile,
+                prootTmpDir = prootTmpDir!!,
+                guestLayout = guestLayout
+            )
+        } else {
+            GamePathValidator.buildIndependentArgv(
+                wineBinary = wineLayout.wineBinary,
+                executableFile = resolvedPaths.executableFile
+            )
+        }
         request.onLog("[LAUNCH] ${GamePathValidator.formatEscapedCommandForLog(command)}")
 
         var process: Process? = null
@@ -358,7 +461,8 @@ class FexWineGameRuntimeBackend(
                         var line = reader.readLine()
                         while (line != null) {
                             if (line.contains("Permission denied", ignoreCase = true) ||
-                                line.contains("EACCES", ignoreCase = true)
+                                line.contains("EACCES", ignoreCase = true) ||
+                                line.contains("Operation not permitted", ignoreCase = true)
                             ) {
                                 stderrPermissionDenied.set(true)
                             }
@@ -379,7 +483,7 @@ class FexWineGameRuntimeBackend(
             stderrThread.join(STREAM_JOIN_TIMEOUT_MS)
 
             val wasStopped = stopRequested.get()
-            val hitWxExit = !wasStopped && exitCode == 126 && stderrPermissionDenied.get()
+            val hitWxExit = !wasStopped && exitCode != 0 && stderrPermissionDenied.get()
             val summary = when {
                 wasStopped -> "游戏进程已手动停止 (exitCode=$exitCode)"
                 hitWxExit -> WX_EACCES_USER_MESSAGE
