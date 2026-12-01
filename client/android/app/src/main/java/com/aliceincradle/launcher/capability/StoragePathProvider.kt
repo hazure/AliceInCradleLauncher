@@ -20,8 +20,6 @@ class StoragePathProvider(
 
     val componentsRoot: File get() = File(filesDirProvider(), COMPONENTS_DIR)
     val configDir: File get() = File(filesDirProvider(), CONFIG_DIR)
-    val logsDir: File get() = File(filesDirProvider(), LOGS_DIR)
-    val crashLogsDir: File get() = File(logsDir, CRASH_DIR)
     val gameBaseDir: File
         get() = externalFilesDirProvider()?.takeIf { it.exists() || it.mkdirs() } ?: filesDirProvider()
     val gamesDir: File get() = ensureReadableWritableDir(File(gameBaseDir, GAMES_DIR), "Games")
@@ -75,8 +73,6 @@ class StoragePathProvider(
     companion object {
         const val COMPONENTS_DIR = "components"
         const val CONFIG_DIR = "config"
-        const val LOGS_DIR = "logs"
-        const val CRASH_DIR = "crash"
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"
         const val INSTALLED_DIR = "installed"

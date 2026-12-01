@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -35,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -113,68 +111,6 @@ fun AppDropdownButton(
             }
         }
     }
-}
-
-@Composable
-fun WarningBannerRow(
-    message: String,
-    modifier: Modifier = Modifier,
-    icon: ImageVector = Icons.Default.Info,
-    iconTag: String? = null,
-    accentColor: Color = Color(0xFFD84315),
-    onClick: (() -> Unit)? = null
-) {
-    val clickableModifier = if (onClick != null) {
-        Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-    } else {
-        Modifier.clip(RoundedCornerShape(8.dp))
-    }
-
-    Surface(
-        modifier = modifier.then(clickableModifier),
-        shape = RoundedCornerShape(8.dp),
-        color = accentColor.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = "警告提示",
-                tint = accentColor,
-                modifier = Modifier
-                    .size(18.dp)
-                    .then(if (iconTag != null) Modifier.testTag(iconTag) else Modifier)
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = accentColor,
-                fontWeight = FontWeight.Medium
-            )
-        }
-    }
-}
-
-@Composable
-fun PlaceholderLogoBox(
-    text: String = "Logo",
-    size: Dp = 48.dp,
-    modifier: Modifier = Modifier
-) {
-    BrandLogoImage(
-        size = size,
-        modifier = modifier,
-        contentDescription = text,
-        usePlaceholder = true
-    )
 }
 
 @Composable

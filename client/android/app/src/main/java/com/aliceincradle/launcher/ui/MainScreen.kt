@@ -1,50 +1,25 @@
 package com.aliceincradle.launcher.ui
 
-import android.content.ActivityNotFoundException
-import com.aliceincradle.launcher.capability.AppCapabilities
-import com.aliceincradle.launcher.capability.CaptureCallbacks
-import com.aliceincradle.launcher.capability.CaptureEngineProvider
-import com.aliceincradle.launcher.capability.CapabilityType
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.FileProvider
-import com.aliceincradle.launcher.data.DownloadQueueManager
-import com.aliceincradle.launcher.ui.file.ConfigTemplateRegistry
-import com.aliceincradle.launcher.ui.file.FilePickerDialog
-import java.io.File
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,35 +29,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.aliceincradle.launcher.data.DeviceInfo
+import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.CapabilityType
+import com.aliceincradle.launcher.capability.CaptureCallbacks
+import com.aliceincradle.launcher.capability.CaptureEngineProvider
+import com.aliceincradle.launcher.data.DownloadQueueManager
+import com.aliceincradle.launcher.data.ManualShortCodeState
+import com.aliceincradle.launcher.logging.AppLogger
 
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val acquisitionState by viewModel.acquisitionState.collectAsState()
     val context = LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    var showGameDirPicker by remember { mutableStateOf(false) }
-
-    BackHandler(enabled = uiState.selectedTab == MainTab.FILES && uiState.folderPage.activeDialog == null) {
-        viewModel.onFolderBackPressed()
-    }
-
-    LaunchedEffect(uiState.injectionState.statusMessage) {
-        val msg = uiState.injectionState.statusMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.dismissInjectionSnackbar()
-        }
-    }
 
     LaunchedEffect(acquisitionState.pendingExternalUrl, acquisitionState.noticeToken) {
         val externalUrl = acquisitionState.pendingExternalUrl
@@ -91,7 +54,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
                 context.startActivity(intent)
             }.onFailure { err ->
-                com.aliceincradle.launcher.logging.AppLogger.w("AICL_UI", "Failed opening netdisk/external URL", err, "url" to externalUrl)
+                AppLogger.w("AICL_UI", "Failed opening netdisk/external URL", err, "url" to externalUrl)
                 Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
             }
             viewModel.consumePendingExternalUrl()
@@ -99,51 +62,12 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        floatingActionButton = {
-            if (uiState.selectedTab != MainTab.FILES) {
-                val activeDownloads = uiState.downloadPage.activeDownloadCount
-                FloatingActionButton(
-                    onClick = {
-                        if (activeDownloads > 0) {
-                            viewModel.selectTab(MainTab.DOWNLOAD)
-                        } else {
-                            Toast.makeText(context, "容器启动逻辑尚未接入", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.testTag("home_play_fab")
-                ) {
-                    if (activeDownloads > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(
-                                    modifier = Modifier.testTag("home_fab_download_badge")
-                                ) {
-                                    Text(text = activeDownloads.toString())
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "下载中 $activeDownloads"
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "启动"
-                        )
-                    }
-                }
-            }
-        },
         bottomBar = {
             NavigationBar {
                 MainTab.entries.forEach { tab ->
                     val icon = when (tab) {
                         MainTab.HOME -> Icons.Filled.Home
                         MainTab.DOWNLOAD -> Icons.Filled.Download
-                        MainTab.FILES -> Icons.Filled.Folder
                         MainTab.SETTINGS -> Icons.Filled.Settings
                     }
                     NavigationBarItem(
@@ -161,13 +85,8 @@ fun MainScreen(viewModel: MainViewModel) {
             .padding(innerPadding)
 
         when (uiState.selectedTab) {
-            MainTab.HOME -> HomeTabContent(
-                deviceInfo = uiState.deviceInfo,
-                injectionState = uiState.injectionState,
-                onPickGameDir = { showGameDirPicker = true },
-                onRefreshProbe = { viewModel.refreshInjectionState() },
-                onRequestInject = { viewModel.requestInjection() },
-                modifier = contentModifier
+            MainTab.HOME -> Box(
+                modifier = contentModifier.testTag("home_empty_container")
             )
 
             MainTab.DOWNLOAD -> DownloadScreen(
@@ -185,12 +104,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
                         context.startActivity(intent)
                     }.onFailure { err ->
-                        com.aliceincradle.launcher.logging.AppLogger.w(
-                            "AICL_UI",
-                            "Failed opening external URL",
-                            err,
-                            "url" to externalUrl
-                        )
+                        AppLogger.w("AICL_UI", "Failed opening external URL", err, "url" to externalUrl)
                         Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -201,7 +115,8 @@ fun MainScreen(viewModel: MainViewModel) {
                             Uri.parse(DownloadQueueManager.CIEN_FALLBACK_URL)
                         )
                         context.startActivity(intent)
-                    }.onFailure {
+                    }.onFailure { err ->
+                        AppLogger.w("AICL_UI", "Failed opening Cien fallback", err)
                         Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -212,153 +127,10 @@ fun MainScreen(viewModel: MainViewModel) {
                 modifier = contentModifier
             )
 
-            MainTab.FILES -> FolderScreen(
-                state = uiState.folderPage,
-                onSelectPane = { viewModel.selectFilePane(it) },
-                onToggleSelection = { side, id -> viewModel.toggleFileSelection(side, id) },
-                onOpenEntry = { side, item ->
-                    viewModel.onPaneFileClicked(side, item) { unknownItem ->
-                        val path = unknownItem.path
-                        if (path.isNotBlank()) {
-                            try {
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    File(path)
-                                )
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "*/*")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "打开文件"))
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(context, "未找到可打开 ${unknownItem.name} 的应用", Toast.LENGTH_SHORT).show()
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "无法打开 ${unknownItem.name}", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                },
-                onOpenFolder = { side, item -> viewModel.navigateIntoFolder(side, item) },
-                onNavigateUp = { side -> viewModel.navigateUp(side) },
-                onSwitchPaneFromSaf = { side, uri -> viewModel.switchPaneDirectoryFromSaf(side, uri) },
-                onRefreshPermission = { viewModel.refreshAllFilesPermission() },
-                onCreateClick = { viewModel.openCreateEntryDialog() },
-                onCreateDialogChange = { isFolder, draft -> viewModel.updateCreateEntryDialog(isFolder, draft) },
-                onConfirmCreate = { viewModel.confirmCreateEntry() },
-                onRenameClick = { viewModel.openRenameDialog() },
-                onDeleteClick = { viewModel.openDeleteConfirmDialog() },
-                onCopyClick = { viewModel.startCopySelectedFiles() },
-                onPasteClick = { viewModel.pasteClipboardToActivePane() },
-                onInfoClick = { viewModel.openPropertiesDialog() },
-                onExportClick = { viewModel.openExportSheet() },
-                onRenameDraftChange = { viewModel.updateRenameDraft(it) },
-                onConfirmRename = { viewModel.confirmRename() },
-                onConfirmDelete = { viewModel.confirmDeleteSelected() },
-                onOpenPermissionEdit = { viewModel.openPermissionEditDialog() },
-                onUpdatePermissions = { viewModel.updatePermissionFlags(it) },
-                onOctalInputChange = { viewModel.updatePermissionOctalInput(it) },
-                onRecursiveToggle = { viewModel.togglePermissionRecursive(it) },
-                onConfirmPermissionEdit = { viewModel.confirmPermissionEdit() },
-                onExportToDownload = { viewModel.startExportToDownload() },
-                onCustomExportToUri = { viewModel.startCustomExportToUri(it) },
-                onCancelFileOp = { viewModel.cancelFileOperation() },
-                onDismissDialog = { viewModel.dismissFileManagerDialog() },
-                onEditorContentChange = { viewModel.updateCodeEditorContent(it) },
-                onEditorUndo = { viewModel.undoCodeEditor() },
-                onEditorRedo = { viewModel.redoCodeEditor() },
-                onEditorInsertTab = { viewModel.insertTabInCodeEditor() },
-                onEditorSave = { viewModel.saveCodeEditor() },
-                onEditorRequestClose = { viewModel.requestCloseCodeEditor() },
-                onEditorConfirmDiscard = { viewModel.dismissFileManagerDialog() },
-                onEditorDismissDiscard = { viewModel.dismissCodeEditorDiscardConfirm() },
-                onConfigFieldChange = { idx, v -> viewModel.updateConfigTemplateField(idx, v) },
-                onConfigSave = { viewModel.saveConfigTemplateForm() },
-                onConfigUnmatchedDirectEdit = { viewModel.openUnmatchedConfigDirectly() },
-                onConfigUnmatchedSearchOnline = { fileName ->
-                    try {
-                        val url = ConfigTemplateRegistry.buildAllowlistedSearchUrl(fileName)
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = contentModifier
-            )
-
-            MainTab.SETTINGS -> SettingsScreen(
-                state = uiState.settingsPage,
-                onThemeSelect = { viewModel.selectThemeMode(it) },
-                onShowHiddenFilesChange = { viewModel.toggleShowHiddenFiles(it) },
-                onAutoCheckUpdateChange = { viewModel.toggleAutoCheckUpdate(it) },
-                onRootfsSelect = { viewModel.selectRootfsType(it) },
-                onGraphicsRendererSelect = { viewModel.selectGraphicsRenderer(it) },
-                onMountPathPicked = { viewModel.setContainerMountPath(it) },
-                onClearMountPath = { viewModel.clearContainerMountPath() },
-                onCpuLimitSelect = { viewModel.selectCpuCoreLimit(it) },
-                onMemLimitSelect = { viewModel.selectMemLimitMB(it) },
-                onOpenResetContainerDialog = { viewModel.openResetContainerDialog() },
-                onConfirmResetContainer = { viewModel.confirmResetContainerSettings() },
-                moduleManagementContent = { ModuleManagementCard() },
-                onDismissResetContainerDialog = { viewModel.dismissResetContainerDialog() },
-                onOpenEnvVarsDialog = { viewModel.openEnvVarsDialog() },
-                onEnvVarsDraftChange = { viewModel.updateEnvVarsDraft(it) },
-                onConfirmEnvVars = { viewModel.confirmEnvVars() },
-                onDismissEnvVarsDialog = { viewModel.dismissEnvVarsDialog() },
-                onPythonVersionSelect = { viewModel.selectPythonVersion(it) },
-                onPythonWarningClick = { viewModel.triggerPythonDownloadHint() },
-                onPythonDirSelect = { viewModel.selectPythonDir(it) },
-                onPythonDirPicked = { viewModel.updatePythonDirFromSaf(it) },
-                onOpenCustomPathDialog = { viewModel.openCustomPathDialog() },
-                onCustomPathDraftChange = { viewModel.updateCustomPathDraft(it) },
-                onConfirmCustomPath = { viewModel.confirmCustomPath() },
-                onDismissCustomPathDialog = { viewModel.dismissCustomPathDialog() },
-                onCleanTempFiles = { viewModel.triggerCleanTempFiles() },
-                onExportLogs = { viewModel.triggerExportLogs() },
-                onOpenDisclaimerDialog = { viewModel.openDisclaimerDialog() },
-                onDismissDisclaimerDialog = { viewModel.dismissDisclaimerDialog() },
-                onOpenLicensesDialog = { viewModel.openLicensesDialog() },
-                onDismissLicensesDialog = { viewModel.dismissLicensesDialog() },
-                onVersionRowClick = { viewModel.onVersionRowClick() },
-                onLogLevelSelect = { viewModel.selectLogLevel(it) },
-                onForceSoftwareRenderingChange = { viewModel.toggleForceSoftwareRendering(it) },
-                onReservedSectionClick = { viewModel.triggerReservedPythonAction() },
-                onOpenManualShortCodeDialog = { viewModel.openManualShortCodeDialog() },
-                onManualShortCodeDraftChange = { viewModel.updateManualShortCodeDraft(it) },
-                onManualFileNameDraftChange = { viewModel.updateManualFileNameDraft(it) },
-                onManualVersionDraftChange = { viewModel.updateManualVersionDraft(it) },
-                onConfirmManualShortCode = { viewModel.confirmManualShortCode() },
-                onDismissManualShortCodeDialog = { viewModel.dismissManualShortCodeDialog() },
-                modifier = contentModifier
+            MainTab.SETTINGS -> Box(
+                modifier = contentModifier.testTag("settings_empty_container")
             )
         }
-    }
-
-    uiState.injectionState.pendingPlan?.let { plan ->
-        InjectConfirmDialog(
-            plan = plan,
-            onConfirm = { viewModel.confirmInjection() },
-            onCancel = { viewModel.cancelInjectionPlan() }
-        )
-    }
-
-    uiState.injectionState.pendingCheckpoint?.let { checkpoint ->
-        CheckpointRecoveryDialog(
-            checkpoint = checkpoint,
-            onRecover = { viewModel.recoverInjectionCheckpoint() }
-        )
-    }
-
-    if (showGameDirPicker) {
-        FilePickerDialog(
-            initialDir = viewModel.getInitialPickerDir(),
-            pickDirectoryOnly = true,
-            onConfirm = { picked ->
-                showGameDirPicker = false
-                viewModel.setInjectionGameDir(picked)
-            },
-            onDismiss = { showGameDirPicker = false }
-        )
     }
 
     if (uiState.downloadPage.pendingCaptureItemId != null) {
@@ -390,6 +162,17 @@ fun MainScreen(viewModel: MainViewModel) {
         }
     }
 
+    if (uiState.downloadPage.manualShortCode.isDialogOpen) {
+        ManualShortCodeDialog(
+            state = uiState.downloadPage.manualShortCode,
+            onShortCodeChange = { viewModel.updateManualShortCodeDraft(it) },
+            onFileNameChange = { viewModel.updateManualFileNameDraft(it) },
+            onVersionChange = { viewModel.updateManualVersionDraft(it) },
+            onConfirm = { viewModel.confirmManualShortCode() },
+            onDismiss = { viewModel.dismissManualShortCodeDialog() }
+        )
+    }
+
     if (acquisitionState.phase == MainViewModel.AcquisitionPhase.EXTRACT_FAILED) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissAcquisitionDialog() },
@@ -416,74 +199,73 @@ fun MainScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun HomeTabContent(
-    deviceInfo: DeviceInfo,
-    injectionState: com.aliceincradle.launcher.bridge.InjectionUiState,
-    onPickGameDir: () -> Unit,
-    onRefreshProbe: () -> Unit,
-    onRequestInject: () -> Unit,
-    modifier: Modifier = Modifier
+private fun ManualShortCodeDialog(
+    state: ManualShortCodeState,
+    onShortCodeChange: (String) -> Unit,
+    onFileNameChange: (String) -> Unit,
+    onVersionChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    Column(
-        modifier = modifier
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        InjectionStatusCard(
-            state = injectionState,
-            onPickGameDir = onPickGameDir,
-            onRefreshProbe = onRefreshProbe,
-            onRequestInject = onRequestInject
-        )
-
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = "手动填入官方短码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "硬件与运行环境（动态探测）",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    text = "用于验证 302 刷签名链路或外部浏览器捕获兜底",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                InfoRow(label = "CPU", value = deviceInfo.cpu)
-                InfoRow(label = "GPU", value = deviceInfo.gpu)
-                InfoRow(label = "内存", value = deviceInfo.memory)
-                InfoRow(label = "Android", value = deviceInfo.androidVersion)
-                InfoRow(label = "Python", value = deviceInfo.pythonVersion)
-                InfoRow(label = "AIC 目录", value = deviceInfo.aicVersion)
+                OutlinedTextField(
+                    value = state.shortCodeDraft,
+                    onValueChange = onShortCodeChange,
+                    label = { Text("短码 (shortCode)") },
+                    placeholder = { Text("例如：Oz4hM") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_shortcode_input")
+                )
+                OutlinedTextField(
+                    value = state.fileNameDraft,
+                    onValueChange = onFileNameChange,
+                    label = { Text("文件名 (fileName)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_filename_input")
+                )
+                OutlinedTextField(
+                    value = state.versionDraft,
+                    onValueChange = onVersionChange,
+                    label = { Text("版本 (可选)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_version_input")
+                )
+                if (!state.error.isNullOrBlank()) {
+                    Text(
+                        text = state.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("download_shortcode_confirm")
+            ) {
+                Text(text = "保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "取消")
             }
         }
-
-        Spacer(modifier = Modifier.height(84.dp))
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-    }
+    )
 }

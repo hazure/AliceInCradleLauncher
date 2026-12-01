@@ -1,8 +1,5 @@
 package com.aliceincradle.launcher.logging
 
-import android.content.Context
-import com.aliceincradle.launcher.capability.StoragePathProvider
-import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
@@ -11,8 +8,23 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+enum class LogLevel(val priority: Int, val label: String) {
+    VERBOSE(2, "VERBOSE"),
+    DEBUG(3, "DEBUG"),
+    INFO(4, "INFO"),
+    WARN(5, "WARN"),
+    ERROR(6, "ERROR")
+}
+
+data class LoggingConfig(
+    val enabled: Boolean = true,
+    val minLevel: LogLevel = LogLevel.INFO,
+    val throttleIntervalMs: Long = 1000L,
+    val throttlePercentStep: Int = 5
+)
+
 /**
- * Unified, pluggable, thread-safe logging facade for AICL.
+ * Lightweight, sanitized, pluggable logging facade for core runtime & download flows.
  */
 object AppLogger {
     private val sinks = ConcurrentHashMap<String, LogSink>()
@@ -26,32 +38,12 @@ object AppLogger {
     var config: LoggingConfig = LoggingConfig()
         private set
 
-    val ringBufferSink = InMemoryRingBufferSink(config.ringBufferCapacity)
-    private var rollingFileSink: RollingFileLogSink? = null
-
     init {
         registerSink(LogcatSink())
-        registerSink(ringBufferSink)
-    }
-
-    fun init(context: Context) {
-        runCatching {
-            val loaded = LoggingConfigStore.load(context)
-            applyConfig(loaded)
-            val pathProvider = StoragePathProvider(context)
-            val fileSink = RollingFileLogSink(
-                logsDirProvider = { pathProvider.logsDir },
-                configProvider = { config }
-            )
-            rollingFileSink = fileSink
-            registerSink(fileSink)
-            i("AICL_LOG", "AppLogger initialized", "minLevel" to config.minLevel.label)
-        }
     }
 
     fun applyConfig(newConfig: LoggingConfig) {
         config = newConfig
-        ringBufferSink.updateCapacity(newConfig.ringBufferCapacity)
     }
 
     fun registerSink(sink: LogSink) {
@@ -77,6 +69,7 @@ object AppLogger {
     }
 
     fun currentTraceId(): String? = traceLocal.get()
+
     fun setTraceId(traceId: String?) {
         if (traceId == null) traceLocal.remove() else traceLocal.set(traceId)
     }
@@ -118,14 +111,6 @@ object AppLogger {
 
     fun flush() {
         sinks.values.forEach { runCatching { it.flush() } }
-    }
-
-    fun listRuntimeLogFiles(): List<File> = rollingFileSink?.listLogFiles().orEmpty()
-
-    fun clearAllLogs() {
-        ringBufferSink.clear()
-        rollingFileSink?.clearLogs()
-        throttle.clear()
     }
 
     fun log(
