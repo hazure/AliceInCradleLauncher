@@ -1,0 +1,43 @@
+{
+  "repository": {
+    "owner": "hazure",
+    "repo": "AICLauncher",
+    "title": "hazure/AICLauncher",
+    "description": "AliceInCradle 移动端启动器，支持版本目录隔离安装、资源捕获队列、内置校验与运行环境扩展。",
+    "licenseBadge": "MIT",
+    "repoUrl": "https://github.com/hazure/AICLauncher"
+  },
+  "update": {
+    "defaultChannelId": "main",
+    "channels": [
+      {
+        "id": "main",
+        "label": "Main 稳定版",
+        "shortLabel": "Main",
+        "description": "检查 GitHub 正式 Release",
+        "strategy": "RELEASE_STABLE",
+        "endpointUrl": "https://api.github.com/repos/hazure/AICLauncher/releases/latest",
+        "fallbackPageUrl": "https://github.com/hazure/AICLauncher/releases"
+      },
+      {
+        "id": "dev",
+        "label": "Dev 测试版",
+        "shortLabel": "Dev",
+        "description": "检查 GitHub Pre-release 预发布",
+        "strategy": "RELEASE_PRERELEASE",
+        "endpointUrl": "https://api.github.com/repos/hazure/AICLauncher/releases?per_page=10",
+        "fallbackPageUrl": "https://github.com/hazure/AICLauncher/releases"
+      },
+      {
+        "id": "nocheck_dev",
+        "label": "Nocheck_dev 超前测试版",
+        "shortLabel": "Nocheck_dev",
+        "description": "检查 nocheck_dev 分支最新提交与版本状态",
+        "strategy": "BRANCH_COMMIT",
+        "endpointUrl": "https://api.github.com/repos/hazure/AICLauncher/commits/nocheck_dev",
+        "versionManifestUrl": "https://raw.githubusercontent.com/hazure/AICLauncher/nocheck_dev/client/android/app/build.gradle.kts",
+        "fallbackPageUrl": "https://github.com/hazure/AICLauncher/tree/nocheck_dev"
+      }
+    ]
+  }
+}

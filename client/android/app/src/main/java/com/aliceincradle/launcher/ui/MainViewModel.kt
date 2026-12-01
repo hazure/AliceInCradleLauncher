@@ -7,6 +7,10 @@ import com.aliceincradle.launcher.bridge.GameSourceResolver
 import com.aliceincradle.launcher.bridge.ResolveOutcome
 import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
+import com.aliceincradle.launcher.data.AboutConfig
+import com.aliceincradle.launcher.data.AboutConfigRepository
+import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AppUpdateChecker
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogChannel
 import com.aliceincradle.launcher.data.CatalogOriginType
@@ -21,7 +25,11 @@ import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.DownloadRequest
 import com.aliceincradle.launcher.data.DownloadSourceChannel
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
+import com.aliceincradle.launcher.data.SharedPrefsUpdateChannelStore
 import com.aliceincradle.launcher.data.UninstallDialogState
+import com.aliceincradle.launcher.data.UpdateChannelStore
+import com.aliceincradle.launcher.data.UpdateCheckPhase
+import com.aliceincradle.launcher.data.UpdateCheckState
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
@@ -68,7 +76,8 @@ enum class MoreDestination {
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
-    val downloadPage: DownloadPageState = DownloadPageState()
+    val downloadPage: DownloadPageState = DownloadPageState(),
+    val aboutPage: AboutPageState = AboutPageState()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -80,7 +89,10 @@ class MainViewModel @JvmOverloads constructor(
     private val shortCodeStoreOverride: ShortCodeCacheStore? = null,
     private val downloadCoordinatorOverride: DownloadCoordinator? = null,
     @Suppress("unused")
-    private val useWebViewPrimaryOverride: Boolean? = null
+    private val useWebViewPrimaryOverride: Boolean? = null,
+    private val updateCheckerOverride: AppUpdateChecker? = null,
+    private val updateChannelStoreOverride: UpdateChannelStore? = null,
+    private val aboutConfigOverride: AboutConfig? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -91,6 +103,11 @@ class MainViewModel @JvmOverloads constructor(
     private val workerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val extractMutex = Mutex()
     private var catalogFetchJob: Job? = null
+    private var updateCheckJob: Job? = null
+
+    private val appUpdateChecker: AppUpdateChecker = updateCheckerOverride
+        ?: AppUpdateChecker(ioDispatcher = ioDispatcher)
+    private var cachedChannelStore: UpdateChannelStore? = updateChannelStoreOverride
 
     private val downloadQueueManager: DownloadQueueManager = downloadQueueManagerOverride
         ?: DownloadQueueManager(scope = workerScope, ioDispatcher = ioDispatcher, workerCount = 2)
@@ -149,6 +166,8 @@ class MainViewModel @JvmOverloads constructor(
             }
         })
 
+        initializeAboutConfigAndChannel(context = null)
+
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
         }
@@ -156,10 +175,96 @@ class MainViewModel @JvmOverloads constructor(
 
     fun attachContext(appContext: Context) {
         this.appContext = appContext.applicationContext
+        initializeAboutConfigAndChannel(context = this.appContext)
         if (hasLoadedContext) return
         hasLoadedContext = true
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
+        }
+    }
+
+    private fun resolveUpdateChannelStore(context: Context?): UpdateChannelStore? {
+        cachedChannelStore?.let { return it }
+        val appCtx = context?.applicationContext ?: return null
+        return SharedPrefsUpdateChannelStore(appCtx).also { cachedChannelStore = it }
+    }
+
+    private fun initializeAboutConfigAndChannel(context: Context?) {
+        val config = aboutConfigOverride
+            ?: context?.let { AboutConfigRepository.load(it) }
+            ?: AboutConfigRepository.defaultConfig()
+        val persistedId = resolveUpdateChannelStore(context)?.loadSelectedChannelId()
+        val resolvedChannelId = config.resolveChannel(persistedId).id
+        _uiState.update { state ->
+            state.copy(
+                aboutPage = state.aboutPage.copy(
+                    config = config,
+                    selectedChannelId = resolvedChannelId
+                )
+            )
+        }
+    }
+
+    fun selectUpdateChannel(channelId: String) {
+        val resolvedId = _uiState.value.aboutPage.config.resolveChannel(channelId).id
+        resolveUpdateChannelStore(appContext)?.saveSelectedChannelId(resolvedId)
+        updateCheckJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                aboutPage = state.aboutPage.copy(
+                    selectedChannelId = resolvedId,
+                    updateState = UpdateCheckState()
+                )
+            )
+        }
+    }
+
+    fun checkForUpdates(
+        currentVersionName: String? = null,
+        currentVersionCode: Long? = null
+    ) {
+        val snapshot = _uiState.value.aboutPage
+        val targetChannel = snapshot.activeChannel
+        if (snapshot.updateState.phase == UpdateCheckPhase.CHECKING &&
+            snapshot.updateState.checkedChannelId == targetChannel.id
+        ) {
+            return
+        }
+        val resolvedMeta = appContext?.let { resolveAppVersionMetadata(it) }
+        val verName = currentVersionName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolvedMeta?.versionName
+            ?: "0.1.3d"
+        val verCode = currentVersionCode?.takeIf { it > 0L }
+            ?: resolvedMeta?.versionCode
+            ?: 0L
+
+        updateCheckJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                aboutPage = state.aboutPage.copy(
+                    updateState = UpdateCheckState(
+                        phase = UpdateCheckPhase.CHECKING,
+                        checkedChannelId = targetChannel.id
+                    )
+                )
+            )
+        }
+        updateCheckJob = workerScope.launch {
+            val result = appUpdateChecker.checkUpdate(
+                channel = targetChannel,
+                currentVersionName = verName,
+                currentVersionCode = verCode,
+                repository = snapshot.config.repository
+            )
+            _uiState.update { state ->
+                if (state.aboutPage.selectedChannelId != targetChannel.id) {
+                    state
+                } else {
+                    state.copy(
+                        aboutPage = state.aboutPage.copy(updateState = result)
+                    )
+                }
+            }
         }
     }
 

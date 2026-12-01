@@ -135,8 +135,11 @@ fun MainScreen(viewModel: MainViewModel) {
 
             MainTab.MORE -> MoreScreen(
                 destination = uiState.moreDestination,
+                aboutState = uiState.aboutPage,
                 onNavigate = { viewModel.openMoreDestination(it) },
                 onBack = { viewModel.navigateBackInMore() },
+                onSelectUpdateChannel = { viewModel.selectUpdateChannel(it) },
+                onCheckUpdate = { verName, verCode -> viewModel.checkForUpdates(verName, verCode) },
                 modifier = contentModifier
             )
         }

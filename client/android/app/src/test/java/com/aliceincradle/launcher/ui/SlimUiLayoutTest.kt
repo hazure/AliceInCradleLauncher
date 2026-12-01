@@ -4,10 +4,13 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -83,15 +86,44 @@ class SlimUiLayoutTest {
             composeRule.waitForIdle()
             assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
 
-            // Tap "关于" pill -> enters About subpage (version/edition, credits, MIT, disclaimer), then returns
+            // Tap "关于" pill -> enters About subpage with updated card order & removed top logo card
             composeRule.onNodeWithTag("more_menu_about").performClick()
             composeRule.waitForIdle()
             assertEquals(MoreDestination.ABOUT, vm.uiState.value.moreDestination)
-            composeRule.onNodeWithTag("about_version_card").assertExists()
+            composeRule.onNodeWithTag("about_version_card").assertDoesNotExist()
+            composeRule.onNodeWithTag("about_update_card").assertExists()
+            composeRule.onNodeWithTag("about_current_version_text").assertExists()
             composeRule.onNodeWithTag("about_edition_text").assertExists()
-            composeRule.onNodeWithTag("about_credits_card").assertExists()
-            composeRule.onNodeWithTag("about_mit_card").assertExists()
+            composeRule.onNodeWithTag("update_channel_main").assertExists()
+            composeRule.onNodeWithTag("update_channel_dev").assertExists()
+            composeRule.onNodeWithTag("update_channel_nocheck_dev").assertExists()
+            composeRule.onNodeWithTag("about_check_update_button").assertExists()
+            composeRule.onNodeWithTag("about_repo_card").performScrollTo().assertExists()
+            composeRule.onNodeWithTag("about_repo_mit_badge").assertExists()
+            composeRule.onNodeWithTag("about_repo_open_button").assertExists()
+            composeRule.onNodeWithTag("about_repo_copy_button").assertExists()
+            composeRule.onNodeWithText("hazure/AICLauncher").assertExists()
+            composeRule.onNodeWithTag("about_mit_card").performScrollTo().assertExists()
             composeRule.onNodeWithTag("about_disclaimer_card").assertExists()
+            composeRule.onNodeWithTag("about_credits_card").performScrollTo().assertExists()
+
+            // Verify vertical order: 检查更新 -> AICL 官方仓库 -> MIT/免责声明 -> 致谢清单
+            val orderedCardTags = composeRule.onNodeWithTag("about_subpage_container")
+                .fetchSemanticsNode()
+                .children
+                .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+            assertEquals(
+                listOf("about_update_card", "about_repo_card", "about_mit_card", "about_credits_card"),
+                orderedCardTags
+            )
+            val updateY = composeRule.onNodeWithTag("about_update_card").fetchSemanticsNode().positionInRoot.y
+            val repoY = composeRule.onNodeWithTag("about_repo_card").fetchSemanticsNode().positionInRoot.y
+            val mitY = composeRule.onNodeWithTag("about_mit_card").fetchSemanticsNode().positionInRoot.y
+            val creditsY = composeRule.onNodeWithTag("about_credits_card").fetchSemanticsNode().positionInRoot.y
+            assertTrue("Expected Update < Repo ($updateY < $repoY)", updateY < repoY)
+            assertTrue("Expected Repo < MIT ($repoY < $mitY)", repoY < mitY)
+            assertTrue("Expected MIT < Credits ($mitY < $creditsY)", mitY < creditsY)
+
             composeRule.onNodeWithTag("more_subpage_back").assertExists().performClick()
             composeRule.waitForIdle()
             assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
