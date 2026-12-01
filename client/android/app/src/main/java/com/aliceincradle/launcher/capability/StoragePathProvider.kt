@@ -51,7 +51,9 @@ class StoragePathProvider(
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     val runtimeConfigFile: File get() = File(configDir, RUNTIME_CONFIG_NAME)
+    val depsManifestFile: File get() = File(configDir, DEPS_MANIFEST_NAME)
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
+    val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
@@ -168,6 +170,8 @@ class StoragePathProvider(
         const val COMPONENTS_DIR = "components"
         const val CONFIG_DIR = "config"
         const val DEPS_DIR = "deps"
+        const val DEPS_CACHE_DIR = "deps_cache"
+        const val DEPS_MANIFEST_NAME = "deps_manifest.json"
         const val WINE_DIR = "wine"
         const val FEX_DIR = "fex"
         const val DXVK_DIR = "dxvk"

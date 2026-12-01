@@ -385,15 +385,28 @@ class AICPClient(
         } catch (t: Throwable) {
             AppLogger.e("AICL_AICP", "Failed executing AICP command: $subcommand", t)
             process?.destroyForcibly()
+            val rawMsg = t.message.orEmpty()
+            val isNoExec = rawMsg.contains("Permission denied", ignoreCase = true) ||
+                rawMsg.contains("error=13", ignoreCase = true) ||
+                rawMsg.contains("EACCES", ignoreCase = true)
+            val errDetail = if (isNoExec) {
+                AicpErrorDetail(
+                    code = "AICP_NOEXEC_EACCES",
+                    message = "系统拦截了应用私有目录的可执行文件 (Android W^X / noexec)，请改用内置 libaicp.so 的版本或检查权限",
+                    details = rawMsg
+                )
+            } else {
+                AicpErrorDetail(
+                    code = "AICP_EXECUTION_ERROR",
+                    message = t.message ?: "Failed to execute AICP process",
+                    details = t.javaClass.simpleName
+                )
+            }
             return@withContext AicpResponseEnvelope(
                 schemaVersion = 2,
                 command = subcommand,
                 success = false,
-                error = AicpErrorDetail(
-                    code = "AICP_EXECUTION_ERROR",
-                    message = t.message ?: "Failed to execute AICP process",
-                    details = t.javaClass.simpleName
-                ),
+                error = errDetail,
                 exitCode = -1,
                 stderrLogs = stderrLogs.toList()
             )

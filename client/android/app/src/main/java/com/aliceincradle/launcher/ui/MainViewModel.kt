@@ -10,6 +10,7 @@ import com.aliceincradle.launcher.capability.AicpEngineProvider
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.GameRuntimeProvider
+import com.aliceincradle.launcher.capability.RuntimeProvisionerProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
@@ -41,6 +42,9 @@ import com.aliceincradle.launcher.runtime.AicpApplySummary
 import com.aliceincradle.launcher.runtime.AicpEnvelopeParser
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.ComponentReadinessSnapshot
+import com.aliceincradle.launcher.runtime.ComponentReadinessState
+import com.aliceincradle.launcher.runtime.EnvironmentReadinessReport
 import com.aliceincradle.launcher.runtime.FexWineRuntimeConfig
 import com.aliceincradle.launcher.runtime.GameInstallScanner
 import com.aliceincradle.launcher.runtime.GameRuntimeBackend
@@ -48,6 +52,9 @@ import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import com.aliceincradle.launcher.runtime.GameScanResult
 import com.aliceincradle.launcher.runtime.InstalledGameInstance
 import com.aliceincradle.launcher.runtime.LaunchTargetConfig
+import com.aliceincradle.launcher.runtime.OverallEnvironmentState
+import com.aliceincradle.launcher.runtime.RuntimeAutoProvisioner
+import com.aliceincradle.launcher.runtime.RuntimeComponentId
 import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
 import com.aliceincradle.launcher.runtime.SafeUninstallManager
 import com.aliceincradle.launcher.runtime.SafeUninstallResult
@@ -119,13 +126,47 @@ data class GameRuntimeUiState(
     val snackbarToken: Long = 0L
 )
 
+sealed interface PendingEnvironmentAction {
+    data class ApplyPatch(
+        val manifestPath: String?,
+        val gameDir: String?,
+        val dryRun: Boolean
+    ) : PendingEnvironmentAction
+
+    data class LaunchGame(
+        val gameDirOverride: File?,
+        val executableOverride: File?,
+        val envOverrides: Map<String, String>
+    ) : PendingEnvironmentAction
+
+    data object InitOnly : PendingEnvironmentAction
+}
+
+data class EnvironmentProvisionUiState(
+    val overallState: OverallEnvironmentState = OverallEnvironmentState.UNINITIALIZED,
+    val components: List<ComponentReadinessSnapshot> = listOf(
+        ComponentReadinessSnapshot(RuntimeComponentId.AICP, ComponentReadinessState.UNINITIALIZED, "未初始化"),
+        ComponentReadinessSnapshot(RuntimeComponentId.WINE, ComponentReadinessState.UNINITIALIZED, "未初始化"),
+        ComponentReadinessSnapshot(RuntimeComponentId.DXVK, ComponentReadinessState.UNINITIALIZED, "未初始化")
+    ),
+    val isProvisioning: Boolean = false,
+    val currentStageLabel: String = "",
+    val progressPercent: Int = 0,
+    val errorMessage: String? = null,
+    val pendingConfirmAction: PendingEnvironmentAction? = null,
+    val missingComponentNames: List<String> = emptyList(),
+    val snackbarMessage: String? = null,
+    val snackbarToken: Long = 0L
+)
+
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
     val downloadPage: DownloadPageState = DownloadPageState(),
     val aboutPage: AboutPageState = AboutPageState(),
     val aicpPatch: AicpPatchUiState = AicpPatchUiState(),
-    val gameRuntime: GameRuntimeUiState = GameRuntimeUiState()
+    val gameRuntime: GameRuntimeUiState = GameRuntimeUiState(),
+    val environmentProvision: EnvironmentProvisionUiState = EnvironmentProvisionUiState()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -142,7 +183,8 @@ class MainViewModel @JvmOverloads constructor(
     private val updateChannelStoreOverride: UpdateChannelStore? = null,
     private val aboutConfigOverride: AboutConfig? = null,
     private val aicpClientOverride: AICPClient? = null,
-    private val gameRuntimeBackendOverride: GameRuntimeBackend? = null
+    private val gameRuntimeBackendOverride: GameRuntimeBackend? = null,
+    private val runtimeProvisionerOverride: RuntimeAutoProvisioner? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -155,6 +197,7 @@ class MainViewModel @JvmOverloads constructor(
     private var catalogFetchJob: Job? = null
     private var updateCheckJob: Job? = null
     private var gameLaunchJob: Job? = null
+    private var provisionJob: Job? = null
     @Volatile
     private var activeGameBackend: GameRuntimeBackend? = null
 
@@ -220,6 +263,9 @@ class MainViewModel @JvmOverloads constructor(
         })
 
         initializeAboutConfigAndChannel(context = null)
+        if (runtimeProvisionerOverride != null) {
+            refreshEnvironmentReadiness()
+        }
 
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
@@ -229,6 +275,7 @@ class MainViewModel @JvmOverloads constructor(
     fun attachContext(appContext: Context) {
         this.appContext = appContext.applicationContext
         initializeAboutConfigAndChannel(context = this.appContext)
+        refreshEnvironmentReadiness()
         if (hasLoadedContext) return
         hasLoadedContext = true
         if (autoFetchCatalog) {
@@ -327,6 +374,7 @@ class MainViewModel @JvmOverloads constructor(
         } catch (t: Throwable) {
             AppLogger.w("AICL_RUNTIME", "Failed stopping active game backend on ViewModel clear", t)
         }
+        provisionJob?.cancel()
         gameLaunchJob?.cancel()
         downloadQueueManager.close()
         workerScope.cancel()
@@ -1354,18 +1402,44 @@ class MainViewModel @JvmOverloads constructor(
         gameDir: String? = null,
         dryRun: Boolean = false
     ) {
-        if (_uiState.value.aicpPatch.phase == AicpPatchPhase.RUNNING) {
+        applyAicpPatchInternal(
+            manifestPath = manifestPath,
+            gameDir = gameDir,
+            dryRun = dryRun,
+            skipReadinessCheck = false
+        )
+    }
+
+    private fun applyAicpPatchInternal(
+        manifestPath: String?,
+        gameDir: String?,
+        dryRun: Boolean,
+        skipReadinessCheck: Boolean
+    ) {
+        if (_uiState.value.aicpPatch.phase == AicpPatchPhase.RUNNING ||
+            _uiState.value.environmentProvision.isProvisioning
+        ) {
             return
+        }
+        if (!skipReadinessCheck && shouldInterceptWithReadinessCheck(hasActionOverride = aicpClientOverride != null)) {
+            val report = checkAndPublishReadiness()
+            if (report != null && !report.isReady) {
+                promptAutoProvision(
+                    action = PendingEnvironmentAction.ApplyPatch(manifestPath, gameDir, dryRun),
+                    report = report
+                )
+                return
+            }
         }
         val client = aicpClientOverride
             ?: (AppCapabilities.registry.resolve(CapabilityType.AICP_ENGINE) as? AicpEngineProvider)?.client()
         if (client == null) {
-            val msg = "AICP 补丁引擎不可用：未找到可执行二进制或模块未注册"
+            val msg = "AICP 补丁引擎尚未初始化完成，请点击「初始化运行环境」自动补齐"
             _uiState.update { state ->
                 state.copy(
                     aicpPatch = state.aicpPatch.copy(
-                        phase = AicpPatchPhase.ERROR,
-                        errorMessage = msg,
+                        phase = AicpPatchPhase.IDLE,
+                        errorMessage = null,
                         snackbarMessage = msg,
                         snackbarToken = state.aicpPatch.snackbarToken + 1L
                     )
@@ -1541,10 +1615,37 @@ class MainViewModel @JvmOverloads constructor(
         executableOverride: File? = null,
         envOverrides: Map<String, String> = emptyMap()
     ) {
+        launchGameInternal(
+            gameDirOverride = gameDirOverride,
+            executableOverride = executableOverride,
+            envOverrides = envOverrides,
+            skipReadinessCheck = false
+        )
+    }
+
+    private fun launchGameInternal(
+        gameDirOverride: File?,
+        executableOverride: File?,
+        envOverrides: Map<String, String>,
+        skipReadinessCheck: Boolean
+    ) {
         val currentPhase = _uiState.value.gameRuntime.phase
         if (currentPhase == GameLaunchPhase.PREPARING || currentPhase == GameLaunchPhase.RUNNING) {
             openRuntimeConsole()
             return
+        }
+        if (_uiState.value.environmentProvision.isProvisioning) {
+            return
+        }
+        if (!skipReadinessCheck && shouldInterceptWithReadinessCheck(hasActionOverride = gameRuntimeBackendOverride != null)) {
+            val report = checkAndPublishReadiness()
+            if (report != null && !report.isReady) {
+                promptAutoProvision(
+                    action = PendingEnvironmentAction.LaunchGame(gameDirOverride, executableOverride, envOverrides),
+                    report = report
+                )
+                return
+            }
         }
 
         val backend = gameRuntimeBackendOverride
@@ -1704,6 +1805,244 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         return null
+    }
+
+    fun refreshEnvironmentReadiness(): EnvironmentReadinessReport? = checkAndPublishReadiness()
+
+    fun consumeEnvironmentSnackbar() {
+        _uiState.update { state ->
+            state.copy(environmentProvision = state.environmentProvision.copy(snackbarMessage = null))
+        }
+    }
+
+    fun dismissAutoProvisionDialog() {
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    pendingConfirmAction = null,
+                    missingComponentNames = emptyList()
+                )
+            )
+        }
+    }
+
+    fun requestEnvironmentInitialization() {
+        if (_uiState.value.environmentProvision.isProvisioning) return
+        val report = checkAndPublishReadiness()
+        if (report != null && report.isReady) {
+            _uiState.update { state ->
+                state.copy(
+                    environmentProvision = state.environmentProvision.copy(
+                        snackbarMessage = "运行环境已就绪，无需重复下载",
+                        snackbarToken = state.environmentProvision.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+        startAutoProvision(PendingEnvironmentAction.InitOnly)
+    }
+
+    fun confirmAutoProvision() {
+        val action = _uiState.value.environmentProvision.pendingConfirmAction ?: PendingEnvironmentAction.InitOnly
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    pendingConfirmAction = null,
+                    missingComponentNames = emptyList()
+                )
+            )
+        }
+        startAutoProvision(action)
+    }
+
+    fun cancelAutoProvision() {
+        provisionJob?.cancel()
+        provisionJob = null
+        val refreshed = resolveProvisioner()?.checkReadiness()
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    overallState = refreshed?.overallState ?: OverallEnvironmentState.UNINITIALIZED,
+                    components = refreshed?.components ?: state.environmentProvision.components,
+                    isProvisioning = false,
+                    currentStageLabel = "",
+                    progressPercent = 0,
+                    errorMessage = null,
+                    snackbarMessage = "已取消运行环境初始化",
+                    snackbarToken = state.environmentProvision.snackbarToken + 1L
+                )
+            )
+        }
+    }
+
+    private fun resolveProvisioner(): RuntimeAutoProvisioner? =
+        runtimeProvisionerOverride
+            ?: (AppCapabilities.registry.resolve(CapabilityType.RUNTIME_PROVISIONER) as? RuntimeProvisionerProvider)?.provisioner()
+
+    private fun shouldInterceptWithReadinessCheck(hasActionOverride: Boolean): Boolean {
+        if (runtimeProvisionerOverride != null) return true
+        if (hasActionOverride) return false
+        return resolveProvisioner() != null
+    }
+
+    private fun checkAndPublishReadiness(): EnvironmentReadinessReport? {
+        val provisioner = resolveProvisioner() ?: return null
+        val report = provisioner.checkReadiness()
+        _uiState.update { state ->
+            val keepBusy = state.environmentProvision.isProvisioning
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    overallState = if (keepBusy) OverallEnvironmentState.INITIALIZING else report.overallState,
+                    components = report.components,
+                    errorMessage = if (report.isReady) null else state.environmentProvision.errorMessage
+                )
+            )
+        }
+        return report
+    }
+
+    private fun promptAutoProvision(
+        action: PendingEnvironmentAction,
+        report: EnvironmentReadinessReport
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    overallState = report.overallState,
+                    components = report.components,
+                    pendingConfirmAction = action,
+                    missingComponentNames = report.missingComponents.map { it.displayName }
+                )
+            )
+        }
+    }
+
+    private fun startAutoProvision(nextAction: PendingEnvironmentAction) {
+        if (_uiState.value.environmentProvision.isProvisioning) return
+        val provisioner = resolveProvisioner()
+        if (provisioner == null) {
+            val msg = "运行环境自动装配模块未注册"
+            _uiState.update { state ->
+                state.copy(
+                    environmentProvision = state.environmentProvision.copy(
+                        overallState = OverallEnvironmentState.FAILED,
+                        isProvisioning = false,
+                        errorMessage = msg,
+                        snackbarMessage = msg,
+                        snackbarToken = state.environmentProvision.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    overallState = OverallEnvironmentState.INITIALIZING,
+                    isProvisioning = true,
+                    currentStageLabel = "正在检查并准备下载缺失依赖...",
+                    progressPercent = 0,
+                    errorMessage = null
+                )
+            )
+        }
+
+        provisionJob = workerScope.launch {
+            try {
+                val report = provisioner.provisionMissing(
+                    onProgress = { progress ->
+                        _uiState.update { state ->
+                            val updatedComponents = state.environmentProvision.components.map { comp ->
+                                if (comp.id == progress.activeComponent) {
+                                    comp.copy(
+                                        state = ComponentReadinessState.PROVISIONING,
+                                        detail = progress.stageLabel
+                                    )
+                                } else {
+                                    comp
+                                }
+                            }
+                            state.copy(
+                                environmentProvision = state.environmentProvision.copy(
+                                    overallState = OverallEnvironmentState.INITIALIZING,
+                                    components = updatedComponents,
+                                    isProvisioning = true,
+                                    currentStageLabel = progress.stageLabel,
+                                    progressPercent = progress.overallPercent
+                                )
+                            )
+                        }
+                    }
+                )
+                AppCapabilities.registry.refresh()
+                _uiState.update { state ->
+                    val statusMsg = if (report.isReady) "运行环境已就绪" else "部分依赖仍未就绪，请重试"
+                    state.copy(
+                        environmentProvision = state.environmentProvision.copy(
+                            overallState = report.overallState,
+                            components = report.components,
+                            isProvisioning = false,
+                            currentStageLabel = if (report.isReady) "已就绪" else "",
+                            progressPercent = if (report.isReady) 100 else 0,
+                            errorMessage = if (report.isReady) null else statusMsg,
+                            snackbarMessage = statusMsg,
+                            snackbarToken = state.environmentProvision.snackbarToken + 1L
+                        )
+                    )
+                }
+                if (report.isReady) {
+                    when (nextAction) {
+                        is PendingEnvironmentAction.ApplyPatch -> applyAicpPatchInternal(
+                            manifestPath = nextAction.manifestPath,
+                            gameDir = nextAction.gameDir,
+                            dryRun = nextAction.dryRun,
+                            skipReadinessCheck = true
+                        )
+                        is PendingEnvironmentAction.LaunchGame -> launchGameInternal(
+                            gameDirOverride = nextAction.gameDirOverride,
+                            executableOverride = nextAction.executableOverride,
+                            envOverrides = nextAction.envOverrides,
+                            skipReadinessCheck = true
+                        )
+                        PendingEnvironmentAction.InitOnly -> Unit
+                    }
+                }
+            } catch (ce: CancellationException) {
+                val refreshed = provisioner.checkReadiness()
+                _uiState.update { state ->
+                    state.copy(
+                        environmentProvision = state.environmentProvision.copy(
+                            overallState = refreshed.overallState,
+                            components = refreshed.components,
+                            isProvisioning = false,
+                            currentStageLabel = "",
+                            progressPercent = 0
+                        )
+                    )
+                }
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "运行环境自动下载/装配失败"
+                AppLogger.e("AICL_PROVISION", "Runtime environment auto-provision failed", t)
+                val refreshed = provisioner.checkReadiness()
+                _uiState.update { state ->
+                    state.copy(
+                        environmentProvision = state.environmentProvision.copy(
+                            overallState = OverallEnvironmentState.FAILED,
+                            components = refreshed.components,
+                            isProvisioning = false,
+                            currentStageLabel = "",
+                            progressPercent = 0,
+                            errorMessage = errMsg,
+                            snackbarMessage = "环境初始化失败：$errMsg",
+                            snackbarToken = state.environmentProvision.snackbarToken + 1L
+                        )
+                    )
+                }
+            }
+        }
     }
 
     companion object {

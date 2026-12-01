@@ -9,6 +9,7 @@ object CapabilityType {
     const val COMPONENT_PACKAGE = "component_package"
     const val AICP_ENGINE = "aicp_engine"
     const val GAME_RUNTIME = "game_runtime"
+    const val RUNTIME_PROVISIONER = "runtime_provisioner"
 }
 
 /**
@@ -62,6 +63,12 @@ interface AicpEngineProvider : RuntimeModule {
 /** Provides a real pluggable game runtime backend (e.g. FEX + Wine + DXVK). */
 interface GameRuntimeProvider : RuntimeModule {
     fun backend(): com.aliceincradle.launcher.runtime.GameRuntimeBackend
+}
+
+/** Provides dynamic readiness inspection and automatic provisioning for AICP/Wine/DXVK. */
+interface RuntimeProvisionerProvider : RuntimeModule {
+    val buildMode: AicpBuildMode
+    fun provisioner(): com.aliceincradle.launcher.runtime.RuntimeAutoProvisioner
 }
 
 /** Snapshot of a registered module for UI rendering; carries no behaviour. */

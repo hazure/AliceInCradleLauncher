@@ -5,6 +5,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import org.json.JSONObject
 
 class DxvkMountException(
     val code: String,
@@ -132,6 +135,119 @@ object DxvkMounter {
             items = results,
             warnings = warnings
         )
+    }
+
+    fun hasRequiredDlls(
+        depsDxvkDir: File,
+        dllNames: List<String> = FexWineRuntimeConfig.DEFAULT_DXVK_DLLS
+    ): Boolean {
+        if (!depsDxvkDir.isDirectory || dllNames.isEmpty()) return false
+        return dllNames.all { dll -> findDllInDxvkDir(depsDxvkDir, dll) != null }
+    }
+
+    /**
+     * Streams a DXVK `.tar.gz` / `.tar` release archive and extracts ONLY whitelisted 64-bit DLLs
+     * (e.g. `dxvk-x.y/x64/d3d11.dll`, `dxvk-x.y/x64/dxgi.dll`, stripping archive prefixes) atomically into [destDxvkDir].
+     */
+    fun extractDllsFromArchive(
+        archive: File,
+        destDxvkDir: File,
+        allowList: List<String> = FexWineRuntimeConfig.DEFAULT_DXVK_DLLS,
+        versionLabel: String = "",
+        onLog: (String) -> Unit = {}
+    ): Map<String, File> {
+        if (!archive.isFile) {
+            throw DxvkMountException("DXVK_ARCHIVE_MISSING", "DXVK 压缩包不存在: ${archive.absolutePath}")
+        }
+        if (!destDxvkDir.exists() && !destDxvkDir.mkdirs()) {
+            throw DxvkMountException("DXVK_DIR_CREATE_FAILED", "无法创建 DXVK 目录: ${destDxvkDir.absolutePath}")
+        }
+        val normalizedAllow = allowList
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .associateBy { it }
+        val extracted = LinkedHashMap<String, File>()
+        val extractedFromX64 = HashSet<String>()
+        val shaByName = LinkedHashMap<String, String>()
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+
+        try {
+            WineRuntimeExtractor.streamTarOrTarGzFiles(archive) { relativePath, _, stream ->
+                val parts = relativePath.split('/').filter { it.isNotEmpty() }
+                val fileName = parts.lastOrNull() ?: return@streamTarOrTarGzFiles false
+                val lowerName = fileName.lowercase(Locale.ROOT)
+                if (lowerName !in normalizedAllow) return@streamTarOrTarGzFiles false
+
+                val parentFolder = parts.getOrNull(parts.size - 2)?.lowercase(Locale.ROOT).orEmpty()
+                val isX64 = parentFolder == "x64"
+                val isX32 = parentFolder == "x32" || parentFolder == "x86"
+                // Prefer x64 DLLs; never overwrite an extracted x64 DLL with x32/other.
+                if (isX32) return@streamTarOrTarGzFiles false
+                if (lowerName in extractedFromX64 && !isX64) return@streamTarOrTarGzFiles false
+
+                val canonicalFileName = allowList.firstOrNull { it.equals(lowerName, ignoreCase = true) } ?: fileName
+                val targetFile = File(destDxvkDir, canonicalFileName)
+                val tmpFile = File(destDxvkDir, "$canonicalFileName.tmp")
+                if (tmpFile.exists()) tmpFile.delete()
+                try {
+                    FileOutputStream(tmpFile).use { out ->
+                        while (true) {
+                            val n = stream.read(buffer)
+                            if (n <= 0) break
+                            out.write(buffer, 0, n)
+                        }
+                        out.fd.sync()
+                    }
+                    if (tmpFile.length() <= 0L) {
+                        throw DxvkMountException("DXVK_EMPTY_DLL", "提取到空的 DXVK DLL: $canonicalFileName")
+                    }
+                    val sha = AicpAssetDeployer.computeSha256(tmpFile)
+                    if (targetFile.exists() && !targetFile.delete()) {
+                        throw DxvkMountException("DXVK_REPLACE_FAILED", "无法替换既有 DLL: ${targetFile.absolutePath}")
+                    }
+                    if (!tmpFile.renameTo(targetFile)) {
+                        throw DxvkMountException("DXVK_RENAME_FAILED", "无法原子落盘 DLL: ${targetFile.absolutePath}")
+                    }
+                    extracted[canonicalFileName] = targetFile
+                    shaByName[canonicalFileName] = sha
+                    if (isX64) extractedFromX64 += lowerName
+                    onLog("[DXVK] 已提取 $relativePath -> ${targetFile.absolutePath}")
+                } catch (t: Throwable) {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    throw t
+                }
+                true
+            }
+        } catch (t: Throwable) {
+            if (t is DxvkMountException) throw t
+            throw DxvkMountException("DXVK_EXTRACT_FAILED", "解压 DXVK 压缩包失败: ${t.message}", t)
+        }
+
+        val missing = allowList.filter { req -> extracted.keys.none { it.equals(req, ignoreCase = true) } }
+        if (missing.isNotEmpty()) {
+            throw DxvkMountException(
+                code = "DXVK_REQUIRED_DLL_NOT_IN_ARCHIVE",
+                message = "DXVK 压缩包缺少必需文件: ${missing.joinToString(", ")}"
+            )
+        }
+
+        val metaFile = File(destDxvkDir, ".dxvk_ready.json")
+        val metaTmp = File(destDxvkDir, ".dxvk_ready.json.tmp")
+        val metaJson = JSONObject().apply {
+            put("version", versionLabel)
+            put("archiveName", archive.name)
+            val dllsObj = JSONObject()
+            shaByName.forEach { (k, v) -> dllsObj.put(k, v) }
+            put("dllSha256", dllsObj)
+        }
+        metaTmp.writeText(metaJson.toString(2), StandardCharsets.UTF_8)
+        if (metaFile.exists()) metaFile.delete()
+        if (!metaTmp.renameTo(metaFile)) {
+            metaFile.writeText(metaJson.toString(2), StandardCharsets.UTF_8)
+            metaTmp.delete()
+        }
+
+        return extracted
     }
 
     private fun findDllInDxvkDir(depsDxvkDir: File, dllName: String): File? {

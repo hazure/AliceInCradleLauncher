@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.capability
 import android.content.Context
 import com.aliceincradle.launcher.runtime.AicpEngineModule
 import com.aliceincradle.launcher.runtime.FexWineRuntimeModule
+import com.aliceincradle.launcher.runtime.RuntimeProvisionerModule
 
 /** Online lite edition (release build type): relay fallback + on-demand component fetcher only. */
 object EditionBootstrapFactory {
@@ -18,6 +19,13 @@ object EditionBootstrapFactory {
             registry.register(OnlineComponentSourceModule(sourceConfigProvider))
             registry.register(AicpEngineModule(storagePaths))
             registry.register(FexWineRuntimeModule(storagePaths))
+            registry.register(
+                RuntimeProvisionerModule(
+                    pathProvider = storagePaths,
+                    buildMode = AicpBuildMode.RELEASE_ON_DEMAND,
+                    onProvisionCompleted = { registry.refresh() }
+                )
+            )
         }
     }
 }

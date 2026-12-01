@@ -56,6 +56,7 @@ import com.aliceincradle.launcher.capability.CaptureEngineProvider
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.runtime.OverallEnvironmentState
 
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
@@ -77,6 +78,14 @@ fun MainScreen(viewModel: MainViewModel) {
         if (!message.isNullOrBlank()) {
             snackbarHostState.showSnackbar(message)
             viewModel.consumeRuntimeSnackbar()
+        }
+    }
+
+    LaunchedEffect(uiState.environmentProvision.snackbarToken) {
+        val message = uiState.environmentProvision.snackbarMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.consumeEnvironmentSnackbar()
         }
     }
 
@@ -130,9 +139,12 @@ fun MainScreen(viewModel: MainViewModel) {
                 AicpPatchPanel(
                     state = uiState.aicpPatch,
                     runtimeState = uiState.gameRuntime,
+                    envState = uiState.environmentProvision,
                     onApplyPatch = { viewModel.applyAicpPatch() },
                     onLaunchGame = { viewModel.launchGame() },
-                    onOpenRuntimeConsole = { viewModel.openRuntimeConsole() }
+                    onOpenRuntimeConsole = { viewModel.openRuntimeConsole() },
+                    onInitEnvironment = { viewModel.requestEnvironmentInitialization() },
+                    onCancelEnvironmentInit = { viewModel.cancelAutoProvision() }
                 )
             }
 
@@ -268,18 +280,30 @@ fun MainScreen(viewModel: MainViewModel) {
             onDismiss = { viewModel.dismissRuntimeConsole() }
         )
     }
+
+    if (uiState.environmentProvision.pendingConfirmAction != null) {
+        EnvironmentAutoDownloadDialog(
+            missingNames = uiState.environmentProvision.missingComponentNames,
+            onConfirm = { viewModel.confirmAutoProvision() },
+            onDismiss = { viewModel.dismissAutoProvisionDialog() }
+        )
+    }
 }
 
 @Composable
 private fun AicpPatchPanel(
     state: AicpPatchUiState,
     runtimeState: GameRuntimeUiState,
+    envState: EnvironmentProvisionUiState,
     onApplyPatch: () -> Unit,
     onLaunchGame: () -> Unit,
-    onOpenRuntimeConsole: () -> Unit
+    onOpenRuntimeConsole: () -> Unit,
+    onInitEnvironment: () -> Unit,
+    onCancelEnvironmentInit: () -> Unit
 ) {
     val isGameActive = runtimeState.phase == GameLaunchPhase.PREPARING ||
         runtimeState.phase == GameLaunchPhase.RUNNING
+    val isBusy = state.phase == AicpPatchPhase.RUNNING || envState.isProvisioning
 
     Column(
         modifier = Modifier
@@ -288,13 +312,95 @@ private fun AicpPatchPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("env_readiness_panel")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "运行环境：${envState.overallState.label}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = when (envState.overallState) {
+                            OverallEnvironmentState.READY -> MaterialTheme.colorScheme.primary
+                            OverallEnvironmentState.FAILED -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.testTag("env_overall_status_text")
+                    )
+                    if (!envState.isProvisioning && envState.overallState != OverallEnvironmentState.READY) {
+                        TextButton(
+                            onClick = onInitEnvironment,
+                            modifier = Modifier.testTag("env_init_button")
+                        ) {
+                            Text(
+                                text = if (envState.overallState == OverallEnvironmentState.FAILED) {
+                                    "重试初始化"
+                                } else {
+                                    "初始化运行环境"
+                                }
+                            )
+                        }
+                    } else if (envState.isProvisioning) {
+                        TextButton(
+                            onClick = onCancelEnvironmentInit,
+                            modifier = Modifier.testTag("env_provision_cancel_button")
+                        ) {
+                            Text(text = "取消")
+                        }
+                    }
+                }
+
+                val componentLine = envState.components.joinToString(" · ") { comp ->
+                    "${comp.id.displayName}: ${comp.state.label}"
+                }
+                Text(
+                    text = componentLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (envState.isProvisioning) {
+                    LinearProgressIndicator(
+                        progress = { (envState.progressPercent.coerceIn(0, 100)) / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("env_provision_progress")
+                    )
+                    Text(
+                        text = "${envState.progressPercent}% ${envState.currentStageLabel}".trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (envState.overallState == OverallEnvironmentState.FAILED && !envState.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = envState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
                 onClick = onLaunchGame,
-                enabled = state.phase != AicpPatchPhase.RUNNING,
+                enabled = !isBusy,
                 modifier = Modifier.testTag("runtime_launch_game_button")
             ) {
                 Text(text = if (isGameActive) "运行中 (查看日志)" else "启动游戏")
@@ -302,7 +408,7 @@ private fun AicpPatchPanel(
 
             OutlinedButton(
                 onClick = onApplyPatch,
-                enabled = state.phase != AicpPatchPhase.RUNNING && !isGameActive,
+                enabled = !isBusy && !isGameActive,
                 modifier = Modifier.testTag("aicp_apply_patch_button")
             ) {
                 Text(text = if (state.phase == AicpPatchPhase.RUNNING) "正在应用补丁..." else "应用补丁")
@@ -347,6 +453,46 @@ private fun AicpPatchPanel(
             )
         }
     }
+}
+
+@Composable
+private fun EnvironmentAutoDownloadDialog(
+    missingNames: List<String>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("env_auto_download_dialog"),
+        title = { Text(text = "环境未就绪，是否自动下载？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "检测到以下运行依赖尚未初始化，确认后将自动流式下载、校验并解包至应用私有目录，完成后自动继续当前操作：",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                missingNames.forEach { name ->
+                    Text(
+                        text = "• $name",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("env_auto_download_confirm")
+            ) {
+                Text("自动下载")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
 }
 
 @Composable

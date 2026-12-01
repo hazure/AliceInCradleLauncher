@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.capability
 import android.content.Context
 import com.aliceincradle.launcher.runtime.AicpEngineModule
 import com.aliceincradle.launcher.runtime.FexWineRuntimeModule
+import com.aliceincradle.launcher.runtime.RuntimeProvisionerModule
 
 /** Offline full edition (debug build type): registers every bundled module. */
 object EditionBootstrapFactory {
@@ -20,6 +21,13 @@ object EditionBootstrapFactory {
             registry.register(BundledComponentSourceModule(context))
             registry.register(AicpEngineModule(storagePaths))
             registry.register(FexWineRuntimeModule(storagePaths))
+            registry.register(
+                RuntimeProvisionerModule(
+                    pathProvider = storagePaths,
+                    buildMode = AicpBuildMode.DEBUG_BUNDLED,
+                    onProvisionCompleted = { registry.refresh() }
+                )
+            )
         }
     }
 }

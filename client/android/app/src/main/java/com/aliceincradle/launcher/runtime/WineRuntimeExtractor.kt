@@ -15,6 +15,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.util.Locale
 import java.util.zip.GZIPInputStream
@@ -58,6 +59,53 @@ object WineRuntimeExtractor {
         if (findWineArchive(depsWineDir) != null) return true
         if (findWineBinary(depsWineDir) != null) return true
         return false
+    }
+
+    /** Returns true when the extracted Wine binary already exists and is executable in [wineRuntimeDir]. */
+    fun isRuntimeExtractedReady(wineRuntimeDir: File): Boolean {
+        val bin = findWineBinary(wineRuntimeDir) ?: return false
+        if (!bin.canExecute()) {
+            bin.setExecutable(true, false)
+        }
+        return bin.isFile && bin.canExecute()
+    }
+
+    /**
+     * Installs a specific downloaded `.tar.gz` / `.tar` Wine archive atomically into [wineRuntimeDir],
+     * stripping single redundant top-level directories and writing the ready marker.
+     */
+    fun installArchive(
+        archive: File,
+        wineRuntimeDir: File,
+        extraDllSearchDir: File? = null,
+        onLog: (String) -> Unit = {}
+    ): WineRuntimeLayout {
+        if (!archive.isFile) {
+            throw WineRuntimeException("WINE_ARCHIVE_MISSING", "Wine 压缩包不存在: ${archive.absolutePath}")
+        }
+        val archiveSha = AicpAssetDeployer.computeSha256(archive)
+        tryReuseReadyRuntime(
+            runtimeRoot = wineRuntimeDir,
+            expectedArchive = archive,
+            expectedSha256 = archiveSha
+        )?.let { existing ->
+            onLog("[WINE] 运行环境已就绪，幂等跳过解包 (${existing.versionLabel})")
+            return existing
+        }
+        onLog("[WINE] 开始安全解包 Wine 运行时: ${archive.name}")
+        extractArchiveAtomically(archive, wineRuntimeDir, onLog)
+        val layout = inspectAndValidateLayout(
+            runtimeRoot = wineRuntimeDir,
+            extraDllSearchDir = extraDllSearchDir,
+            reusedExisting = false
+        )
+        writeReadyMarker(
+            runtimeRoot = wineRuntimeDir,
+            archive = archive,
+            archiveSha256 = archiveSha,
+            layout = layout
+        )
+        return layout
     }
 
     /**
@@ -178,6 +226,7 @@ object WineRuntimeExtractor {
 
         try {
             extractTarOrTarGz(archive, stagingDir)
+            stripSingleTopLevelDirIfPresent(stagingDir)
             if (findWineBinary(stagingDir) == null) {
                 throw WineRuntimeException(
                     code = "WINE_BINARY_MISSING",
@@ -211,6 +260,28 @@ object WineRuntimeExtractor {
         }
     }
 
+    internal fun stripSingleTopLevelDirIfPresent(dir: File) {
+        val children = dir.listFiles()?.filterNot { it.name.startsWith(".") } ?: return
+        if (children.size != 1 || !children[0].isDirectory) return
+        val wrapper = children[0]
+        // Only strip wrapper if it actually holds standard runtime layout or subdirectories (never strip `bin`/`lib` itself).
+        val wrapperNameLower = wrapper.name.lowercase(Locale.ROOT)
+        if (wrapperNameLower in setOf("bin", "lib", "lib64", "share", "include", "usr", "etc")) return
+        val innerEntries = wrapper.listFiles() ?: return
+        if (innerEntries.isEmpty()) return
+        for (entry in innerEntries) {
+            val dest = File(dir, entry.name)
+            if (dest.exists()) {
+                dest.deleteRecursively()
+            }
+            if (!entry.renameTo(dest)) {
+                entry.copyRecursively(dest, overwrite = true)
+                entry.deleteRecursively()
+            }
+        }
+        wrapper.deleteRecursively()
+    }
+
     internal fun extractTarOrTarGz(archive: File, destDir: File) {
         val canonicalRoot = destDir.canonicalFile
         FileInputStream(archive).use { rawFile ->
@@ -227,6 +298,117 @@ object WineRuntimeExtractor {
         }
     }
 
+    /**
+     * Streams a `.tar.gz` or `.tar` archive and selectively invokes [entryHandler] for each regular
+     * file entry after validating paths against directory traversal.
+     */
+    internal fun streamTarOrTarGzFiles(
+        archive: File,
+        entryHandler: (relativePath: String, size: Long, input: InputStream) -> Boolean
+    ) {
+        FileInputStream(archive).use { rawFile ->
+            val buffered = BufferedInputStream(rawFile, STREAM_BUFFER_SIZE)
+            buffered.mark(2)
+            val b0 = buffered.read()
+            val b1 = buffered.read()
+            buffered.reset()
+            val isGzip = (b0 == 0x1F && b1 == 0x8B)
+            val tarStream: InputStream = if (isGzip) GZIPInputStream(buffered, STREAM_BUFFER_SIZE) else buffered
+            tarStream.use { stream ->
+                streamTarFiles(stream, entryHandler)
+            }
+        }
+    }
+
+    private fun streamTarFiles(
+        input: InputStream,
+        entryHandler: (relativePath: String, size: Long, input: InputStream) -> Boolean
+    ) {
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        var pendingLongName: String? = null
+        var paxPath: String? = null
+        var paxSize: Long? = null
+
+        while (true) {
+            val readCount = readFullyOrEof(input, header, TAR_BLOCK_SIZE)
+            if (readCount == 0 || isAllZero(header)) break
+            if (readCount < TAR_BLOCK_SIZE) {
+                throw WineRuntimeException("CORRUPT_TAR", "TAR 归档头部被截断 (read=$readCount)")
+            }
+
+            val rawName = readNullTerminatedString(header, 0, 100)
+            val headerSize = parseOctal(header, 124, 12)
+            val typeFlag = header[156].toInt().toChar()
+            val prefix = readNullTerminatedString(header, 345, 155)
+            val entrySize = paxSize ?: headerSize
+            if (entrySize < 0L) {
+                throw WineRuntimeException("CORRUPT_TAR", "TAR 条目大小非法: $entrySize")
+            }
+
+            when (typeFlag) {
+                'L' -> {
+                    pendingLongName = readEntryAsUtf8(input, entrySize).trimEnd('\u0000')
+                    skipTarPadding(input, entrySize)
+                    continue
+                }
+                'K', 'g' -> {
+                    skipBytesExact(input, entrySize)
+                    skipTarPadding(input, entrySize)
+                    continue
+                }
+                'x' -> {
+                    val pax = parsePaxHeaders(readEntryAsUtf8(input, entrySize))
+                    pax["path"]?.let { paxPath = it }
+                    pax["size"]?.toLongOrNull()?.let { paxSize = it }
+                    skipTarPadding(input, entrySize)
+                    continue
+                }
+            }
+
+            val combinedName = paxPath
+                ?: pendingLongName
+                ?: if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+            pendingLongName = null
+            paxPath = null
+            paxSize = null
+
+            val sanitizedRel = sanitizeArchiveRelativePath(combinedName)
+            if ((typeFlag == '0' || typeFlag == '\u0000') && sanitizedRel.isNotEmpty()) {
+                val limited = BoundedInputStream(input, entrySize)
+                val consumed = entryHandler(sanitizedRel, entrySize, limited)
+                val remaining = limited.remainingBytes()
+                if (!consumed || remaining > 0L) {
+                    skipBytesExact(input, remaining)
+                }
+            } else {
+                skipBytesExact(input, entrySize)
+            }
+            skipTarPadding(input, entrySize)
+        }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long
+    ) : InputStream() {
+        fun remainingBytes(): Long = remaining
+
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val maxRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, maxRead)
+            if (n > 0) remaining -= n
+            return n
+        }
+    }
+
     private fun extractTarStream(input: InputStream, canonicalRoot: File) {
         val header = ByteArray(TAR_BLOCK_SIZE)
         var pendingLongName: String? = null
@@ -235,6 +417,7 @@ object WineRuntimeExtractor {
         var paxLinkPath: String? = null
         var paxSize: Long? = null
         val ioBuffer = ByteArray(STREAM_BUFFER_SIZE)
+        val pendingSymlinkFallbacks = mutableListOf<Pair<File, File>>()
 
         while (true) {
             val readCount = readFullyOrEof(input, header, TAR_BLOCK_SIZE)
@@ -339,8 +522,10 @@ object WineRuntimeExtractor {
                 }
                 '2' -> {
                     skipBytesExact(input, entrySize)
-                    validateSafeLinkTarget(canonicalRoot, outFile.parentFile ?: canonicalRoot, combinedLink)
-                    createSymlinkSafe(outFile, combinedLink)
+                    val resolvedTarget = validateSafeLinkTarget(canonicalRoot, outFile.parentFile ?: canonicalRoot, combinedLink)
+                    if (!createSymlinkSafe(outFile, combinedLink)) {
+                        pendingSymlinkFallbacks += (outFile to resolvedTarget)
+                    }
                 }
                 '1' -> {
                     skipBytesExact(input, entrySize)
@@ -358,6 +543,18 @@ object WineRuntimeExtractor {
                 }
             }
             skipTarPadding(input, entrySize)
+        }
+
+        // Safe fallback copy for symlinks if the host filesystem rejected symlink creation.
+        for ((linkFile, resolvedTarget) in pendingSymlinkFallbacks) {
+            if (!linkFile.exists() && resolvedTarget.isFile) {
+                linkFile.parentFile?.mkdirs()
+                resolvedTarget.copyTo(linkFile, overwrite = true)
+                linkFile.setReadable(true, false)
+                if (resolvedTarget.canExecute()) {
+                    linkFile.setExecutable(true, false)
+                }
+            }
         }
     }
 
@@ -388,7 +585,7 @@ object WineRuntimeExtractor {
         return candidate
     }
 
-    private fun validateSafeLinkTarget(canonicalRoot: File, linkParent: File, target: String) {
+    private fun validateSafeLinkTarget(canonicalRoot: File, linkParent: File, target: String): File {
         if (target.isBlank() || target.startsWith("/") || target.contains('\u0000')) {
             throw WineRuntimeException("PATH_TRAVERSAL", "拒绝非法绝对符号链接目标: $target")
         }
@@ -397,25 +594,44 @@ object WineRuntimeExtractor {
         if (resolved.path != rootPath && !resolved.path.startsWith(rootPath + File.separatorChar)) {
             throw WineRuntimeException("PATH_TRAVERSAL", "符号链接目标越界出运行目录: $target")
         }
+        return resolved
     }
 
-    private fun createSymlinkSafe(linkFile: File, target: String) {
+    private fun createSymlinkSafe(linkFile: File, target: String): Boolean {
         val parent = linkFile.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
-        if (linkFile.exists()) linkFile.delete()
+        if (symlinkEntryExists(linkFile)) linkFile.delete()
         try {
             Os.symlink(target, linkFile.absolutePath)
-            return
+            if (symlinkEntryExists(linkFile)) {
+                return true
+            }
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Os.symlink unavailable for ${linkFile.name}, attempting NIO symlink", t)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || Build.VERSION.SDK_INT == 0) {
             try {
                 Files.createSymbolicLink(Paths.get(linkFile.absolutePath), Paths.get(target))
+                if (symlinkEntryExists(linkFile)) {
+                    return true
+                }
             } catch (t: Throwable) {
-                AppLogger.w(TAG, "Failed creating symlink ${linkFile.name} -> $target", t)
+                AppLogger.w(TAG, "Failed creating symlink ${linkFile.name} -> $target; will fallback to copy", t)
             }
         }
+        return false
+    }
+
+    private fun symlinkEntryExists(file: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || Build.VERSION.SDK_INT == 0) {
+            return try {
+                Files.exists(Paths.get(file.absolutePath), LinkOption.NOFOLLOW_LINKS)
+            } catch (t: Throwable) {
+                AppLogger.w(TAG, "Failed checking symlink existence via NIO", t)
+                file.exists()
+            }
+        }
+        return file.exists()
     }
 
     private fun inspectAndValidateLayout(
