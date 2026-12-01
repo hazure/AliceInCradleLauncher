@@ -16,7 +16,8 @@ data class RuntimeLaunchResult(
     val message: String,
     val isPlaceholder: Boolean = false,
     val exitCode: Int? = null,
-    val commandLine: List<String> = emptyList()
+    val commandLine: List<String> = emptyList(),
+    val errorCode: String? = null
 )
 
 interface GameRuntimeBackend {

@@ -16,6 +16,14 @@ data class AicpBinaryResolution(
     val diagnostic: String
 )
 
+data class NativeWineExecutables(
+    val wine: File?,
+    val wine64: File?,
+    val wineserver: File?
+) {
+    val preferredWine: File? get() = wine ?: wine64
+}
+
 /** Resolves every component, mod, and game-storage path from sandbox roots; nothing is hardcoded. */
 class StoragePathProvider(
     private val filesDirProvider: () -> File,
@@ -52,6 +60,8 @@ class StoragePathProvider(
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     val runtimeConfigFile: File get() = File(configDir, RUNTIME_CONFIG_NAME)
     val depsManifestFile: File get() = File(configDir, DEPS_MANIFEST_NAME)
+    val modRegistryConfigFile: File get() = File(configDir, MOD_REGISTRY_CONFIG_NAME)
+    val nativeLibraryDir: File? get() = nativeLibraryDirProvider()
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
     val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
@@ -62,9 +72,35 @@ class StoragePathProvider(
     val winePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINEPREFIX_DIR), "Runtime/wineprefix")
     val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
     val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
+    val externalAicpManifestsDir: File? get() = externalFilesDirProvider()?.let { File(File(it, AICP_DIR), MANIFESTS_DIR) }
     val aicpNativeBinaryFile: File? get() = nativeLibraryDirProvider()?.let { File(it, AICP_NATIVE_LIB_NAME) }
     val aicpFallbackBinaryFile: File get() = File(aicpDir, AICP_BINARY_NAME)
     private val tempRoot: File get() = File(cacheDirProvider(), COMPONENTS_DIR)
+
+    /**
+     * Returns candidate directories for local `aicp/manifests/` JSON scanning in priority order:
+     * external app-private directory first (user-accessible without root), then internal `filesDir`.
+     */
+    fun aicpManifestSearchDirs(): List<File> = buildList {
+        externalAicpManifestsDir?.let(::add)
+        add(aicpManifestsDir)
+    }.distinctBy { kotlin.runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+    /**
+     * Read-only probe for W^X-compliant native Wine loaders packaged in `nativeLibraryDir`.
+     * Never attempts writes into the system-managed read-only `nativeLibraryDir`.
+     */
+    fun resolveNativeWineExecutables(): NativeWineExecutables {
+        val dir = nativeLibraryDir?.takeIf { it.isDirectory }
+            ?: return NativeWineExecutables(wine = null, wine64 = null, wineserver = null)
+        fun probe(name: String): File? =
+            File(dir, name).takeIf { it.isFile && it.canExecute() }
+        return NativeWineExecutables(
+            wine = probe(WINE_NATIVE_LIB_NAME),
+            wine64 = probe(WINE64_NATIVE_LIB_NAME),
+            wineserver = probe(WINESERVER_NATIVE_LIB_NAME)
+        )
+    }
 
     /**
      * Resolves the executable `aicp` binary, preferring `nativeLibraryDir/libaicp.so`
@@ -172,7 +208,11 @@ class StoragePathProvider(
         const val DEPS_DIR = "deps"
         const val DEPS_CACHE_DIR = "deps_cache"
         const val DEPS_MANIFEST_NAME = "deps_manifest.json"
+        const val MOD_REGISTRY_CONFIG_NAME = "mod_registry.json"
         const val WINE_DIR = "wine"
+        const val WINE_NATIVE_LIB_NAME = "libwine.so"
+        const val WINE64_NATIVE_LIB_NAME = "libwine64.so"
+        const val WINESERVER_NATIVE_LIB_NAME = "libwineserver.so"
         const val FEX_DIR = "fex"
         const val DXVK_DIR = "dxvk"
         const val RUNTIME_DIR = "runtime"

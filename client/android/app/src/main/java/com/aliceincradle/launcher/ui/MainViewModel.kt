@@ -42,6 +42,7 @@ import com.aliceincradle.launcher.runtime.AicpApplySummary
 import com.aliceincradle.launcher.runtime.AicpEnvelopeParser
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.ComponentReadinessSnapshot
 import com.aliceincradle.launcher.runtime.ComponentReadinessState
 import com.aliceincradle.launcher.runtime.EnvironmentReadinessReport
@@ -52,6 +53,7 @@ import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import com.aliceincradle.launcher.runtime.GameScanResult
 import com.aliceincradle.launcher.runtime.InstalledGameInstance
 import com.aliceincradle.launcher.runtime.LaunchTargetConfig
+import com.aliceincradle.launcher.runtime.ModPatchRepository
 import com.aliceincradle.launcher.runtime.OverallEnvironmentState
 import com.aliceincradle.launcher.runtime.RuntimeAutoProvisioner
 import com.aliceincradle.launcher.runtime.RuntimeComponentId
@@ -130,7 +132,8 @@ sealed interface PendingEnvironmentAction {
     data class ApplyPatch(
         val manifestPath: String?,
         val gameDir: String?,
-        val dryRun: Boolean
+        val dryRun: Boolean,
+        val patchEntry: CloudPatchEntry? = null
     ) : PendingEnvironmentAction
 
     data class LaunchGame(
@@ -141,6 +144,14 @@ sealed interface PendingEnvironmentAction {
 
     data object InitOnly : PendingEnvironmentAction
 }
+
+data class ModRegistryUiState(
+    val isSyncing: Boolean = false,
+    val patches: List<CloudPatchEntry> = emptyList(),
+    val selectedPatchId: String? = null,
+    val statusMessage: String = ModPatchRepository.EMPTY_STATE_MESSAGE,
+    val fallbackUsed: Boolean = false
+)
 
 data class EnvironmentProvisionUiState(
     val overallState: OverallEnvironmentState = OverallEnvironmentState.UNINITIALIZED,
@@ -166,7 +177,8 @@ data class MainUiState(
     val aboutPage: AboutPageState = AboutPageState(),
     val aicpPatch: AicpPatchUiState = AicpPatchUiState(),
     val gameRuntime: GameRuntimeUiState = GameRuntimeUiState(),
-    val environmentProvision: EnvironmentProvisionUiState = EnvironmentProvisionUiState()
+    val environmentProvision: EnvironmentProvisionUiState = EnvironmentProvisionUiState(),
+    val modRegistry: ModRegistryUiState = ModRegistryUiState()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -184,7 +196,8 @@ class MainViewModel @JvmOverloads constructor(
     private val aboutConfigOverride: AboutConfig? = null,
     private val aicpClientOverride: AICPClient? = null,
     private val gameRuntimeBackendOverride: GameRuntimeBackend? = null,
-    private val runtimeProvisionerOverride: RuntimeAutoProvisioner? = null
+    private val runtimeProvisionerOverride: RuntimeAutoProvisioner? = null,
+    private val modPatchRepositoryOverride: ModPatchRepository? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -266,6 +279,9 @@ class MainViewModel @JvmOverloads constructor(
         if (runtimeProvisionerOverride != null) {
             refreshEnvironmentReadiness()
         }
+        if (modPatchRepositoryOverride != null) {
+            refreshLocalModManifests()
+        }
 
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
@@ -276,6 +292,7 @@ class MainViewModel @JvmOverloads constructor(
         this.appContext = appContext.applicationContext
         initializeAboutConfigAndChannel(context = this.appContext)
         refreshEnvironmentReadiness()
+        refreshLocalModManifests()
         if (hasLoadedContext) return
         hasLoadedContext = true
         if (autoFetchCatalog) {
@@ -1397,6 +1414,94 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun selectPatchEntry(patchId: String) {
+        _uiState.update { state ->
+            state.copy(modRegistry = state.modRegistry.copy(selectedPatchId = patchId))
+        }
+    }
+
+    fun syncCloudMods() {
+        if (_uiState.value.modRegistry.isSyncing) return
+        val repo = resolveModPatchRepository()
+        if (repo == null) {
+            _uiState.update { state ->
+                state.copy(
+                    modRegistry = state.modRegistry.copy(
+                        isSyncing = false,
+                        statusMessage = ModPatchRepository.EMPTY_STATE_MESSAGE
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                modRegistry = state.modRegistry.copy(
+                    isSyncing = true,
+                    statusMessage = "正在同步云端模组..."
+                )
+            )
+        }
+        workerScope.launch {
+            try {
+                val result = repo.syncMods()
+                _uiState.update { state ->
+                    val currentSelected = state.modRegistry.selectedPatchId
+                    val nextSelected = if (result.entries.any { it.id == currentSelected }) {
+                        currentSelected
+                    } else {
+                        result.entries.firstOrNull()?.id
+                    }
+                    state.copy(
+                        modRegistry = ModRegistryUiState(
+                            isSyncing = false,
+                            patches = result.entries,
+                            selectedPatchId = nextSelected,
+                            statusMessage = result.diagnosticMessage,
+                            fallbackUsed = result.fallbackUsed
+                        ),
+                        aicpPatch = state.aicpPatch.copy(
+                            snackbarMessage = result.diagnosticMessage,
+                            snackbarToken = state.aicpPatch.snackbarToken + 1L
+                        )
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "同步模组异常：${t.message ?: t.javaClass.simpleName}"
+                AppLogger.e("AICL_MOD_SYNC", msg, t)
+                _uiState.update { state ->
+                    state.copy(
+                        modRegistry = state.modRegistry.copy(
+                            isSyncing = false,
+                            statusMessage = ModPatchRepository.EMPTY_STATE_MESSAGE
+                        ),
+                        aicpPatch = state.aicpPatch.copy(
+                            snackbarMessage = msg,
+                            snackbarToken = state.aicpPatch.snackbarToken + 1L
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyPatchEntry(
+        entry: CloudPatchEntry,
+        gameDir: String? = null,
+        dryRun: Boolean = false
+    ) {
+        selectPatchEntry(entry.id)
+        applyAicpPatchInternal(
+            manifestPath = null,
+            gameDir = gameDir,
+            dryRun = dryRun,
+            patchEntry = entry,
+            skipReadinessCheck = false
+        )
+    }
+
     fun applyAicpPatch(
         manifestPath: String? = null,
         gameDir: String? = null,
@@ -1406,6 +1511,7 @@ class MainViewModel @JvmOverloads constructor(
             manifestPath = manifestPath,
             gameDir = gameDir,
             dryRun = dryRun,
+            patchEntry = null,
             skipReadinessCheck = false
         )
     }
@@ -1414,6 +1520,7 @@ class MainViewModel @JvmOverloads constructor(
         manifestPath: String?,
         gameDir: String?,
         dryRun: Boolean,
+        patchEntry: CloudPatchEntry?,
         skipReadinessCheck: Boolean
     ) {
         if (_uiState.value.aicpPatch.phase == AicpPatchPhase.RUNNING ||
@@ -1425,7 +1532,7 @@ class MainViewModel @JvmOverloads constructor(
             val report = checkAndPublishReadiness()
             if (report != null && !report.isReady) {
                 promptAutoProvision(
-                    action = PendingEnvironmentAction.ApplyPatch(manifestPath, gameDir, dryRun),
+                    action = PendingEnvironmentAction.ApplyPatch(manifestPath, gameDir, dryRun, patchEntry),
                     report = report
                 )
                 return
@@ -1473,23 +1580,30 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
 
-        val resolvedManifestPath = manifestPath?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ctx?.let { context ->
-                CapabilityStoragePathProvider(context).aicpManifestsDir
-                    .listFiles { file -> file.isFile && file.name.endsWith(".json", ignoreCase = true) }
-                    ?.maxByOrNull { it.lastModified() }
-                    ?.absolutePath
-            }
-        if (resolvedManifestPath.isNullOrBlank()) {
-            val msg = "未找到可用的 AICP 补丁清单 (manifest.json)"
+        val explicitManifest = manifestPath?.trim()?.takeIf { it.isNotEmpty() }
+        val modRepo = resolveModPatchRepository()
+        val chosenEntry: CloudPatchEntry? = if (explicitManifest != null) {
+            null
+        } else {
+            patchEntry
+                ?: _uiState.value.modRegistry.let { reg ->
+                    reg.patches.firstOrNull { it.id == reg.selectedPatchId } ?: reg.patches.firstOrNull()
+                }
+                ?: modRepo?.scanLocalManifests()?.firstOrNull()
+        }
+
+        if (explicitManifest == null && chosenEntry == null) {
+            val emptyMsg = ModPatchRepository.EMPTY_STATE_MESSAGE
             _uiState.update { state ->
                 state.copy(
                     aicpPatch = state.aicpPatch.copy(
-                        phase = AicpPatchPhase.ERROR,
-                        errorMessage = msg,
-                        snackbarMessage = msg,
+                        phase = AicpPatchPhase.IDLE,
+                        errorMessage = null,
+                        summaryMessage = null,
+                        snackbarMessage = emptyMsg,
                         snackbarToken = state.aicpPatch.snackbarToken + 1L
-                    )
+                    ),
+                    modRegistry = state.modRegistry.copy(statusMessage = emptyMsg)
                 )
             }
             return
@@ -1500,7 +1614,7 @@ class MainViewModel @JvmOverloads constructor(
                 aicpPatch = state.aicpPatch.copy(
                     phase = AicpPatchPhase.RUNNING,
                     progressPercent = 0,
-                    progressDetail = "正在启动 AICP 引擎...",
+                    progressDetail = if (chosenEntry != null) "正在准备 ${chosenEntry.name} 清单..." else "正在启动 AICP 引擎...",
                     summaryMessage = null,
                     errorMessage = null
                 )
@@ -1508,10 +1622,66 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         workerScope.launch {
+            val resolvedAssets = try {
+                if (explicitManifest != null) {
+                    com.aliceincradle.launcher.runtime.ResolvedPatchAssets(manifestFile = File(explicitManifest))
+                } else {
+                    val entry = chosenEntry!!
+                    if (modRepo != null) {
+                        val assets = modRepo.ensurePatchAssetsReady(entry) { pct, stage ->
+                            _uiState.update { state ->
+                                state.copy(
+                                    aicpPatch = state.aicpPatch.copy(
+                                        progressPercent = (pct / 3).coerceIn(0, 33),
+                                        progressDetail = stage
+                                    )
+                                )
+                            }
+                        }
+                        // Cache localManifestPath back into the UI list so subsequent runs are instant.
+                        _uiState.update { state ->
+                            val updatedList = state.modRegistry.patches.map { item ->
+                                if (item.id == entry.id) {
+                                    item.copy(
+                                        localManifestPath = assets.manifestFile.absolutePath,
+                                        localPackagePath = assets.packageFile?.absolutePath ?: item.localPackagePath
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                            state.copy(modRegistry = state.modRegistry.copy(patches = updatedList))
+                        }
+                        assets
+                    } else {
+                        val localPath = entry.localManifestPath?.takeIf { it.isNotBlank() }
+                            ?: throw IOException("无法下载 ${entry.name} 清单：仓库未初始化")
+                        com.aliceincradle.launcher.runtime.ResolvedPatchAssets(manifestFile = File(localPath))
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = "获取补丁清单失败：${t.message ?: t.javaClass.simpleName}"
+                AppLogger.e("AICL_AICP", errMsg, t)
+                _uiState.update { state ->
+                    state.copy(
+                        aicpPatch = state.aicpPatch.copy(
+                            phase = AicpPatchPhase.ERROR,
+                            errorMessage = errMsg,
+                            snackbarMessage = errMsg,
+                            snackbarToken = state.aicpPatch.snackbarToken + 1L
+                        )
+                    )
+                }
+                return@launch
+            }
+
             val envelope = client.apply(
-                manifestPath = resolvedManifestPath,
+                manifestPath = resolvedAssets.manifestFile.absolutePath,
                 gameDir = resolvedGameDir,
                 dryRun = dryRun,
+                packagePath = resolvedAssets.packageFile?.absolutePath,
                 onProgress = { update ->
                     _uiState.update { state ->
                         state.copy(
@@ -1998,6 +2168,7 @@ class MainViewModel @JvmOverloads constructor(
                             manifestPath = nextAction.manifestPath,
                             gameDir = nextAction.gameDir,
                             dryRun = nextAction.dryRun,
+                            patchEntry = nextAction.patchEntry,
                             skipReadinessCheck = true
                         )
                         is PendingEnvironmentAction.LaunchGame -> launchGameInternal(
@@ -2042,6 +2213,32 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun resolveModPatchRepository(): ModPatchRepository? =
+        modPatchRepositoryOverride
+            ?: appContext?.let { ModPatchRepository(CapabilityStoragePathProvider(it)) }
+
+    private fun refreshLocalModManifests() {
+        val repo = resolveModPatchRepository() ?: return
+        val local = repo.scanLocalManifests()
+        _uiState.update { state ->
+            if (state.modRegistry.patches.isNotEmpty() && !state.modRegistry.fallbackUsed) {
+                return@update state
+            }
+            val msg = if (local.isEmpty()) {
+                ModPatchRepository.EMPTY_STATE_MESSAGE
+            } else {
+                "检测到本地补丁清单 (${local.size} 项)"
+            }
+            state.copy(
+                modRegistry = state.modRegistry.copy(
+                    patches = local,
+                    selectedPatchId = state.modRegistry.selectedPatchId ?: local.firstOrNull()?.id,
+                    statusMessage = msg
+                )
+            )
         }
     }
 

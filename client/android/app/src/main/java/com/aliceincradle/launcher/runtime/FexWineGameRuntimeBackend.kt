@@ -160,7 +160,11 @@ class FexWineGameRuntimeBackend(
     private val stopRequested = AtomicBoolean(false)
 
     override fun isAvailable(): Boolean =
-        WineRuntimeExtractor.hasWineAsset(pathProvider.depsWineDir, pathProvider.wineRuntimeDir)
+        WineRuntimeExtractor.hasWineAsset(
+            depsWineDir = pathProvider.depsWineDir,
+            wineRuntimeDir = pathProvider.wineRuntimeDir,
+            nativeLibraryDir = pathProvider.nativeLibraryDir
+        )
 
     override fun isRunning(): Boolean = activeProcess.get() != null
 
@@ -215,18 +219,31 @@ class FexWineGameRuntimeBackend(
             WineRuntimeExtractor.ensureWineRuntimeReady(
                 depsWineDir = pathProvider.depsWineDir,
                 wineRuntimeDir = pathProvider.wineRuntimeDir,
+                nativeLibraryDir = pathProvider.nativeLibraryDir,
                 onLog = request.onLog
             )
         } catch (t: Throwable) {
-            val msg = t.message ?: "Wine 运行时初始化失败"
+            val isWxBlocked = (t is WineRuntimeException && t.code == "WINE_NOEXEC_BLOCKED") ||
+                isPermissionDeniedError(t)
+            val msg = if (isWxBlocked) {
+                WX_EACCES_USER_MESSAGE
+            } else {
+                t.message ?: "Wine 运行时初始化失败"
+            }
             AppLogger.e(TAG, "Wine runtime preparation failed", t)
             request.onLog("[ERROR] $msg")
             return@withContext RuntimeLaunchResult(
                 success = false,
                 backendId = backendId,
                 message = msg,
-                isPlaceholder = false
+                isPlaceholder = false,
+                errorCode = if (isWxBlocked) ERROR_CODE_WX_EACCES else "WINE_PREPARE_FAILED"
             )
+        }
+
+        // Only call setExecutable on writable private files; never mutate read-only nativeLibraryDir.
+        if (!wineLayout.usedNativeLibraryCarrier && !wineLayout.wineBinary.canExecute()) {
+            wineLayout.wineBinary.setExecutable(true, false)
         }
 
         val winePrefixDir = try {
@@ -305,6 +322,7 @@ class FexWineGameRuntimeBackend(
         var process: Process? = null
         var stdoutThread: Thread? = null
         var stderrThread: Thread? = null
+        val stderrPermissionDenied = AtomicBoolean(false)
 
         try {
             process = processFactory(command, resolvedPaths.gameRootDir, builtEnv.env)
@@ -339,6 +357,11 @@ class FexWineGameRuntimeBackend(
                     BufferedReader(InputStreamReader(proc.errorStream, StandardCharsets.UTF_8)).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
+                            if (line.contains("Permission denied", ignoreCase = true) ||
+                                line.contains("EACCES", ignoreCase = true)
+                            ) {
+                                stderrPermissionDenied.set(true)
+                            }
                             request.onLog("[ERR] $line")
                             line = reader.readLine()
                         }
@@ -356,8 +379,10 @@ class FexWineGameRuntimeBackend(
             stderrThread.join(STREAM_JOIN_TIMEOUT_MS)
 
             val wasStopped = stopRequested.get()
+            val hitWxExit = !wasStopped && exitCode == 126 && stderrPermissionDenied.get()
             val summary = when {
                 wasStopped -> "游戏进程已手动停止 (exitCode=$exitCode)"
+                hitWxExit -> WX_EACCES_USER_MESSAGE
                 exitCode == 0 -> "游戏进程正常退出 (exitCode=0)"
                 else -> "游戏进程异常退出 (exitCode=$exitCode)"
             }
@@ -368,23 +393,33 @@ class FexWineGameRuntimeBackend(
                 message = summary,
                 isPlaceholder = false,
                 exitCode = exitCode,
-                commandLine = command
+                commandLine = command,
+                errorCode = if (hitWxExit) ERROR_CODE_WX_EACCES else null
             )
         } catch (ce: CancellationException) {
             process?.destroyForcibly()
             request.onLog("[STOP] 启动任务已取消，进程已终止")
             throw ce
         } catch (t: Throwable) {
-            val msg = "拉起 FEX + Wine 进程失败: ${t.message ?: t.javaClass.simpleName}"
+            val isWxBlocked = isPermissionDeniedError(t)
+            val msg = if (isWxBlocked) {
+                WX_EACCES_USER_MESSAGE
+            } else {
+                "拉起 FEX + Wine 进程失败: ${t.message ?: t.javaClass.simpleName}"
+            }
             AppLogger.e(TAG, msg, t)
             request.onLog("[ERROR] $msg")
+            if (isWxBlocked && !t.message.isNullOrBlank()) {
+                request.onLog("[DETAIL] ${t.message}")
+            }
             process?.destroyForcibly()
             return@withContext RuntimeLaunchResult(
                 success = false,
                 backendId = backendId,
                 message = msg,
                 isPlaceholder = false,
-                commandLine = command
+                commandLine = command,
+                errorCode = if (isWxBlocked) ERROR_CODE_WX_EACCES else "PROCESS_START_FAILED"
             )
         } finally {
             activeProcess.compareAndSet(process, null)
@@ -411,9 +446,29 @@ class FexWineGameRuntimeBackend(
     companion object {
         const val BACKEND_ID = "fex_wine_real"
         const val BACKEND_PRIORITY = 50
+        const val ERROR_CODE_WX_EACCES = "WINE_WX_EACCES"
+        const val WX_EACCES_USER_MESSAGE = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"
         private const val TAG = "AICL_FEX_WINE"
         private const val STOP_GRACE_MS = 2_000L
         private const val STREAM_JOIN_TIMEOUT_MS = 3_000L
+
+        internal fun isPermissionDeniedError(error: Throwable): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 8) {
+                val msg = current.message.orEmpty()
+                if (msg.contains("error=13", ignoreCase = true) ||
+                    msg.contains("Permission denied", ignoreCase = true) ||
+                    msg.contains("EACCES", ignoreCase = true) ||
+                    msg.contains("noexec", ignoreCase = true)
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
     }
 }
 

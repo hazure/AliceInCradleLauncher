@@ -137,20 +137,30 @@ object FexWineEnvBuilder {
             result[k] = v
         }
 
-        // 1. Explicit Wine prefix & precision & DXVK DLL overrides
+        // 1. Explicit Wine prefix, loader/server mapping, precision & DXVK DLL overrides
         result["WINEPREFIX"] = winePrefixDir.canonicalFile.absolutePath
+        result["WINELOADER"] = wineLayout.wineBinary.canonicalFile.absolutePath
+        wineLayout.wineserverBinary?.takeIf { it.isFile }?.let { srv ->
+            result["WINESERVER"] = srv.canonicalFile.absolutePath
+        }
         result["FEX_X87REDUCEDPRECISION"] = config.fexX87ReducedPrecision
         result["WINEDLLOVERRIDES"] = config.wineDllOverrides
 
-        // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from extracted Wine runtime
-        val binDir = wineLayout.wineBinary.parentFile?.canonicalFile
-        if (binDir != null && binDir.isDirectory) {
-            result["PATH"] = prependPathList(binDir.absolutePath, result["PATH"])
+        // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from extracted Wine runtime & native carrier
+        val pathDirs = buildList {
+            wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+            File(wineLayout.runtimeRoot, "bin").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+        }.distinct()
+        if (pathDirs.isNotEmpty()) {
+            result["PATH"] = prependPathList(pathDirs.joinToString(File.pathSeparator), result["PATH"])
         }
         val libDirs = buildList {
             wineLayout.libDir?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib64").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+            if (wineLayout.usedNativeLibraryCarrier) {
+                wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+            }
         }.distinct()
         if (libDirs.isNotEmpty()) {
             result["LD_LIBRARY_PATH"] = prependPathList(libDirs.joinToString(File.pathSeparator), result["LD_LIBRARY_PATH"])

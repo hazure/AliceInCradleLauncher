@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.runtime
 import android.os.Build
 import android.system.Os
 import com.aliceincradle.launcher.capability.AicpAssetDeployer
+import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -35,12 +36,15 @@ data class WineRuntimeLayout(
     val arm64ecFexDll: File?,
     val wow64FexDll: File?,
     val versionLabel: String,
-    val reusedExisting: Boolean
+    val reusedExisting: Boolean,
+    val usedNativeLibraryCarrier: Boolean = false,
+    val noExecDetected: Boolean = false
 )
 
 /**
  * Safely extracts R5H1 `.tar.gz` / `.tar` ARM64 Wine + FEX runtime bundles into an app-private
- * directory with path-traversal defense, POSIX execute-bit restoration, and idempotent ready checks.
+ * directory with path-traversal defense, POSIX execute-bit restoration, `noexec` detection,
+ * read-only `nativeLibraryDir` compliant loader mapping, and idempotent ready checks.
  */
 object WineRuntimeExtractor {
     private const val TAG = "AICL_WINE"
@@ -54,20 +58,85 @@ object WineRuntimeExtractor {
     private const val WOW64_FEX_DLL = "libwow64fex.dll"
 
     /** Cheap non-extracting probe used by backend availability checks. */
-    fun hasWineAsset(depsWineDir: File, wineRuntimeDir: File): Boolean {
+    fun hasWineAsset(
+        depsWineDir: File,
+        wineRuntimeDir: File,
+        nativeLibraryDir: File? = null
+    ): Boolean {
+        if (findNativeWineBinary(nativeLibraryDir) != null) return true
         if (findWineBinary(wineRuntimeDir) != null) return true
         if (findWineArchive(depsWineDir) != null) return true
         if (findWineBinary(depsWineDir) != null) return true
         return false
     }
 
-    /** Returns true when the extracted Wine binary already exists and is executable in [wineRuntimeDir]. */
-    fun isRuntimeExtractedReady(wineRuntimeDir: File): Boolean {
+    /** Returns true when a valid executable Wine loader is already available in native or extracted dir. */
+    fun isRuntimeExtractedReady(
+        wineRuntimeDir: File,
+        nativeLibraryDir: File? = null
+    ): Boolean {
+        if (findNativeWineBinary(nativeLibraryDir) != null) return true
         val bin = findWineBinary(wineRuntimeDir) ?: return false
         if (!bin.canExecute()) {
             bin.setExecutable(true, false)
         }
         return bin.isFile && bin.canExecute()
+    }
+
+    /**
+     * Detects whether [targetDir] resides on a filesystem mounted with the `noexec` flag by
+     * matching the longest mount-point prefix in [procMountsFile] (default `/proc/mounts`).
+     */
+    fun detectNoExecMount(
+        targetDir: File,
+        procMountsFile: File = File("/proc/mounts")
+    ): Boolean {
+        if (!procMountsFile.isFile || !procMountsFile.canRead()) return false
+        return try {
+            val canonicalPath = targetDir.canonicalFile.path
+            var bestMountLen = -1
+            var bestHasNoExec = false
+            procMountsFile.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size < 4) continue
+                    val mountPoint = parts[1].replace("\\040", " ")
+                    val options = parts[3].split(',')
+                    val matches = mountPoint == "/" ||
+                        canonicalPath == mountPoint ||
+                        canonicalPath.startsWith(mountPoint.trimEnd('/') + "/")
+                    if (matches && mountPoint.length > bestMountLen) {
+                        bestMountLen = mountPoint.length
+                        bestHasNoExec = options.any { it.equals("noexec", ignoreCase = true) }
+                    }
+                }
+            }
+            bestHasNoExec
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed probing mount flags for ${targetDir.absolutePath}", t)
+            false
+        }
+    }
+
+    /** Read-only probe for `libwine.so` / `libwine64.so` in `nativeLibraryDir`. Never writes. */
+    fun findNativeWineBinary(nativeLibraryDir: File?): File? {
+        val dir = nativeLibraryDir?.takeIf { it.isDirectory } ?: return null
+        val candidates = listOf(
+            StoragePathProvider.WINE_NATIVE_LIB_NAME,
+            StoragePathProvider.WINE64_NATIVE_LIB_NAME
+        )
+        for (name in candidates) {
+            val f = File(dir, name)
+            if (f.isFile && f.canExecute()) return f
+        }
+        return null
+    }
+
+    /** Read-only probe for `libwineserver.so` in `nativeLibraryDir`. Never writes. */
+    fun findNativeWineserverBinary(nativeLibraryDir: File?): File? {
+        val dir = nativeLibraryDir?.takeIf { it.isDirectory } ?: return null
+        val f = File(dir, StoragePathProvider.WINESERVER_NATIVE_LIB_NAME)
+        return f.takeIf { it.isFile && it.canExecute() }
     }
 
     /**
@@ -78,6 +147,7 @@ object WineRuntimeExtractor {
         archive: File,
         wineRuntimeDir: File,
         extraDllSearchDir: File? = null,
+        nativeLibraryDir: File? = null,
         onLog: (String) -> Unit = {}
     ): WineRuntimeLayout {
         if (!archive.isFile) {
@@ -87,7 +157,8 @@ object WineRuntimeExtractor {
         tryReuseReadyRuntime(
             runtimeRoot = wineRuntimeDir,
             expectedArchive = archive,
-            expectedSha256 = archiveSha
+            expectedSha256 = archiveSha,
+            nativeLibraryDir = nativeLibraryDir
         )?.let { existing ->
             onLog("[WINE] 运行环境已就绪，幂等跳过解包 (${existing.versionLabel})")
             return existing
@@ -97,7 +168,9 @@ object WineRuntimeExtractor {
         val layout = inspectAndValidateLayout(
             runtimeRoot = wineRuntimeDir,
             extraDllSearchDir = extraDllSearchDir,
-            reusedExisting = false
+            nativeLibraryDir = nativeLibraryDir,
+            reusedExisting = false,
+            onLog = onLog
         )
         writeReadyMarker(
             runtimeRoot = wineRuntimeDir,
@@ -115,6 +188,7 @@ object WineRuntimeExtractor {
     fun ensureWineRuntimeReady(
         depsWineDir: File,
         wineRuntimeDir: File,
+        nativeLibraryDir: File? = null,
         onLog: (String) -> Unit = {}
     ): WineRuntimeLayout {
         val archive = findWineArchive(depsWineDir)
@@ -123,7 +197,8 @@ object WineRuntimeExtractor {
             tryReuseReadyRuntime(
                 runtimeRoot = wineRuntimeDir,
                 expectedArchive = archive,
-                expectedSha256 = archiveSha
+                expectedSha256 = archiveSha,
+                nativeLibraryDir = nativeLibraryDir
             )?.let { existing ->
                 onLog("[WINE] 运行环境已就绪，幂等跳过解包 (${existing.versionLabel}): ${existing.wineBinary.absolutePath}")
                 return existing
@@ -134,7 +209,9 @@ object WineRuntimeExtractor {
             val layout = inspectAndValidateLayout(
                 runtimeRoot = wineRuntimeDir,
                 extraDllSearchDir = depsWineDir,
-                reusedExisting = false
+                nativeLibraryDir = nativeLibraryDir,
+                reusedExisting = false,
+                onLog = onLog
             )
             writeReadyMarker(
                 runtimeRoot = wineRuntimeDir,
@@ -142,14 +219,15 @@ object WineRuntimeExtractor {
                 archiveSha256 = archiveSha,
                 layout = layout
             )
-            onLog("[WINE] 解包校验完成: wine=${layout.wineBinary.absolutePath}, arm64ec=${layout.arm64ecFexDll != null}, wow64=${layout.wow64FexDll != null}")
+            onLog("[WINE] 解包校验完成: wine=${layout.wineBinary.absolutePath}, nativeCarrier=${layout.usedNativeLibraryCarrier}, arm64ec=${layout.arm64ecFexDll != null}, wow64=${layout.wow64FexDll != null}")
             return layout
         }
 
-        // Fallback: pre-unpacked runtime directly inside wineRuntimeDir or depsWineDir.
+        // Fallback: pre-unpacked runtime directly inside wineRuntimeDir, depsWineDir, or nativeLibraryDir carrier.
         val existingRoot = when {
             findWineBinary(wineRuntimeDir) != null -> wineRuntimeDir
             findWineBinary(depsWineDir) != null -> depsWineDir
+            findNativeWineBinary(nativeLibraryDir) != null -> wineRuntimeDir.apply { if (!exists()) mkdirs() }
             else -> throw WineRuntimeException(
                 code = "WINE_ARCHIVE_MISSING",
                 message = "未找到 Wine 运行时压缩包或已解包目录，请将 deps/wine/*.tar.gz 放置于 ${depsWineDir.absolutePath}"
@@ -158,9 +236,11 @@ object WineRuntimeExtractor {
         val layout = inspectAndValidateLayout(
             runtimeRoot = existingRoot,
             extraDllSearchDir = depsWineDir,
-            reusedExisting = true
+            nativeLibraryDir = nativeLibraryDir,
+            reusedExisting = true,
+            onLog = onLog
         )
-        onLog("[WINE] 复用已就绪的 Wine 运行目录: ${layout.wineBinary.absolutePath}")
+        onLog("[WINE] 复用已就绪的 Wine 运行目录: ${layout.wineBinary.absolutePath} (nativeCarrier=${layout.usedNativeLibraryCarrier})")
         return layout
     }
 
@@ -185,7 +265,8 @@ object WineRuntimeExtractor {
     private fun tryReuseReadyRuntime(
         runtimeRoot: File,
         expectedArchive: File,
-        expectedSha256: String
+        expectedSha256: String,
+        nativeLibraryDir: File? = null
     ): WineRuntimeLayout? {
         val markerFile = File(runtimeRoot, READY_MARKER_FILE)
         if (!markerFile.isFile) return null
@@ -198,6 +279,7 @@ object WineRuntimeExtractor {
             inspectAndValidateLayout(
                 runtimeRoot = runtimeRoot,
                 extraDllSearchDir = expectedArchive.parentFile,
+                nativeLibraryDir = nativeLibraryDir,
                 reusedExisting = true
             )
         } catch (t: Throwable) {
@@ -637,29 +719,50 @@ object WineRuntimeExtractor {
     private fun inspectAndValidateLayout(
         runtimeRoot: File,
         extraDllSearchDir: File?,
-        reusedExisting: Boolean
+        nativeLibraryDir: File? = null,
+        reusedExisting: Boolean,
+        onLog: (String) -> Unit = {}
     ): WineRuntimeLayout {
-        val wineBin = findWineBinary(runtimeRoot)
-            ?: throw WineRuntimeException(
+        val noExecMount = detectNoExecMount(runtimeRoot)
+        val extractedWineBin = findWineBinary(runtimeRoot)
+        val nativeWineBin = findNativeWineBinary(nativeLibraryDir)
+
+        // Prefer W^X-compliant nativeLibraryDir carrier (libwine.so / libwine64.so) when packaged;
+        // never attempt writes into the read-only nativeLibraryDir.
+        val useNativeCarrier = nativeWineBin != null
+        val wineBin = when {
+            useNativeCarrier -> {
+                onLog("[WINE] 优先使用 W^X 合规原生载体: ${nativeWineBin!!.absolutePath}")
+                nativeWineBin
+            }
+            extractedWineBin != null -> {
+                if (!extractedWineBin.canExecute()) {
+                    extractedWineBin.setExecutable(true, false)
+                }
+                if (!extractedWineBin.canExecute()) {
+                    throw WineRuntimeException(
+                        code = "WINE_NOEXEC_BLOCKED",
+                        message = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"
+                    )
+                }
+                if (noExecMount) {
+                    onLog("[WARN] 检测到目录 ${runtimeRoot.absolutePath} 处于 noexec 挂载环境，执行可能受限")
+                }
+                extractedWineBin
+            }
+            else -> throw WineRuntimeException(
                 code = "WINE_BINARY_MISSING",
-                message = "未在 ${runtimeRoot.absolutePath} 中找到可执行文件 wine 或 wine64"
-            )
-        if (!wineBin.canExecute()) {
-            wineBin.setExecutable(true, false)
-        }
-        if (!wineBin.canExecute()) {
-            throw WineRuntimeException(
-                code = "WINE_NOT_EXECUTABLE",
-                message = "Wine 二进制不可执行 (可能受 noexec 限制): ${wineBin.absolutePath}"
+                message = "未在 ${runtimeRoot.absolutePath} 或 nativeLibraryDir 中找到可执行文件 wine / libwine.so"
             )
         }
 
-        val binDir = wineBin.parentFile
-        val wineserver = binDir?.let { File(it, WINESERVER_NAME) }?.takeIf { it.isFile }?.also {
-            if (!it.canExecute()) it.setExecutable(true, false)
-        }
-        // Effective prefix root (supports both direct `bin/wine` and single-folder `<bundle>/bin/wine`).
-        val effectiveRoot = binDir?.parentFile?.takeIf { it.isDirectory } ?: runtimeRoot
+        val extractedBinDir = extractedWineBin?.parentFile
+        val wineserver = findNativeWineserverBinary(nativeLibraryDir)
+            ?: extractedBinDir?.let { File(it, WINESERVER_NAME) }?.takeIf { it.isFile }?.also {
+                if (!it.canExecute()) it.setExecutable(true, false)
+            }
+        // Effective prefix root always stays anchored on extracted deps/wine libraries (never nativeLibraryDir).
+        val effectiveRoot = extractedBinDir?.parentFile?.takeIf { it.isDirectory } ?: runtimeRoot
         val libDir = listOf(File(effectiveRoot, "lib"), File(effectiveRoot, "lib64"))
             .firstOrNull { it.isDirectory }
 
@@ -680,7 +783,9 @@ object WineRuntimeExtractor {
             arm64ecFexDll = arm64ecDll,
             wow64FexDll = wow64Dll,
             versionLabel = versionLabel,
-            reusedExisting = reusedExisting
+            reusedExisting = reusedExisting,
+            usedNativeLibraryCarrier = useNativeCarrier,
+            noExecDetected = noExecMount
         )
     }
 

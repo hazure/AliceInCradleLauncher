@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -56,6 +58,7 @@ import com.aliceincradle.launcher.capability.CaptureEngineProvider
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.OverallEnvironmentState
 
 @Composable
@@ -140,7 +143,10 @@ fun MainScreen(viewModel: MainViewModel) {
                     state = uiState.aicpPatch,
                     runtimeState = uiState.gameRuntime,
                     envState = uiState.environmentProvision,
+                    modRegistryState = uiState.modRegistry,
                     onApplyPatch = { viewModel.applyAicpPatch() },
+                    onApplyPatchEntry = { entry -> viewModel.applyPatchEntry(entry) },
+                    onSyncCloudMods = { viewModel.syncCloudMods() },
                     onLaunchGame = { viewModel.launchGame() },
                     onOpenRuntimeConsole = { viewModel.openRuntimeConsole() },
                     onInitEnvironment = { viewModel.requestEnvironmentInitialization() },
@@ -295,7 +301,10 @@ private fun AicpPatchPanel(
     state: AicpPatchUiState,
     runtimeState: GameRuntimeUiState,
     envState: EnvironmentProvisionUiState,
+    modRegistryState: ModRegistryUiState,
     onApplyPatch: () -> Unit,
+    onApplyPatchEntry: (CloudPatchEntry) -> Unit,
+    onSyncCloudMods: () -> Unit,
     onLaunchGame: () -> Unit,
     onOpenRuntimeConsole: () -> Unit,
     onInitEnvironment: () -> Unit,
@@ -308,7 +317,8 @@ private fun AicpPatchPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -451,6 +461,91 @@ private fun AicpPatchPanel(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("aicp_patch_error")
             )
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("mod_registry_panel")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "补丁模组",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(
+                        onClick = onSyncCloudMods,
+                        enabled = !modRegistryState.isSyncing && !isBusy,
+                        modifier = Modifier.testTag("sync_cloud_mods_button")
+                    ) {
+                        Text(text = if (modRegistryState.isSyncing) "同步中..." else "同步云端模组")
+                    }
+                }
+
+                if (modRegistryState.patches.isEmpty()) {
+                    Text(
+                        text = modRegistryState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("mod_registry_empty_text")
+                    )
+                } else {
+                    Text(
+                        text = modRegistryState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    modRegistryState.patches.forEach { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${entry.name} v${entry.version}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val shaHint = if (entry.sha256.isNotBlank()) "SHA-256 已配置" else "未配置校验"
+                                val cacheHint = if (!entry.localManifestPath.isNullOrBlank()) "已缓存" else "待下载"
+                                Text(
+                                    text = "${entry.source.label} · $cacheHint · $shaHint",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onApplyPatchEntry(entry) },
+                                enabled = !isBusy && !isGameActive,
+                                modifier = Modifier.testTag("apply_patch_${entry.id}")
+                            ) {
+                                Text("应用")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

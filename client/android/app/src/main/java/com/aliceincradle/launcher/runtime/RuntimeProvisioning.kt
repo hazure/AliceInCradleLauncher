@@ -97,7 +97,10 @@ object EnvironmentReadinessChecker {
             )
         }
 
-        val wineReady = WineRuntimeExtractor.isRuntimeExtractedReady(pathProvider.wineRuntimeDir)
+        val wineReady = WineRuntimeExtractor.isRuntimeExtractedReady(
+            wineRuntimeDir = pathProvider.wineRuntimeDir,
+            nativeLibraryDir = pathProvider.nativeLibraryDir
+        )
         val cachedWineArchive = WineRuntimeExtractor.findWineArchive(pathProvider.depsWineDir)
         val wineSnapshot = when {
             wineReady -> ComponentReadinessSnapshot(

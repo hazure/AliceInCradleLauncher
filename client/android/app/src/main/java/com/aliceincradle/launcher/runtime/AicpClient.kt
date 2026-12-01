@@ -226,6 +226,7 @@ class AICPClient(
         manifestPath: String,
         gameDir: String,
         dryRun: Boolean = false,
+        packagePath: String? = null,
         onProgress: (AicpProgressUpdate) -> Unit = {}
     ): AicpResponseEnvelope {
         val args = buildList {
@@ -233,6 +234,10 @@ class AICPClient(
             add(manifestPath)
             add("--game-dir")
             add(gameDir)
+            if (!packagePath.isNullOrBlank()) {
+                add("--package")
+                add(packagePath)
+            }
             add("--progress")
             if (dryRun) {
                 add("--dry-run")
