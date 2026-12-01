@@ -233,7 +233,7 @@ class MainViewModel @JvmOverloads constructor(
         val resolvedMeta = appContext?.let { resolveAppVersionMetadata(it) }
         val verName = currentVersionName?.trim()?.takeIf { it.isNotEmpty() }
             ?: resolvedMeta?.versionName
-            ?: "0.1.3d"
+            ?: "0.1.3e"
         val verCode = currentVersionCode?.takeIf { it > 0L }
             ?: resolvedMeta?.versionCode
             ?: 0L
