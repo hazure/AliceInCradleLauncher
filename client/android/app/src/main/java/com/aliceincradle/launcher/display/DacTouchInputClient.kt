@@ -27,9 +27,9 @@ data class DacInputEvent(
         put("type", type)
         if (sessionId.isNotEmpty()) put("sessionId", sessionId)
         put("pointerId", pointerId)
-        put("normX", normX.toDouble())
-        put("normY", normY.toDouble())
-        put("pressure", pressure.toDouble())
+        put("normX", sanitizeUnitFloat(normX, 0f))
+        put("normY", sanitizeUnitFloat(normY, 0f))
+        put("pressure", sanitizeNonNegativeFloat(pressure, 1.0f))
         put("timestampMs", timestampMs)
     }.toString()
 
@@ -38,6 +38,13 @@ data class DacInputEvent(
         const val TYPE_TOUCH_MOVE = "touch_move"
         const val TYPE_TOUCH_UP = "touch_up"
         const val TYPE_TOUCH_CANCEL = "touch_cancel"
+        const val TYPE_POINTER_MOVE = "pointer_move"
+
+        private fun sanitizeUnitFloat(value: Float, fallback: Float): Double =
+            if (value.isFinite()) value.coerceIn(0f, 1f).toDouble() else fallback.toDouble()
+
+        private fun sanitizeNonNegativeFloat(value: Float, fallback: Float): Double =
+            if (value.isFinite() && value >= 0f) value.toDouble() else fallback.toDouble()
 
         fun fromMotionEvent(
             event: MotionEvent,
@@ -146,7 +153,12 @@ class DacTouchInputClient(
     private val onError: (String) -> Unit = {}
 ) : Closeable {
 
-    private val queue = LinkedBlockingQueue<String>(MAX_QUEUED_EVENTS)
+    private data class QueuedInput(
+        val line: String,
+        val isDroppableMove: Boolean
+    )
+
+    private val queue = LinkedBlockingQueue<QueuedInput>(MAX_QUEUED_EVENTS)
     private val running = AtomicBoolean(true)
     private var socket: LocalSocket? = null
     private var writer: OutputStreamWriter? = null
@@ -155,8 +167,8 @@ class DacTouchInputClient(
     private val workerThread = Thread({
         try {
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                val line = queue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: continue
-                sendLine(line)
+                val item = queue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: continue
+                sendLine(item.line)
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -173,12 +185,36 @@ class DacTouchInputClient(
 
     fun enqueue(event: DacInputEvent): Boolean {
         if (!running.get() || inputSocketPath.isBlank()) return false
-        val line = event.toNdjsonLine()
-        if (!queue.offer(line)) {
-            queue.poll()
-            return queue.offer(line)
+        val line = runCatching { event.toNdjsonLine() }.onFailure { t ->
+            AppLogger.w(TAG, "Failed encoding DAC touch event ${event.type}", t)
+        }.getOrNull() ?: return false
+        val isMove = event.type == DacInputEvent.TYPE_TOUCH_MOVE || event.type == DacInputEvent.TYPE_POINTER_MOVE
+        val item = QueuedInput(line = line, isDroppableMove = isMove)
+        if (queue.offer(item)) return true
+
+        // Queue is full: evict an older intermediate move event, never dropping down/up/cancel/key events.
+        val evictedMove = removeOldestMove()
+        if (evictedMove) {
+            return queue.offer(item)
         }
-        return true
+        return if (isMove) {
+            false
+        } else {
+            queue.poll()
+            queue.offer(item)
+        }
+    }
+
+    private fun removeOldestMove(): Boolean {
+        val it = queue.iterator()
+        while (it.hasNext()) {
+            val next = it.next()
+            if (next.isDroppableMove) {
+                it.remove()
+                return true
+            }
+        }
+        return false
     }
 
     private fun sendLine(line: String) {

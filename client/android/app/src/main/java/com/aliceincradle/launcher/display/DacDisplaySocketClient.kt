@@ -4,11 +4,11 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.system.Os
 import com.aliceincradle.launcher.logging.AppLogger
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.FileDescriptor
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -121,7 +121,8 @@ object DacFrameConsumerRegistry {
 
 /**
  * Connects to Go `DACDisplayServer` via `LocalSocket(Namespace.FILESYSTEM)` on an IO thread,
- * sends `consumer_subscribe`, reads control frames, and safely forwards & closes SCM_RIGHTS FDs.
+ * sends `consumer_subscribe`, reads raw NDJSON frames without BufferedReader pre-buffering,
+ * and enforces single FD ownership for SCM_RIGHTS ancillary descriptors.
  */
 class DacDisplaySocketClient(
     private val displaySocketPath: String,
@@ -148,14 +149,16 @@ class DacDisplaySocketClient(
     }
 
     private fun runLoop() {
+        var consecutiveFailures = 0
         while (running.get() && !Thread.currentThread().isInterrupted) {
             onStateChanged(DacConnectionState.CONNECTING, null)
             var socket: LocalSocket? = null
             var writer: OutputStreamWriter? = null
-            var reader: BufferedReader? = null
+            var surfaceDestroyed = false
             try {
                 val s = LocalSocket()
                 s.connect(LocalSocketAddress(displaySocketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+                s.soTimeout = SOCKET_READ_TIMEOUT_MS
                 socket = s
                 activeSocket = s
 
@@ -165,33 +168,63 @@ class DacDisplaySocketClient(
                 w.write("\n")
                 w.flush()
 
-                val r = BufferedReader(InputStreamReader(s.inputStream, StandardCharsets.UTF_8))
-                reader = r
+                consecutiveFailures = 0
                 onStateChanged(DacConnectionState.CONNECTED, null)
 
+                val input = s.inputStream
+                val chunk = ByteArray(READ_CHUNK_BYTES)
+                val pending = ByteArrayOutputStream()
+
                 while (running.get() && !Thread.currentThread().isInterrupted) {
-                    val line = r.readLine() ?: break
-                    val msg = DacDisplayControlMessage.parseOrNull(line) ?: continue
+                    val n = try {
+                        input.read(chunk)
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    }
+                    if (n < 0) break
+
                     val fds = runCatching { s.ancillaryFileDescriptors }.onFailure { t ->
                         AppLogger.w(TAG, "Failed reading ancillaryFileDescriptors", t)
                     }.getOrNull()
 
-                    dispatchMessage(msg, fds)
-
-                    if (msg.type == DacDisplayControlMessage.TYPE_SURFACE_DESTROYED) {
-                        break
+                    if (n == 0) {
+                        closeAncillaryFds(fds)
+                        continue
                     }
+
+                    pending.write(chunk, 0, n)
+                    val lines = drainCompletedLines(pending)
+                    if (lines.isEmpty()) {
+                        closeAncillaryFds(fds)
+                        if (pending.size() > MAX_LINE_BYTES) {
+                            pending.reset()
+                        }
+                        continue
+                    }
+
+                    var remainingFds = fds
+                    for (line in lines) {
+                        val batchFds = remainingFds
+                        remainingFds = null
+                        val msg = dispatchRawLine(line, batchFds)
+                        if (msg?.type == DacDisplayControlMessage.TYPE_SURFACE_DESTROYED) {
+                            surfaceDestroyed = true
+                            break
+                        }
+                    }
+                    if (remainingFds != null) {
+                        closeAncillaryFds(remainingFds)
+                    }
+                    if (surfaceDestroyed) break
                 }
             } catch (t: Throwable) {
+                consecutiveFailures++
                 if (running.get()) {
-                    AppLogger.w(TAG, "DAC display socket loop error for $displaySocketPath", t)
+                    AppLogger.w(TAG, "DAC display socket loop error for $displaySocketPath (attempt=$consecutiveFailures)", t)
                     onStateChanged(DacConnectionState.ERROR, t.message ?: t.javaClass.simpleName)
                 }
             } finally {
                 activeSocket = null
-                runCatching { reader?.close() }.onFailure { t ->
-                    AppLogger.w(TAG, "Error closing DAC display reader", t)
-                }
                 runCatching { writer?.close() }.onFailure { t ->
                     AppLogger.w(TAG, "Error closing DAC display writer", t)
                 }
@@ -200,9 +233,15 @@ class DacDisplaySocketClient(
                 }
             }
 
+            if (surfaceDestroyed || consecutiveFailures >= MAX_RECONNECT_ATTEMPTS) {
+                break
+            }
+
             if (running.get() && !Thread.currentThread().isInterrupted) {
+                val shift = (consecutiveFailures - 1).coerceIn(0, 4)
+                val backoffMs = (RECONNECT_BACKOFF_MS shl shift).coerceAtMost(MAX_RECONNECT_BACKOFF_MS)
                 try {
-                    Thread.sleep(RECONNECT_BACKOFF_MS)
+                    Thread.sleep(backoffMs)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
@@ -212,24 +251,70 @@ class DacDisplaySocketClient(
         onStateChanged(DacConnectionState.DISCONNECTED, null)
     }
 
+    private fun drainCompletedLines(buffer: ByteArrayOutputStream): List<String> {
+        val raw = buffer.toByteArray()
+        val lines = mutableListOf<String>()
+        var start = 0
+        for (i in raw.indices) {
+            if (raw[i] == '\n'.code.toByte()) {
+                val len = i - start
+                if (len > 0) {
+                    val line = String(raw, start, len, StandardCharsets.UTF_8).trim()
+                    if (line.isNotEmpty()) {
+                        lines.add(line)
+                    }
+                }
+                start = i + 1
+            }
+        }
+        if (start > 0) {
+            buffer.reset()
+            if (start < raw.size) {
+                buffer.write(raw, start, raw.size - start)
+            }
+        }
+        return lines
+    }
+
+    internal fun dispatchRawLine(
+        rawLine: String,
+        fds: Array<FileDescriptor>?,
+        fdCloser: (Array<FileDescriptor>?) -> Unit = ::closeAncillaryFds
+    ): DacDisplayControlMessage? {
+        val msg = DacDisplayControlMessage.parseOrNull(rawLine)
+        if (msg == null) {
+            fdCloser(fds)
+            return null
+        }
+        dispatchMessage(msg, fds, fdCloser)
+        return msg
+    }
+
     internal fun dispatchMessage(
         msg: DacDisplayControlMessage,
         fds: Array<FileDescriptor>?,
         fdCloser: (Array<FileDescriptor>?) -> Unit = ::closeAncillaryFds
     ) {
+        var primaryOwnedByConsumer = false
         try {
             onControlMessage(msg)
             if (fds != null && fds.isNotEmpty()) {
                 val consumer = fdConsumer ?: DacFrameConsumerRegistry.resolve(msg)
                 if (consumer != null) {
-                    consumer.onFrameFd(fds[0], msg)
+                    primaryOwnedByConsumer = consumer.onFrameFd(fds[0], msg)
                 }
             }
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Error handling DAC display message ${msg.type}", t)
             onStateChanged(DacConnectionState.ERROR, t.message ?: t.javaClass.simpleName)
         } finally {
-            fdCloser(fds)
+            if (fds != null && fds.isNotEmpty()) {
+                if (!primaryOwnedByConsumer) {
+                    fdCloser(fds)
+                } else if (fds.size > 1) {
+                    fdCloser(fds.copyOfRange(1, fds.size))
+                }
+            }
         }
     }
 
@@ -252,7 +337,12 @@ class DacDisplaySocketClient(
 
     companion object {
         private const val TAG = "AICL_DAC_DISPLAY_SOCK"
+        private const val READ_CHUNK_BYTES = 4096
+        private const val MAX_LINE_BYTES = 64 * 1024
+        private const val SOCKET_READ_TIMEOUT_MS = 5_000
         private const val RECONNECT_BACKOFF_MS = 250L
+        private const val MAX_RECONNECT_BACKOFF_MS = 2_000L
+        private const val MAX_RECONNECT_ATTEMPTS = 12
         private const val JOIN_TIMEOUT_MS = 300L
 
         internal fun closeAncillaryFds(fds: Array<FileDescriptor>?) {

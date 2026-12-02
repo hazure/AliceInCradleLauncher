@@ -99,14 +99,16 @@ class BionicAicrGameRuntimeBackend(
             gameRootDir = request.gameRootDir.absolutePath,
             executablePath = request.executableFile.absolutePath,
             dxvkDir = validDxvkDir?.absolutePath,
+            fexRootfs = request.envOverrides["FEX_ROOTFS"]?.takeIf { it.isNotBlank() },
+            extraEnv = request.envOverrides,
             pidFilePath = pidFile.absolutePath
         )
-        runCatching {
+        val writtenConfigFile = runCatching {
             sessionConfig.writeToFile(configFile)
         }.onFailure { t ->
             AppLogger.w(TAG, "Failed writing AICR session config ${configFile.absolutePath}", t)
             request.onLog("[AICR][WARN] 写入会话配置失败: ${t.message}")
-        }
+        }.getOrNull()
 
         val probeRes = aicrClient.probe(
             runtimeDir = pathProvider.bionicWineDir,
@@ -162,12 +164,14 @@ class BionicAicrGameRuntimeBackend(
                 executableFile = request.executableFile,
                 dxvkDir = validDxvkDir,
                 pidFile = pidFile,
-                configFile = null,
+                configFile = writtenConfigFile,
                 extraEnv = dacEnv,
                 onProcessStarted = { proc -> activeProcess.set(proc) },
                 onEvent = { ev ->
                     if (ev.event == "display" && ev.data != null) {
-                        val updatedSock = ev.data.optString("displaySocketPath", "").ifBlank { displaySock }
+                        val updatedSock = ev.data.optString("displaySocketPath", "")
+                            .ifBlank { ev.data.optString("displaySocket", "") }
+                            .ifBlank { displaySock }
                         val updatedInput = ev.data.optString("inputSocketPath", "").ifBlank { inputSock }
                         val updatedTransport = ev.data.optString("transport", "").ifBlank { RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC }
                         val updatedDesc = activeDesc.copy(

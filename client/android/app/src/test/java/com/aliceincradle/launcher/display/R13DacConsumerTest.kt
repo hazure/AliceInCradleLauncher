@@ -46,7 +46,7 @@ class R13DacConsumerTest {
     }
 
     @Test
-    fun dispatchMessageAlwaysClosesAncillaryFdsEvenOnFailureOrMissingConsumer() {
+    fun dispatchMessageEnforcesSingleFdOwnershipAndClosesOnFailureOrMalformedJson() {
         val clientWithConsumer = DacDisplaySocketClient(
             displaySocketPath = "/cache/dac/test.sock",
             sessionId = "s-fd-close",
@@ -58,10 +58,19 @@ class R13DacConsumerTest {
         var closeCount1 = 0
         clientWithConsumer.dispatchMessage(
             msg = DacDisplayControlMessage(type = DacDisplayControlMessage.TYPE_FRAME_PRESENTED, hasFd = true),
-            fds = arrayOf(FileDescriptor()),
+            fds = arrayOf(FileDescriptor(), FileDescriptor()),
             fdCloser = { fds -> if (fds != null) closeCount1 += fds.size }
         )
+        // Primary FD owned/closed by consumer; only the 1 extra FD is closed by dispatchMessage
         assertEquals(1, closeCount1)
+
+        var badJsonClosed = 0
+        clientWithConsumer.dispatchRawLine(
+            rawLine = "{not-valid-json",
+            fds = arrayOf(FileDescriptor()),
+            fdCloser = { fds -> if (fds != null) badJsonClosed += fds.size }
+        )
+        assertEquals(1, badJsonClosed)
 
         val throwingClient = DacDisplaySocketClient(
             displaySocketPath = "/cache/dac/test.sock",
@@ -102,10 +111,20 @@ class R13DacConsumerTest {
             val shmFile = File(root, "frame.raw")
             val width = 2
             val height = 2
-            val pixels = intArrayOf(0x00112233, 0x00445566, 0x00778899, 0x00AABBCC)
-            val buf = ByteBuffer.allocate(pixels.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-            pixels.forEach { buf.putInt(it) }
-            FileOutputStream(shmFile).use { it.write(buf.array()) }
+            // RGBA8888 bytes [R, G, B, A] -> Android ARGB_8888 0xFFRRGGBB (no R/B swap)
+            val rgbaBytes = byteArrayOf(
+                0xFF.toByte(), 0x11, 0x22, 0xFF.toByte(),
+                0x11, 0x22, 0x33, 0xFF.toByte(),
+                0x44, 0x55, 0x66, 0xFF.toByte(),
+                0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xFF.toByte()
+            )
+            val expectedArgb = intArrayOf(
+                0xFFFF1122.toInt(),
+                0xFF112233.toInt(),
+                0xFF445566.toInt(),
+                0xFFAABBCC.toInt()
+            )
+            FileOutputStream(shmFile).use { it.write(rgbaBytes) }
 
             val source = DacDisplayFrameSource(
                 displaySocketPath = "/cache/dac/test.sock",
@@ -129,6 +148,7 @@ class R13DacConsumerTest {
                             sessionId = "s-fd",
                             width = width,
                             height = height,
+                            format = "RGBA8888",
                             hasFd = true
                         )
                     )
@@ -140,10 +160,36 @@ class R13DacConsumerTest {
             assertNotNull(info)
             assertEquals(2, info!!.width)
             assertEquals(2, info.height)
-            for (i in pixels.indices) {
-                assertEquals(pixels[i] or 0xFF000000.toInt(), out[i])
+            for (i in expectedArgb.indices) {
+                assertEquals(expectedArgb[i], out[i])
             }
             assertEquals(1L, source.currentStats().frameCount)
+
+            // surface_resize must atomically clear stale pixel snapshot
+            source.handleControlMessage(
+                DacDisplayControlMessage(
+                    type = DacDisplayControlMessage.TYPE_SURFACE_RESIZE,
+                    sessionId = "s-fd",
+                    width = 1,
+                    height = 1
+                )
+            )
+            assertEquals(null, source.readFrameArgb(IntArray(4)))
+
+            // Non-finite touch values must not throw JSONException
+            val nanJson = JSONObject(
+                DacInputEvent(
+                    type = DacInputEvent.TYPE_TOUCH_MOVE,
+                    sessionId = "s-fd",
+                    pointerId = 0,
+                    normX = Float.NaN,
+                    normY = Float.POSITIVE_INFINITY,
+                    pressure = Float.NaN
+                ).toNdjsonLine()
+            )
+            assertEquals(0.0, nanJson.getDouble("normX"), 1e-6)
+            assertEquals(0.0, nanJson.getDouble("normY"), 1e-6)
+            assertEquals(1.0, nanJson.getDouble("pressure"), 1e-6)
 
             // Verify AhbNativeSurfacePresenter hook takes precedence when provided
             var presenterCalled = false

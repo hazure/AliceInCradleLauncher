@@ -3,9 +3,9 @@ package com.aliceincradle.launcher.display
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.FileDescriptor
 import java.io.FileInputStream
-import java.nio.ByteOrder
-import java.nio.channels.FileChannel
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * [DisplayFrameSource] backed by Go `DACDisplayServer` over a Unix Domain Socket.
@@ -21,13 +21,18 @@ class DacDisplayFrameSource(
     private val autoConnect: Boolean = true
 ) : DisplayFrameSource, ShmFdFrameConsumer {
 
+    private data class FrameSnapshot(
+        val info: DisplayFrameInfo,
+        val pixelsArgb: IntArray
+    )
+
     override val sourceId: String = "ahb_dac"
 
     private val started = AtomicBoolean(false)
     private val lock = Any()
+    private val latestSnapshot = AtomicReference<FrameSnapshot?>(null)
     private var currentInfo: DisplayFrameInfo? = null
-    private var latestPixels: IntArray = IntArray(0)
-    private var hasPixelFrame = false
+    private var directReadBuffer: ByteBuffer? = null
     private var stats = DacDisplayStats()
 
     private val socketClient = DacDisplaySocketClient(
@@ -46,81 +51,126 @@ class DacDisplayFrameSource(
 
     override fun readHeader(): DisplayFrameInfo? {
         ensureStarted()
+        latestSnapshot.get()?.let { return it.info }
         return synchronized(lock) { currentInfo }
     }
 
     override fun readFrameArgb(destArgb: IntArray): DisplayFrameInfo? {
         ensureStarted()
-        return synchronized(lock) {
-            val info = currentInfo ?: return@synchronized null
-            if (!hasPixelFrame) return@synchronized null
-            val count = info.width * info.height
-            if (destArgb.size < count || latestPixels.size < count) return@synchronized null
-            System.arraycopy(latestPixels, 0, destArgb, 0, count)
-            info
-        }
+        val snap = latestSnapshot.get() ?: return null
+        val count = snap.pixelsArgb.size
+        if (destArgb.size < count) return null
+        System.arraycopy(snap.pixelsArgb, 0, destArgb, 0, count)
+        return snap.info
     }
 
     override fun onFrameFd(fd: FileDescriptor, message: DacDisplayControlMessage): Boolean {
         val w = message.width.takeIf { it > 0 } ?: synchronized(lock) { currentInfo?.width ?: 0 }
         val h = message.height.takeIf { it > 0 } ?: synchronized(lock) { currentInfo?.height ?: 0 }
-        if (w <= 0 || h <= 0) return false
+        if (w <= 0 || h <= 0) {
+            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
+            return false
+        }
 
         if (ahbPresenter != null && ahbPresenter.presentAhbFd(fd, w, h, message.format)) {
+            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
             updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h) }
             return true
         }
 
         val strideBytes = if (message.stride >= w * 4) message.stride else w * 4
-        val requiredBytes = strideBytes.toLong() * h.toLong()
+        val requiredBytesLong = strideBytes.toLong() * h.toLong()
+        if (requiredBytesLong <= 0L || requiredBytesLong > MAX_FRAME_BYTES) {
+            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
+            return false
+        }
+        val requiredBytes = requiredBytesLong.toInt()
+        val isBgra = message.format.equals("BGRA8888", ignoreCase = true)
+
         return try {
             FileInputStream(fd).use { fis ->
                 val channel = fis.channel
-                val size = channel.size()
-                if (size < requiredBytes) return false
-                val mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0L, requiredBytes)
-                mapped.order(ByteOrder.LITTLE_ENDIAN)
-                val count = w * h
-                synchronized(lock) {
-                    if (latestPixels.size < count) {
-                        latestPixels = IntArray(count)
-                    }
-                    if (strideBytes == w * 4) {
-                        mapped.asIntBuffer().get(latestPixels, 0, count)
+                val size = runCatching { channel.size() }.getOrDefault(-1L)
+                if (size < requiredBytesLong) {
+                    val errMsg = "Unmappable or truncated frame FD (size=$size, required=$requiredBytesLong)"
+                    AppLogger.w(TAG, errMsg)
+                    updateStats { it.copy(lastError = errMsg) }
+                    return false
+                }
+
+                val readBuf = synchronized(lock) {
+                    val existing = directReadBuffer
+                    if (existing != null && existing.capacity() >= requiredBytes) {
+                        existing
                     } else {
-                        var dst = 0
-                        for (y in 0 until h) {
-                            mapped.position(y * strideBytes)
-                            mapped.slice().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(latestPixels, dst, w)
-                            dst += w
+                        ByteBuffer.allocateDirect(requiredBytes).also { directReadBuffer = it }
+                    }
+                }
+                readBuf.clear()
+                readBuf.limit(requiredBytes)
+                var filePos = 0L
+                while (readBuf.hasRemaining()) {
+                    val n = channel.read(readBuf, filePos)
+                    if (n <= 0) break
+                    filePos += n
+                }
+                if (readBuf.hasRemaining()) {
+                    return false
+                }
+                readBuf.flip()
+
+                val decoded = IntArray(w * h)
+                var dstIdx = 0
+                for (y in 0 until h) {
+                    val rowBase = y * strideBytes
+                    for (x in 0 until w) {
+                        val pxOff = rowBase + x * 4
+                        val b0 = readBuf.get(pxOff).toInt() and 0xFF
+                        val b1 = readBuf.get(pxOff + 1).toInt() and 0xFF
+                        val b2 = readBuf.get(pxOff + 2).toInt() and 0xFF
+                        decoded[dstIdx++] = if (isBgra) {
+                            // BGRA8888 bytes [B, G, R, A] -> Android ARGB_8888 0xFFRRGGBB
+                            (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                        } else {
+                            // RGBA8888 bytes [R, G, B, A] -> Android ARGB_8888 0xFFRRGGBB
+                            (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
                         }
                     }
-                    val alpha = 0xFF000000.toInt()
-                    for (i in 0 until count) {
-                        latestPixels[i] = latestPixels[i] or alpha
-                    }
-                    currentInfo = DisplayFrameInfo(
-                        width = w,
-                        height = h,
-                        bitsPerPixel = 32,
-                        bytesPerLine = strideBytes,
-                        pixelOffset = 0L
-                    )
-                    hasPixelFrame = true
                 }
-                updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h) }
+
+                val info = DisplayFrameInfo(
+                    width = w,
+                    height = h,
+                    bitsPerPixel = 32,
+                    bytesPerLine = strideBytes,
+                    pixelOffset = 0L
+                )
+                synchronized(lock) {
+                    currentInfo = info
+                }
+                latestSnapshot.set(FrameSnapshot(info = info, pixelsArgb = decoded))
+                updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h, lastError = null) }
                 true
             }
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "Failed mapping SHM frame FD", t)
+            AppLogger.w(TAG, "Failed reading SHM frame FD (AHB FD without AhbNativeSurfacePresenter?)", t)
+            updateStats { it.copy(lastError = t.message ?: t.javaClass.simpleName) }
             false
         }
     }
 
     internal fun handleControlMessage(msg: DacDisplayControlMessage) {
         synchronized(lock) {
-            if (msg.width > 0 && msg.height > 0) {
+            if (msg.type == DacDisplayControlMessage.TYPE_SURFACE_DESTROYED) {
+                latestSnapshot.set(null)
+                currentInfo = null
+            } else if (msg.width > 0 && msg.height > 0) {
                 val stride = if (msg.stride >= msg.width * 4) msg.stride else msg.width * 4
+                val prev = currentInfo
+                val dimensionsChanged = prev != null && (prev.width != msg.width || prev.height != msg.height)
+                if (msg.type == DacDisplayControlMessage.TYPE_SURFACE_RESIZE || dimensionsChanged) {
+                    latestSnapshot.set(null)
+                }
                 currentInfo = DisplayFrameInfo(
                     width = msg.width,
                     height = msg.height,
@@ -163,10 +213,12 @@ class DacDisplayFrameSource(
     }
 
     override fun close() {
+        latestSnapshot.set(null)
         socketClient.close()
     }
 
     companion object {
         private const val TAG = "AICL_DAC_FRAME_SRC"
+        private const val MAX_FRAME_BYTES = 64L * 1024L * 1024L
     }
 }

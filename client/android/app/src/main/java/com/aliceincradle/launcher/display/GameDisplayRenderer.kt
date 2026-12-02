@@ -53,8 +53,25 @@ class GameDisplayRenderer(
                             )
                         }
                         val renderedInfo = frameSource.readFrameArgb(pixelBuffer)
-                        val activeBitmap = bitmap
-                        if (renderedInfo != null && activeBitmap != null) {
+                        if (renderedInfo != null) {
+                            val renderedPixels = renderedInfo.width * renderedInfo.height
+                            if (renderedPixels > pixelBuffer.size) {
+                                pixelBuffer = IntArray(renderedPixels)
+                                continue
+                            }
+                            var activeBitmap = bitmap
+                            if (activeBitmap == null ||
+                                activeBitmap.width != renderedInfo.width ||
+                                activeBitmap.height != renderedInfo.height
+                            ) {
+                                activeBitmap?.recycle()
+                                activeBitmap = Bitmap.createBitmap(
+                                    renderedInfo.width,
+                                    renderedInfo.height,
+                                    Bitmap.Config.ARGB_8888
+                                )
+                                bitmap = activeBitmap
+                            }
                             activeBitmap.setPixels(
                                 pixelBuffer,
                                 0,

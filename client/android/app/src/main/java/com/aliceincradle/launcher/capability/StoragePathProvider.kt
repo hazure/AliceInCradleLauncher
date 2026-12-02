@@ -102,13 +102,13 @@ class StoragePathProvider(
         dacLayerDir.isDirectory && dacLayerLibraryFile.isFile && dacLayerManifestFile.isFile
 
     fun dacDisplaySocketFile(sessionId: String): File {
-        val safeId = sanitizePathSegment(sessionId, "default")
-        return File(dacSocketDir, "$safeId-display.sock")
+        val shortId = sanitizePathSegment(sessionId, "def").takeLast(8)
+        return File(dacSocketDir, "d_$shortId.sock")
     }
 
     fun dacInputSocketFile(sessionId: String): File {
-        val safeId = sanitizePathSegment(sessionId, "default")
-        return File(dacSocketDir, "$safeId-input.sock")
+        val shortId = sanitizePathSegment(sessionId, "def").takeLast(8)
+        return File(dacSocketDir, "i_$shortId.sock")
     }
 
     fun dacSessionConfigFile(sessionId: String): File {

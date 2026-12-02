@@ -7,9 +7,13 @@ import java.io.File
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Collections
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class AicrNdjsonEvent(
@@ -61,6 +65,9 @@ data class AicrSessionConfig(
     val gameRootDir: String = "",
     val executablePath: String = "",
     val dxvkDir: String? = null,
+    val fexRootfs: String? = null,
+    val dxvkDlls: List<String> = emptyList(),
+    val extraEnv: Map<String, String> = emptyMap(),
     val pidFilePath: String? = null
 ) {
     fun toJsonString(): String = JSONObject().apply {
@@ -77,6 +84,9 @@ data class AicrSessionConfig(
         if (gameRootDir.isNotBlank()) put("gameRootDir", gameRootDir)
         if (executablePath.isNotBlank()) put("executablePath", executablePath)
         if (!dxvkDir.isNullOrBlank()) put("dxvkDir", dxvkDir)
+        if (!fexRootfs.isNullOrBlank()) put("fexRootfs", fexRootfs)
+        if (dxvkDlls.isNotEmpty()) put("dxvkDlls", JSONArray(dxvkDlls))
+        if (extraEnv.isNotEmpty()) put("extraEnv", JSONObject(extraEnv))
         if (!pidFilePath.isNullOrBlank()) put("pidFilePath", pidFilePath)
     }.toString(2)
 
@@ -309,7 +319,36 @@ class AicrClient(
             start()
         }
 
-        val exitCode = proc.waitFor()
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching {
+                    proc.destroy()
+                    if (!proc.waitFor(CANCEL_GRACE_MS, TimeUnit.MILLISECONDS)) {
+                        proc.destroyForcibly()
+                    }
+                }.onFailure { t ->
+                    AppLogger.w(TAG, "Failed terminating aicr process on cancel", t)
+                }
+            }
+        }
+        val exitCode = try {
+            proc.waitFor()
+        } catch (ce: CancellationException) {
+            runCatching {
+                proc.destroy()
+                proc.destroyForcibly()
+            }
+            throw ce
+        } catch (ie: InterruptedException) {
+            runCatching {
+                proc.destroy()
+                proc.destroyForcibly()
+            }
+            Thread.currentThread().interrupt()
+            throw CancellationException("aicr process wait interrupted", ie)
+        } finally {
+            cancelHandle?.dispose()
+        }
         stdoutThread.join(STREAM_JOIN_TIMEOUT_MS)
         stderrThread.join(STREAM_JOIN_TIMEOUT_MS)
 
@@ -323,5 +362,6 @@ class AicrClient(
     companion object {
         private const val TAG = "AICL_AICR_CLIENT"
         private const val STREAM_JOIN_TIMEOUT_MS = 1_500L
+        private const val CANCEL_GRACE_MS = 500L
     }
 }

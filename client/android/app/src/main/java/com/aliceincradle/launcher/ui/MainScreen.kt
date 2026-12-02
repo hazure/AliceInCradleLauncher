@@ -104,28 +104,6 @@ fun MainScreen(viewModel: MainViewModel) {
     val oldLogsClearedMsg = stringResource(R.string.settings_old_logs_cleared)
     val logClearedMsg = stringResource(R.string.log_cleared_ok)
 
-    DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action == GameDisplayActivity.ACTION_STOP_GAME) {
-                    viewModel.stopGame()
-                }
-            }
-        }
-        val filter = IntentFilter(GameDisplayActivity.ACTION_STOP_GAME)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
-        }
-        onDispose {
-            runCatching { context.unregisterReceiver(receiver) }.onFailure { t ->
-                AppLogger.w("AICL_MAIN_SCREEN", "Error unregistering GameDisplayActivity stop receiver", t)
-            }
-        }
-    }
-
     LaunchedEffect(uiState.selectedTab) {
         if (pagerState.currentPage != uiState.selectedTab.ordinal) {
             pagerState.scrollToPage(uiState.selectedTab.ordinal)
@@ -203,7 +181,12 @@ fun MainScreen(viewModel: MainViewModel) {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }.getOrNull()
         val verName = pkgInfo?.versionName ?: uiState.versionOverview.localAicpVersion
-        val verCode = pkgInfo?.longVersionCode ?: 1L
+        val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo?.longVersionCode ?: 1L
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo?.versionCode?.toLong() ?: 1L
+        }
         viewModel.checkForUpdates(verName, verCode)
     }
 
@@ -874,7 +857,23 @@ private fun RuntimeLogConsoleDialog(
     val listState = rememberLazyListState()
     val isActive = state.phase == GameLaunchPhase.PREPARING || state.phase == GameLaunchPhase.RUNNING
     var activeSurfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
-    var hasRenderedFrame by remember(state.framebufferPath, state.isDisplayActive) { mutableStateOf(false) }
+    var isPreviewPaused by remember { mutableStateOf(false) }
+    var hasRenderedFrame by remember(state.framebufferPath, state.displaySocketPath, state.isDisplayActive) { mutableStateOf(false) }
+
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> isPreviewPaused = true
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> isPreviewPaused = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(state.logs.size) {
         if (state.logs.isNotEmpty() && state.isLogPanelExpanded) {
@@ -882,13 +881,23 @@ private fun RuntimeLogConsoleDialog(
         }
     }
 
-    DisposableEffect(activeSurfaceHolder, state.displayKind, state.framebufferPath, state.isDisplayActive) {
+    DisposableEffect(
+        activeSurfaceHolder,
+        state.displayKind,
+        state.framebufferPath,
+        state.displaySocketPath,
+        state.displaySessionId,
+        state.isDisplayActive,
+        isPreviewPaused
+    ) {
         val holder = activeSurfaceHolder
-        val source = if (holder != null) {
+        val source = if (holder != null && !isPreviewPaused) {
             DisplayFrameSourceFactory.createFromPath(
                 displayKind = state.displayKind,
                 framebufferPath = state.framebufferPath,
-                isActive = state.isDisplayActive
+                isActive = state.isDisplayActive,
+                displaySocketPath = state.displaySocketPath,
+                sessionId = state.displaySessionId
             )
         } else {
             null
@@ -950,6 +959,7 @@ private fun RuntimeLogConsoleDialog(
                         ) {
                             TextButton(
                                 onClick = {
+                                    isPreviewPaused = true
                                     try {
                                         context.startActivity(
                                             GameDisplayActivity.createIntent(

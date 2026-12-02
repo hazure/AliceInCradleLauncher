@@ -1,7 +1,12 @@
 package com.aliceincradle.launcher.ui
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import androidx.lifecycle.ViewModel
+import com.aliceincradle.launcher.display.GameDisplayActivity
 import com.aliceincradle.launcher.bridge.DownloadCoordinator
 import com.aliceincradle.launcher.bridge.GameSourceResolver
 import com.aliceincradle.launcher.bridge.ResolveOutcome
@@ -351,17 +356,20 @@ class MainViewModel @JvmOverloads constructor(
     private var activeSettingsManager: SettingsManager = settingsManagerOverride ?: SettingsManager()
     private val _settings = MutableStateFlow(activeSettingsManager.current)
     val settings: StateFlow<AppSettingsSnapshot> = _settings.asStateFlow()
+    private var stopGameReceiver: BroadcastReceiver? = null
 
     fun attachContext(appContext: Context) {
-        this.appContext = appContext.applicationContext
+        val appCtx = appContext.applicationContext
+        this.appContext = appCtx
+        registerStopGameReceiverIfNeeded(appCtx)
         if (settingsManagerOverride == null) {
-            activeSettingsManager = SettingsManager(this.appContext!!)
+            activeSettingsManager = SettingsManager(appCtx)
             SettingsManager.globalInstance = activeSettingsManager
             _settings.value = activeSettingsManager.current
         } else {
             SettingsManager.globalInstance = activeSettingsManager
         }
-        initializeAboutConfigAndChannel(context = this.appContext)
+        initializeAboutConfigAndChannel(context = appCtx)
         refreshEnvironmentReadiness()
         refreshLocalModManifests()
         refreshVersionOverview()
@@ -370,6 +378,29 @@ class MainViewModel @JvmOverloads constructor(
         hasLoadedContext = true
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
+        }
+    }
+
+    private fun registerStopGameReceiverIfNeeded(appCtx: Context) {
+        if (stopGameReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == GameDisplayActivity.ACTION_STOP_GAME) {
+                    stopGame()
+                }
+            }
+        }
+        val filter = IntentFilter(GameDisplayActivity.ACTION_STOP_GAME)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appCtx.registerReceiver(receiver, filter)
+            }
+            stopGameReceiver = receiver
+        }.onFailure { t ->
+            AppLogger.w("AICL_RUNTIME", "Failed registering GameDisplayActivity stop receiver", t)
         }
     }
 
@@ -459,10 +490,24 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
-        try {
-            activeGameBackend?.stop()
-        } catch (t: Throwable) {
-            AppLogger.w("AICL_RUNTIME", "Failed stopping active game backend on ViewModel clear", t)
+        val receiver = stopGameReceiver
+        stopGameReceiver = null
+        if (receiver != null) {
+            runCatching { appContext?.unregisterReceiver(receiver) }.onFailure { t ->
+                AppLogger.w("AICL_RUNTIME", "Failed unregistering GameDisplayActivity stop receiver", t)
+            }
+        }
+        val backend = activeGameBackend
+        activeGameBackend = null
+        if (backend != null) {
+            Thread({
+                runCatching { backend.stop() }.onFailure { t ->
+                    AppLogger.w("AICL_RUNTIME", "Failed stopping active game backend on ViewModel clear", t)
+                }
+            }, "aicl-stop-on-clear").apply {
+                isDaemon = true
+                start()
+            }
         }
         provisionJob?.cancel()
         gameLaunchJob?.cancel()
@@ -1865,16 +1910,21 @@ class MainViewModel @JvmOverloads constructor(
 
     fun stopGame() {
         val backend = activeGameBackend
+        val launchJob = gameLaunchJob
         if (backend != null) {
             appendRuntimeLog("[STOP] 正在请求停止游戏进程...")
-            try {
-                backend.stop()
-            } catch (t: Throwable) {
-                AppLogger.w("AICL_RUNTIME", "Failed stopping game backend", t)
-                appendRuntimeLog("[ERROR] 停止进程异常: ${t.message}")
-            }
         }
-        gameLaunchJob?.cancel()
+        workerScope.launch(ioDispatcher) {
+            if (backend != null) {
+                try {
+                    backend.stop()
+                } catch (t: Throwable) {
+                    AppLogger.w("AICL_RUNTIME", "Failed stopping game backend", t)
+                    appendRuntimeLog("[ERROR] 停止进程异常: ${t.message}")
+                }
+            }
+            launchJob?.cancel()
+        }
     }
 
     fun launchGame(
