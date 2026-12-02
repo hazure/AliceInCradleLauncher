@@ -1721,7 +1721,7 @@ class FexWineGameRuntimeBackend(
         const val MAX_TRACE_SERVER_MSG_LINES = 60
         const val MAX_PRIORITY_DIAG_LINES = 50
         const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
-        const val MAX_WINEBOOT_LOG_LINES = 120
+        const val MAX_WINEBOOT_LOG_LINES = 80
 
         internal fun isDesktopQueueSpamLine(line: String): Boolean =
             line.contains("get_server_queue_handle", ignoreCase = true) ||
