@@ -49,12 +49,13 @@ data class FexWineRuntimeConfig(
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
         const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+explorer,+winstation"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+winstation,+win"
         val LEGACY_DEFAULT_WINE_DEBUG_VALUES: Set<String> = setOf(
             "err+all,fixme-all",
             "err+all,fixme-all,+server,+msg",
             "err+all,fixme-all,+x11drv",
-            "err+all,fixme-all,+x11drv,+loaddll"
+            "err+all,fixme-all,+x11drv,+loaddll",
+            "err+all,fixme-all,+explorer,+winstation"
         )
 
         fun isLegacyDefaultWineDebug(raw: String?): Boolean {

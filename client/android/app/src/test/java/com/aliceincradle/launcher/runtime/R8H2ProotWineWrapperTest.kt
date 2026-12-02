@@ -335,7 +335,7 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { xvfbDestroyed = true }
                         }
-                    } else if (cmd.any { it.contains("wineserver -f -p") }) {
+                    } else if (cmd.any { it.contains("wineserver -f -p -d1") }) {
                         executionOrder += "wineserver"
                         capturedWineserverDebugCmd = cmd
                         assertFalse("Residual winePrefixDir must already be cleaned BEFORE wineserver starts", staleHalfInitFile.exists())
@@ -346,9 +346,25 @@ class R8H2ProotWineWrapperTest {
                             parentFile?.mkdirs()
                             writeText("wineserver-socket")
                         }
+                        val wsStderrPayload = buildString {
+                            append("0020: *fd* created\n")
+                            val samples = listOf(
+                                "0024: open_winstation() = OBJECT_NAME_NOT_FOUND",
+                                "0024: create_desktop(name=L\"Default\") = ACCESS_DENIED",
+                                "0024: open_directory(L\"\\\\Sessions\\\\0\\\\WindowStations\") = OBJECT_PATH_NOT_FOUND",
+                                "0024: get_msg_queue() = INVALID_HANDLE",
+                                "0024: create_window() = NO_MEMORY",
+                                "0024: set_winstation() = NOT_SUPPORTED"
+                            )
+                            repeat(22) { idx ->
+                                for (s in samples) {
+                                    append("$s #$idx\n")
+                                }
+                            }
+                        }
                         object : Process() {
                             private val out = ByteArrayInputStream("wineserver: starting\n".toByteArray(StandardCharsets.UTF_8))
-                            private val err = ByteArrayInputStream("0020: *fd* created\n".toByteArray(StandardCharsets.UTF_8))
+                            private val err = ByteArrayInputStream(wsStderrPayload.toByteArray(StandardCharsets.UTF_8))
                             override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
                             override fun getInputStream(): InputStream = out
                             override fun getErrorStream(): InputStream = err
@@ -400,11 +416,14 @@ class R8H2ProotWineWrapperTest {
             assertTrue("Foreground wineserver must be started and destroyed on Wine exit", wineserverDestroyed)
             assertTrue(paths.shmDir.isDirectory)
             assertTrue(capturedLogs.any { it.contains("[SHM]") && it.contains("0777") })
-            assertFalse("Normal foreground wineserver stdout must NOT spam logs", capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
-            assertFalse("Normal foreground wineserver stderr must NOT spam logs", capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
+            assertFalse("Non-matching wineserver stdout must NOT spam logs", capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
+            assertFalse("Non-matching wineserver stderr must NOT spam logs", capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
+            val trackedWsLines = capturedLogs.filter { it.startsWith("[WINESERVER] 0024:") }
+            assertEquals("Keyword-filtered wineserver debug lines must be capped at 120", 120, trackedWsLines.size)
+            assertTrue(capturedLogs.any { it.contains("[WARN] [WINESERVER]") && it.contains("120 条上限") })
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
-            assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p") })
-            assertFalse("Foreground wineserver must NOT pass -d1 spam flag", capturedWineserverDebugCmd.any { it.contains("-d1") })
+            assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p -d1") })
+            assertEquals("wineboot timeout must be tightened to 15000ms (R8H19)", 15_000L, FexWineGameRuntimeBackend.WINEBOOT_INIT_TIMEOUT_MS)
             assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
             assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
             val wbWorkDirIdx = capturedWinebootCmd.indexOf("-w")
@@ -453,13 +472,13 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
-            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+explorer,+winstation") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
+            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+winstation,+win") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all,+explorer,+winstation", capturedEnv["WINEDEBUG"])
-            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H17 default
+            assertEquals("err+all,fixme-all,+winstation,+win", capturedEnv["WINEDEBUG"])
+            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H19 default
             val staleSettingsMgr = com.aliceincradle.launcher.data.SettingsManager(prefs = null).apply {
-                putEnvVar("WINEDEBUG", "err+all,fixme-all,+x11drv,+loaddll")
+                putEnvVar("WINEDEBUG", "err+all,fixme-all,+explorer,+winstation")
             }
             val builtWithStaleSettings = FexWineEnvBuilder.build(
                 wineLayout = WineRuntimeLayout(
@@ -479,7 +498,7 @@ class R8H2ProotWineWrapperTest {
                 baseEnv = emptyMap(),
                 settingsManager = staleSettingsMgr
             )
-            assertEquals("err+all,fixme-all,+explorer,+winstation", builtWithStaleSettings.env["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,+winstation,+win", builtWithStaleSettings.env["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
