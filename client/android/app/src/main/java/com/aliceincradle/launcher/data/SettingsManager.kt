@@ -180,7 +180,7 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
             val nextHud = if (key == "DXVK_HUD") value.isNotBlank() else cur.showDxvkHud
             val nextAudio = if (key == "WINEDLLOVERRIDES") {
                 !value.contains("winealsa.drv=d", ignoreCase = true) &&
-                    !value.contains("winepulse.drv", ignoreCase = true)
+                    !value.contains("winepulse.drv=d", ignoreCase = true)
             } else {
                 cur.enableAudioDriver
             }
@@ -221,7 +221,7 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
             cur.copy(
                 showDxvkHud = true,
                 enableAudioDriver = false,
-                enableNoExecHack = true,
+                enableNoExecHack = false,
                 customEnvVars = defaultCustomEnvVars()
             )
         }
@@ -249,7 +249,7 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
                 autoScrollLogs = p.getBoolean(KEY_AUTO_SCROLL_LOGS, true),
                 showDxvkHud = p.getBoolean(KEY_SHOW_DXVK_HUD, true),
                 enableAudioDriver = p.getBoolean(KEY_ENABLE_AUDIO_DRIVER, false),
-                enableNoExecHack = p.getBoolean(KEY_ENABLE_NOEXEC_HACK, true),
+                enableNoExecHack = p.getBoolean(KEY_ENABLE_NOEXEC_HACK, false),
                 customEnvVars = parsedEnv
             )
         } catch (t: Throwable) {
@@ -327,7 +327,17 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
             "PROOT_LOADER",
             "PROOT_LOADER_32",
             "TMPDIR",
-            "HOME"
+            "HOME",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "VK_ICD_FILENAMES",
+            "AICL_DAC_ENABLE",
+            "AICL_DAC_SOCKET",
+            "AICL_DAC_INPUT_SOCKET",
+            "AICL_DAC_SESSION_ID",
+            "AICL_DAC_LAYER_DIR",
+            "AICL_DISPLAY_BACKEND",
+            "FEX_ROOTFS"
         )
 
         @Volatile

@@ -192,47 +192,53 @@ fun MainScreen(viewModel: MainViewModel) {
 
     val activeSecondary = uiState.secondaryRoute
     if (activeSecondary != null) {
-        when (activeSecondary) {
-            SecondaryRoute.ENV_CONFIG -> EnvConfigScreen(
-                settings = settings,
-                onBack = { viewModel.closeSecondaryRoute() },
-                onPutEnvVar = { k, v -> viewModel.putEnvVar(k, v) },
-                onRemoveEnvVar = { k -> viewModel.removeEnvVar(k) },
-                onRestoreDefaults = { viewModel.restoreDefaultEnvVars(restoreDefaultsMsg) },
-                onToggleDxvkHud = { viewModel.setShowDxvkHud(it) },
-                onToggleAudioDriver = { viewModel.setEnableAudioDriver(it) },
-                onToggleNoExecHack = { viewModel.setEnableNoExecHack(it) },
-                onRebuildWinePrefix = { viewModel.rebuildWinePrefix() },
-                onFullResetEnvironment = { viewModel.resetEnvironment() }
-            )
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                when (activeSecondary) {
+                    SecondaryRoute.ENV_CONFIG -> EnvConfigScreen(
+                        settings = settings,
+                        onBack = { viewModel.closeSecondaryRoute() },
+                        onPutEnvVar = { k, v -> viewModel.putEnvVar(k, v) },
+                        onRemoveEnvVar = { k -> viewModel.removeEnvVar(k) },
+                        onRestoreDefaults = { viewModel.restoreDefaultEnvVars(restoreDefaultsMsg) },
+                        onToggleDxvkHud = { viewModel.setShowDxvkHud(it) },
+                        onToggleAudioDriver = { viewModel.setEnableAudioDriver(it) },
+                        onToggleNoExecHack = { viewModel.setEnableNoExecHack(it) },
+                        onRebuildWinePrefix = { viewModel.rebuildWinePrefix() },
+                        onFullResetEnvironment = { viewModel.resetEnvironment() }
+                    )
 
-            SecondaryRoute.SETTINGS -> SettingsScreen(
-                settings = settings,
-                cacheSizeBytes = uiState.cacheSizeBytes,
-                onBack = { viewModel.closeSecondaryRoute() },
-                onSelectTheme = { viewModel.setThemeMode(it) },
-                onSelectLanguage = { viewModel.setLanguage(it) },
-                onClearCache = {
-                    viewModel.clearAppCache { freed ->
-                        context.getString(R.string.settings_cache_cleared, formatFileSize(freed))
-                    }
-                },
-                onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
-                onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
-                onRunWineProbe = {
-                    viewModel.closeSecondaryRoute()
-                    viewModel.selectTab(MainTab.LOG)
-                    viewModel.runWineProbe()
+                    SecondaryRoute.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        cacheSizeBytes = uiState.cacheSizeBytes,
+                        onBack = { viewModel.closeSecondaryRoute() },
+                        onSelectTheme = { viewModel.setThemeMode(it) },
+                        onSelectLanguage = { viewModel.setLanguage(it) },
+                        onClearCache = {
+                            viewModel.clearAppCache { freed ->
+                                context.getString(R.string.settings_cache_cleared, formatFileSize(freed))
+                            }
+                        },
+                        onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
+                        onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
+                        onRunWineProbe = {
+                            viewModel.closeSecondaryRoute()
+                            viewModel.selectTab(MainTab.LOG)
+                            viewModel.runWineProbe()
+                        }
+                    )
+
+                    SecondaryRoute.ABOUT -> AboutScreen(
+                        aboutState = uiState.aboutPage,
+                        versionOverview = uiState.versionOverview,
+                        onBack = { viewModel.closeSecondaryRoute() },
+                        onCheckUpdate = triggerManualUpdateCheck,
+                        onOpenUrl = openBrowser
+                    )
                 }
-            )
-
-            SecondaryRoute.ABOUT -> AboutScreen(
-                aboutState = uiState.aboutPage,
-                versionOverview = uiState.versionOverview,
-                onBack = { viewModel.closeSecondaryRoute() },
-                onCheckUpdate = triggerManualUpdateCheck,
-                onOpenUrl = openBrowser
-            )
+            }
         }
         return
     }

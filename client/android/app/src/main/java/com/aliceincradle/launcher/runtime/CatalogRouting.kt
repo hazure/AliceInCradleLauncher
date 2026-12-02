@@ -257,14 +257,22 @@ object CatalogExtractorRegistry {
         }
     }
 
+    internal fun normalizeArchiveRelativePath(raw: String): String {
+        var clean = raw.replace('\\', '/').trimStart('/')
+        while (clean.startsWith("./")) {
+            clean = clean.removePrefix("./").trimStart('/')
+        }
+        return clean
+    }
+
     internal fun remapEntriesAfterStrip(
         entries: List<ExtractedEntryExpectation>,
         strippedRoot: String?
     ): List<ExtractedEntryExpectation> {
         if (strippedRoot.isNullOrBlank()) return entries
-        val prefix = "$strippedRoot/"
+        val prefix = "${normalizeArchiveRelativePath(strippedRoot).trimEnd('/')}/"
         return entries.map { entry ->
-            val clean = entry.relativePath.replace('\\', '/').trimStart('/')
+            val clean = normalizeArchiveRelativePath(entry.relativePath)
             val remapped = if (clean.startsWith(prefix)) clean.removePrefix(prefix) else clean
             entry.copy(relativePath = remapped)
         }
@@ -307,7 +315,8 @@ class BuiltinZipExtractor : PluggableArchiveExtractor {
                     throw InterruptedIOException("解压已取消")
                 }
                 val entry = zis.nextEntry ?: break
-                val normalizedPath = entry.name.replace('\\', '/').trimStart('/')
+                val normalizedPath = CatalogExtractorRegistry.normalizeArchiveRelativePath(entry.name)
+                if (normalizedPath.isEmpty() || normalizedPath == ".") continue
                 val target = CatalogExtractorRegistry.validateZipSlip(destDir, normalizedPath)
                 var entryWritten = 0L
                 if (entry.isDirectory) {
@@ -919,12 +928,12 @@ object CatalogInstallRouter {
 
         val initialPlan = resolvePlan(item, storageProvider, payloadFile, fallbackVersion)
         val staging = initialPlan.stagingDir.apply { deleteRecursively() }
-        var finalDir: File? = null
         try {
             if (isArchive) {
                 val extractor = CatalogExtractorRegistry.resolveForFile(payloadFile)
                     ?: throw IOException("不支持的压缩包格式: ${payloadFile.extension}")
                 val manifest = extractor.extractWithManifest(payloadFile, staging, onProgress)
+                PostInstallVerifier.verifyInstalledDir(staging, manifest)
                 val finalPlan = resolvePlan(
                     item = item,
                     storageProvider = storageProvider,
@@ -932,35 +941,53 @@ object CatalogInstallRouter {
                     fallbackVersion = fallbackVersion,
                     strippedRootDir = manifest.strippedRootDir
                 )
-                finalDir = finalPlan.targetDir
-                swapDirectory(staging, finalPlan.targetDir)
-                PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
+                swapDirectorySafely(staging, finalPlan.targetDir)
                 return finalPlan.targetDir
             } else {
                 // Non-archive payload (e.g. .dll mod / installer / driver binary) -> place inside routed directory
                 staging.mkdirs()
                 val destFile = File(staging, payloadFile.name)
                 payloadFile.copyTo(destFile, overwrite = true)
-                finalDir = initialPlan.targetDir
-                swapDirectory(staging, initialPlan.targetDir)
-                PostInstallVerifier.verifyInstalledDir(initialPlan.targetDir)
+                PostInstallVerifier.verifyInstalledDir(staging)
+                swapDirectorySafely(staging, initialPlan.targetDir)
                 return initialPlan.targetDir
             }
         } catch (t: Throwable) {
             staging.deleteRecursively()
-            finalDir?.deleteRecursively()
             throw t
         }
     }
 
-    private fun swapDirectory(staging: File, targetDir: File) {
+    private fun swapDirectorySafely(staging: File, targetDir: File) {
         targetDir.parentFile?.mkdirs()
-        if (targetDir.exists() && !targetDir.deleteRecursively()) {
-            throw IOException("无法清理旧目录: ${targetDir.absolutePath}")
+        val backupDir = if (targetDir.exists()) {
+            File(targetDir.parentFile, "${targetDir.name}.bak_${System.nanoTime()}")
+        } else {
+            null
         }
-        if (!staging.renameTo(targetDir)) {
-            staging.copyRecursively(targetDir, overwrite = true)
-            staging.deleteRecursively()
+        if (backupDir != null) {
+            if (backupDir.exists()) {
+                backupDir.deleteRecursively()
+            }
+            if (!targetDir.renameTo(backupDir)) {
+                throw IOException("无法备份旧目录: ${targetDir.absolutePath}")
+            }
+        }
+        try {
+            if (!staging.renameTo(targetDir)) {
+                staging.copyRecursively(targetDir, overwrite = true)
+                staging.deleteRecursively()
+            }
+            backupDir?.deleteRecursively()
+        } catch (t: Throwable) {
+            targetDir.deleteRecursively()
+            if (backupDir != null && backupDir.exists()) {
+                if (!backupDir.renameTo(targetDir)) {
+                    backupDir.copyRecursively(targetDir, overwrite = true)
+                    backupDir.deleteRecursively()
+                }
+            }
+            throw t
         }
     }
 }

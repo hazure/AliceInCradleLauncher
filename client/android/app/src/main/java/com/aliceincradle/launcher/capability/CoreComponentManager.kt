@@ -112,40 +112,44 @@ class CoreComponentManager(
     }
 
     suspend fun install(componentId: String) = withContext(ioDispatcher) {
-        mutex.withLock {
-            val descriptor = catalog.firstOrNull { it.id == componentId }
-            if (descriptor == null) {
+        val descriptor = mutex.withLock {
+            val found = catalog.firstOrNull { it.id == componentId }
+            if (found == null) {
                 publish(message = "清单中不存在组件 $componentId")
                 return@withContext
             }
-            if (!descriptor.enabled) {
-                publish(message = "组件 ${descriptor.displayName} 已被清单禁用")
+            if (!found.enabled) {
+                publish(message = "组件 ${found.displayName} 已被清单禁用")
                 return@withContext
             }
             failures.remove(componentId)
             downloading.add(componentId)
             publish(message = null)
-            val part = paths.partFile(componentId)
-            try {
-                part.parentFile?.mkdirs()
-                part.delete()
-                downloader.download(descriptor.downloadUrl, part)
-                verify(descriptor, part)
+            found
+        }
+        val part = paths.partFile(componentId)
+        try {
+            part.parentFile?.mkdirs()
+            part.delete()
+            // Perform network download & SHA/magic verification outside global mutex.
+            downloader.download(descriptor.downloadUrl, part)
+            verify(descriptor, part)
+            mutex.withLock {
                 commit(descriptor, part)
                 val meta = InstalledMeta(descriptor.version, descriptor.sha256, descriptor.displayName)
                 installed[componentId] = meta
                 registerInstalled(componentId, meta)
                 downloading.remove(componentId)
                 publish(message = "组件 ${descriptor.displayName} 已安装")
-            } catch (e: IOException) {
-                failInstall(componentId, descriptor.displayName, e)
-            } catch (e: SecurityException) {
-                failInstall(componentId, descriptor.displayName, e)
-            } catch (e: RuntimeException) {
-                failInstall(componentId, descriptor.displayName, e)
-            } finally {
-                deleteQuietly(part)
             }
+        } catch (e: IOException) {
+            mutex.withLock { failInstall(componentId, descriptor.displayName, e) }
+        } catch (e: SecurityException) {
+            mutex.withLock { failInstall(componentId, descriptor.displayName, e) }
+        } catch (e: RuntimeException) {
+            mutex.withLock { failInstall(componentId, descriptor.displayName, e) }
+        } finally {
+            deleteQuietly(part)
         }
     }
 

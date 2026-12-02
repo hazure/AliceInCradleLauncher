@@ -355,6 +355,8 @@ class DownloadQueueManager(
     private val queue = Channel<DownloadRequest>(Channel.UNLIMITED)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activePartFiles = ConcurrentHashMap<String, File>()
+    private val cancelledItemIds = ConcurrentHashMap.newKeySet<String>()
+    private val queuedStreams = ConcurrentHashMap<String, InputStream>()
     @Volatile
     private var listener: DownloadProgressListener? = null
 
@@ -362,6 +364,12 @@ class DownloadQueueManager(
         repeat(workerCount.coerceAtLeast(1)) {
             scope.launch(ioDispatcher) {
                 for (request in queue) {
+                    queuedStreams.remove(request.itemId)
+                    if (cancelledItemIds.remove(request.itemId)) {
+                        runCatching { request.preOpenedStream?.close() }
+                        listener?.onCancelled(request.itemId)
+                        continue
+                    }
                     val job = coroutineContext[Job]
                     if (job != null) {
                         activeJobs[request.itemId] = job
@@ -403,12 +411,21 @@ class DownloadQueueManager(
     }
 
     fun enqueue(request: DownloadRequest) {
+        cancelledItemIds.remove(request.itemId)
+        request.preOpenedStream?.let { stream ->
+            queuedStreams[request.itemId] = stream
+        }
         if (queue.trySend(request).isFailure) {
+            queuedStreams.remove(request.itemId)
             runCatching { request.preOpenedStream?.close() }
         }
     }
 
     fun cancel(itemId: String) {
+        cancelledItemIds.add(itemId)
+        queuedStreams.remove(itemId)?.let { stream ->
+            runCatching { stream.close() }
+        }
         activeJobs[itemId]?.cancel()
         activePartFiles.remove(itemId)?.let { partFile ->
             if (partFile.exists()) {
@@ -504,6 +521,7 @@ class DownloadQueueManager(
             var currentUrl = request.url
             var currentFp = GameSourceResolver.urlFingerprint(currentUrl)
             var reResolvedOnce = false
+            var resetRangeOnce = false
             var transientAttempt = 0
 
             while (true) {
@@ -567,6 +585,30 @@ class DownloadQueueManager(
                         listener.onProgress(request.itemId, downloaded, totalBytes.coerceAtLeast(downloaded), 100)
                         listener.onCompleted(request.itemId, request.destFile)
                         return
+                    }
+
+                    if (code == 416 && existingBytes > 0L) {
+                        if (request.expectedBytes > 0L && existingBytes == request.expectedBytes) {
+                            val verified = verifyMagicAndFinalize(
+                                partFile = partFile,
+                                destFile = request.destFile,
+                                expectedSha256 = request.expectedSha256,
+                                fp = currentFp,
+                                requireArchiveMagic = request.requireArchiveMagic
+                            )
+                            if (verified.isSuccess) {
+                                listener.onProgress(request.itemId, existingBytes, existingBytes, 100)
+                                listener.onCompleted(request.itemId, request.destFile)
+                                return
+                            }
+                        }
+                        if (!resetRangeOnce) {
+                            resetRangeOnce = true
+                            if (partFile.exists()) {
+                                partFile.delete()
+                            }
+                            continue
+                        }
                     }
 
                     when (HttpErrorPolicy.classifyHttpCode(code)) {

@@ -788,7 +788,8 @@ class MainViewModel @JvmOverloads constructor(
                 } else {
                     ".bin"
                 }
-                val resolvedName = target.fileName.ifBlank { urlFileName.ifBlank { "${target.id}$fallbackExt" } }
+                val rawResolvedName = target.fileName.ifBlank { urlFileName.ifBlank { "${target.id}$fallbackExt" } }
+                val resolvedName = sanitizeDownloadFileName(rawResolvedName, "${target.id}$fallbackExt")
                 val requireMagic = target.categoryEnum == CatalogCategory.VANILLA_GAME ||
                     target.categoryEnum == CatalogCategory.MODPACK ||
                     resolvedName.endsWith(".7z", ignoreCase = true) ||
@@ -838,9 +839,10 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
                 is ResolveOutcome.Ready -> {
-                    val fileName = outcome.source.fileName.ifBlank {
+                    val rawFileName = outcome.source.fileName.ifBlank {
                         target.fileName.ifBlank { "${target.id}.7z" }
                     }
+                    val fileName = sanitizeDownloadFileName(rawFileName, "${target.id}.7z")
                     val destFile = File(downloadDir, fileName)
                     val requireMagic = target.categoryEnum == CatalogCategory.VANILLA_GAME ||
                         target.categoryEnum == CatalogCategory.MODPACK ||
@@ -2741,5 +2743,18 @@ class MainViewModel @JvmOverloads constructor(
 
     companion object {
         private const val MAX_RUNTIME_LOG_LINES = 3000
+
+        internal fun sanitizeDownloadFileName(raw: String, fallback: String): String {
+            val base = raw.replace('\\', '/')
+                .substringAfterLast('/')
+                .trim()
+                .replace("..", "_")
+                .replace(Regex("[\\u0000-\\u001F]"), "")
+            val safeFallback = fallback.replace('\\', '/').substringAfterLast('/').ifBlank { "download.bin" }
+            if (base.isBlank() || base == "." || base == "..") {
+                return safeFallback
+            }
+            return base
+        }
     }
 }

@@ -152,7 +152,7 @@ class GameSourceResolver(
     }
 
     suspend fun resolveLatestWinTrial(
-        context: Context? = null,
+        @Suppress("UNUSED_PARAMETER") context: Context? = null,
         cacheHit: Boolean = false,
         oldFp: String? = null
     ): GameSource? {

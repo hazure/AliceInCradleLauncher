@@ -188,6 +188,12 @@ class RuntimeAssetDownloader(
         try {
             while (true) {
                 coroutineContext.ensureActive()
+                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                    throw AssetDownloadException(
+                        code = "INSECURE_HTTP_URL",
+                        message = "拒绝非 HTTPS 下载地址: $currentUrl"
+                    )
+                }
                 val resp = transport.open(currentUrl, connectTimeoutMs, readTimeoutMs)
                 if (resp.statusCode in REDIRECT_CODES) {
                     val loc = resp.redirectLocation
@@ -199,7 +205,14 @@ class RuntimeAssetDownloader(
                     if (hops > maxRedirects) {
                         throw AssetDownloadException("TOO_MANY_REDIRECTS", "重定向次数超过上限 ($maxRedirects)")
                     }
-                    currentUrl = resolveRedirectUrl(currentUrl, loc)
+                    val nextUrl = resolveRedirectUrl(currentUrl, loc)
+                    if (!nextUrl.startsWith("https://", ignoreCase = true)) {
+                        throw AssetDownloadException(
+                            code = "INSECURE_REDIRECT_DOWNGRADE",
+                            message = "拒绝降级重定向到非 HTTPS 地址: $nextUrl"
+                        )
+                    }
+                    currentUrl = nextUrl
                     continue
                 }
                 if (resp.statusCode !in 200..299) {

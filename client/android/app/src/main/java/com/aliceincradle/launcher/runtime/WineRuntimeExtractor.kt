@@ -596,7 +596,10 @@ object WineRuntimeExtractor {
                             remaining -= n
                         }
                     }
-                    val shouldBeExecutable = (mode and 0x49L) != 0L || isInsideBinDir(sanitizedRel)
+                    val shouldBeExecutable = (mode and 0x49L) != 0L ||
+                        isInsideBinDir(sanitizedRel) ||
+                        sanitizedRel.endsWith(".so", ignoreCase = true) ||
+                        sanitizedRel.contains(".so.")
                     outFile.setReadable(true, false)
                     if (shouldBeExecutable) {
                         outFile.setExecutable(true, false)
@@ -898,7 +901,17 @@ object WineRuntimeExtractor {
         return String(buf, offset, end - offset, StandardCharsets.UTF_8)
     }
 
-    private fun parseOctal(buf: ByteArray, offset: Int, length: Int): Long {
+    internal fun parseOctal(buf: ByteArray, offset: Int, length: Int): Long {
+        if (length <= 0) return 0L
+        val firstByte = buf[offset].toInt() and 0xFF
+        if ((firstByte and 0x80) != 0) {
+            val negative = firstByte == 0xFF
+            var value = if (negative) -1L else (firstByte and 0x7F).toLong()
+            for (i in 1 until length) {
+                value = (value shl 8) or (buf[offset + i].toInt() and 0xFF).toLong()
+            }
+            return value
+        }
         val text = readNullTerminatedString(buf, offset, length).trim()
         if (text.isEmpty()) return 0L
         return text.toLongOrNull(8)

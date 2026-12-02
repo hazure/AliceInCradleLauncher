@@ -1739,16 +1739,24 @@ class FexWineGameRuntimeBackend(
         }
     }
 
-    private fun cleanStaleX11LockFiles(x11TmpDir: File, onLog: (String) -> Unit) {
+    internal fun cleanStaleX11LockFiles(x11TmpDir: File, onLog: (String) -> Unit) {
         val lockFile = File(x11TmpDir, ".X0-lock")
-        if (lockFile.exists() && lockFile.delete()) {
+        val deletedLock = deletePathEvenIfDanglingSymlink(lockFile)
+        if (deletedLock) {
             onLog("[X11] 已清理残留锁文件: ${lockFile.name}")
         }
         val unixSocket = File(File(x11TmpDir, ".X11-unix"), "X0")
-        if (unixSocket.exists()) {
-            unixSocket.delete()
-        }
+        deletePathEvenIfDanglingSymlink(unixSocket)
     }
+
+    private fun deletePathEvenIfDanglingSymlink(target: File): Boolean =
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                java.nio.file.Files.deleteIfExists(target.toPath())
+            } else {
+                target.delete()
+            }
+        }.getOrElse { target.delete() }
 
     private fun waitForX11SocketReady(
         x11TmpDir: File,

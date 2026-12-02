@@ -167,14 +167,15 @@ object GameInstallScanner {
                     .orEmpty()
             }
 
-            val installDir = candidateDirs.firstOrNull() ?: existingDir
+            val installDir = existingDir ?: candidateDirs.firstOrNull()
                 ?: return@runCatching null
 
             val scanResult = scan(installDir, config)
-            val execRel = when (scanResult) {
-                is GameScanResult.Found -> scanResult.relativePath
-                is GameScanResult.NotFound -> config.defaultExecutableName
+            if (scanResult is GameScanResult.NotFound) {
+                // Do not overwrite an existing valid active instance when no executable is found.
+                return@runCatching existing?.takeIf { existingDir != null }
             }
+            val execRel = (scanResult as GameScanResult.Found).relativePath
             val instance = InstalledGameInstance(
                 itemId = existing?.itemId?.takeIf { it.isNotBlank() } ?: installDir.name,
                 title = existing?.title?.takeIf { it.isNotBlank() } ?: installDir.name,
