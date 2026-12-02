@@ -139,6 +139,7 @@ object GamePathValidator {
         wineExtraArgs: List<String>? = null,
         devShmDir: File = File("/dev/shm"),
         x11TmpDir: File = prootTmpDir,
+        shmDir: File? = null,
         kgslDeviceFile: File = File("/dev/kgsl-3d0")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
@@ -162,6 +163,10 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
             add("-b")
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
+            if (shmDir != null) {
+                add("-b")
+                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+            }
             if (kgslDeviceFile.exists()) {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
                 add("-b")
@@ -224,17 +229,17 @@ object GamePathValidator {
             add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
             add("-w")
             add(guestLayout.guestGameDir)
-            add(guestLayout.guestDynamicLinkerPath)
-            add("--library-path")
-            add(guestLayout.guestLinkerLibraryPath)
-            add(guestLayout.guestWineBinPath)
+            add("/bin/sh")
+            add("-c")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineBinPath} \"\$@\"")
+            add("--")
             addAll(trailingWineArgs)
         }
     }
 
     /**
      * Constructs the `proot`-wrapped command for launching headless `Xvfb :0 -screen 0 1280x720x24`
-     * sharing `<cacheDir>/x11_tmp:/tmp` and Debian glibc mini-libs with the Wine guest.
+     * sharing `<cacheDir>/x11_tmp:/tmp`, `<cacheDir>/shm:/dev/shm`, and Debian glibc mini-libs.
      */
     fun buildProotXvfbArgv(
         prootBinary: File,
@@ -242,7 +247,8 @@ object GamePathValidator {
         miniLibsDir: File,
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
         guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
-        screenSpec: String = "1280x720x24"
+        screenSpec: String = "1280x720x24",
+        shmDir: File? = null
     ): List<String> {
         val canonicalMiniRoot = miniLibsDir.canonicalFile
         val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
@@ -261,6 +267,10 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
             add("-b")
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
+            if (shmDir != null) {
+                add("-b")
+                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+            }
             for (mapping in effectiveMappings) {
                 val relSource = mapping.relativeSource.trim().trimStart('/')
                 val guestTarget = mapping.guestTarget.trim()
@@ -281,10 +291,10 @@ object GamePathValidator {
             }
             add("-w")
             add(guestLayout.guestTmpDir)
-            add(guestLayout.guestDynamicLinkerPath)
-            add("--library-path")
-            add(guestLayout.guestLinkerLibraryPath)
-            add(guestLayout.guestXvfbBinPath)
+            add("/bin/sh")
+            add("-c")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestXvfbBinPath} \"\$@\"")
+            add("--")
             add(guestLayout.guestDisplay)
             add("-screen")
             add("0")
@@ -293,6 +303,72 @@ object GamePathValidator {
             add(guestLayout.guestXkbDir)
             add("-nolisten")
             add("tcp")
+        }
+    }
+
+    /**
+     * Constructs the `proot`-wrapped `/wine/bin/wineserver -k` teardown command (never using `killall`).
+     */
+    fun buildProotWineserverKillArgv(
+        prootBinary: File,
+        wineLayout: WineRuntimeLayout,
+        prootTmpDir: File,
+        x11TmpDir: File,
+        shmDir: File?,
+        miniLibsDir: File?,
+        miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+        devShmDir: File = File("/dev/shm")
+    ): List<String> {
+        val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
+        val prootWinePrefixHost = resolveProotWinePrefixHostDir(prootTmpDir, devShmDir = devShmDir)
+        return buildList {
+            add(prootBinary.canonicalFile.absolutePath)
+            add("-0")
+            add("--link2symlink")
+            add("-r")
+            add(guestLayout.guestRoot)
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            if (shmDir != null) {
+                add("-b")
+                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+            }
+            add("-b")
+            add("$wineRootCanonical:${guestLayout.guestWineRootDir}")
+            if (miniLibsDir != null && miniLibsDir.isDirectory) {
+                val canonicalMiniRoot = miniLibsDir.canonicalFile
+                val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
+                val boundGuestTargets = HashSet<String>()
+                val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS +
+                    miniLibsBindMappings +
+                    ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
+                for (mapping in effectiveMappings) {
+                    val relSource = mapping.relativeSource.trim().trimStart('/')
+                    val guestTarget = mapping.guestTarget.trim()
+                    if (relSource.isEmpty() || !guestTarget.startsWith("/") || guestTarget in boundGuestTargets) {
+                        continue
+                    }
+                    val hostCandidate = File(canonicalMiniRoot, relSource)
+                    if (!hostCandidate.exists()) continue
+                    val canonicalHost = hostCandidate.canonicalFile
+                    if (canonicalHost.path != miniRootPrefix &&
+                        !canonicalHost.path.startsWith(miniRootPrefix + File.separatorChar)
+                    ) {
+                        continue
+                    }
+                    add("-b")
+                    add("${canonicalHost.absolutePath}:$guestTarget")
+                    boundGuestTargets += guestTarget
+                }
+            }
+            add("-b")
+            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("-w")
+            add(guestLayout.guestTmpDir)
+            add("/bin/sh")
+            add("-c")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -k")
         }
     }
 
@@ -555,6 +631,23 @@ class FexWineGameRuntimeBackend(
         } else {
             null
         }
+        val shmDir = if (useProot) {
+            try {
+                pathProvider.shmDir
+            } catch (t: Throwable) {
+                val msg = "无法创建共享内存临时目录: ${t.message}"
+                AppLogger.e(TAG, msg, t)
+                request.onLog("[ERROR] $msg")
+                return@withContext RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = msg,
+                    isPlaceholder = false
+                )
+            }
+        } else {
+            null
+        }
         val miniLibsDir = ensureMiniLibsReady(
             manifest = miniLibsManifest,
             onLog = request.onLog
@@ -643,6 +736,7 @@ class FexWineGameRuntimeBackend(
                 guestLayout = effectiveGuestLayout,
                 wineExtraArgs = probeArgs,
                 x11TmpDir = x11TmpDir!!,
+                shmDir = shmDir,
                 kgslDeviceFile = kgslDeviceFile
             )
         } else if (probeArgs != null) {
@@ -662,8 +756,13 @@ class FexWineGameRuntimeBackend(
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
 
-        val launchEnv = builtEnv.env.filterKeys { it != "LD_PRELOAD" }
+        val launchEnv = builtEnv.env.filterKeys { key ->
+            key != "LD_PRELOAD" && !(useProot && key == "LD_LIBRARY_PATH")
+        }
         try {
+            if (useProot && x11TmpDir != null) {
+                cleanStaleWineServerLockDirs(x11TmpDir, request.onLog)
+            }
             if (useProot && manageXvfb && x11TmpDir != null && miniLibsDir != null) {
                 cleanStaleX11LockFiles(x11TmpDir, request.onLog)
                 val xvfbHostBin = File(miniLibsDir, "bin/Xvfb")
@@ -673,7 +772,8 @@ class FexWineGameRuntimeBackend(
                         x11TmpDir = x11TmpDir,
                         miniLibsDir = miniLibsDir,
                         miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
-                        guestLayout = effectiveGuestLayout
+                        guestLayout = effectiveGuestLayout,
+                        shmDir = shmDir
                     )
                     request.onLog("[X11] 启动独立 Xvfb: ${GamePathValidator.formatEscapedCommandForLog(xvfbCmd)}")
                     val startedXvfb = processFactory(xvfbCmd, x11TmpDir, launchEnv)
@@ -838,6 +938,19 @@ class FexWineGameRuntimeBackend(
         } finally {
             activeProcess.compareAndSet(process, null)
             activeXvfbProcess.compareAndSet(xvfbProcess, null)
+            if (useProot && process != null && prootTmpDir != null && x11TmpDir != null) {
+                shutdownWineserverViaProot(
+                    prootBinary = prootExecs.proot!!,
+                    wineLayout = wineLayout,
+                    prootTmpDir = prootTmpDir,
+                    x11TmpDir = x11TmpDir,
+                    shmDir = shmDir,
+                    miniLibsDir = miniLibsDir,
+                    guestLayout = effectiveGuestLayout,
+                    launchEnv = launchEnv,
+                    onLog = request.onLog
+                )
+            }
             if (xvfbProcess != null) {
                 terminateProcessGracefully(xvfbProcess)
                 runCatching { xvfbProcess.inputStream.close() }
@@ -847,6 +960,7 @@ class FexWineGameRuntimeBackend(
             }
             if (x11TmpDir != null) {
                 cleanStaleX11LockFiles(x11TmpDir) {}
+                cleanStaleWineServerLockDirs(x11TmpDir) {}
             }
             try {
                 process?.inputStream?.close()
@@ -994,6 +1108,56 @@ class FexWineGameRuntimeBackend(
         }
     }
 
+    private fun cleanStaleWineServerLockDirs(x11TmpDir: File, onLog: (String) -> Unit) {
+        val entries = x11TmpDir.listFiles() ?: return
+        for (entry in entries) {
+            if (entry.name == ".wine-0" || entry.name.startsWith(".wine-")) {
+                if (entry.deleteRecursively()) {
+                    onLog("[WINE] 已清理残留 wineserver 锁目录: ${entry.name}")
+                }
+            }
+        }
+    }
+
+    private fun shutdownWineserverViaProot(
+        prootBinary: File,
+        wineLayout: WineRuntimeLayout,
+        prootTmpDir: File,
+        x11TmpDir: File,
+        shmDir: File?,
+        miniLibsDir: File?,
+        guestLayout: ProotGuestLayoutConfig,
+        launchEnv: Map<String, String>,
+        onLog: (String) -> Unit
+    ) {
+        val killCmd = GamePathValidator.buildProotWineserverKillArgv(
+            prootBinary = prootBinary,
+            wineLayout = wineLayout,
+            prootTmpDir = prootTmpDir,
+            x11TmpDir = x11TmpDir,
+            shmDir = shmDir,
+            miniLibsDir = miniLibsDir,
+            miniLibsBindMappings = guestLayout.guestLibBindMappings,
+            guestLayout = guestLayout
+        )
+        var killProc: Process? = null
+        try {
+            killProc = processFactory(killCmd, x11TmpDir, launchEnv)
+            val exited = killProc.waitFor(WINESERVER_KILL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!exited) {
+                killProc.destroyForcibly()
+            }
+            onLog("[WINE] 已通过 proot 执行 wineserver -k 清理残留服务")
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "wineserver -k cleanup warning", t)
+            killProc?.destroyForcibly()
+        } finally {
+            runCatching { killProc?.inputStream?.close() }
+            runCatching { killProc?.errorStream?.close() }
+            runCatching { killProc?.outputStream?.close() }
+        }
+    }
+
     private fun cleanStaleX11LockFiles(x11TmpDir: File, onLog: (String) -> Unit) {
         val lockFile = File(x11TmpDir, ".X0-lock")
         if (lockFile.exists() && lockFile.delete()) {
@@ -1063,6 +1227,7 @@ class FexWineGameRuntimeBackend(
         private const val MINI_LIBS_MARKER_FILE = ".mini-libs.sha256"
         private const val TAG = "AICL_FEX_WINE"
         private const val STOP_GRACE_MS = 2_000L
+        private const val WINESERVER_KILL_TIMEOUT_MS = 1_500L
         private const val STREAM_JOIN_TIMEOUT_MS = 3_000L
         private const val XVFB_READY_TIMEOUT_MS = 5_000L
         private const val XVFB_POLL_INTERVAL_MS = 50L

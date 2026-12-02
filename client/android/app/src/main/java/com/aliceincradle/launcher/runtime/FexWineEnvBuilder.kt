@@ -209,7 +209,7 @@ data class ProotGuestLayoutConfig(
     val guestWineBinPath: String = "/usr/bin/wine",
     val guestWine64BinPath: String = "/usr/bin/wine64",
     val guestWineLoaderPath: String = "/wine/bin/wine",
-    val guestWineserverBinPath: String = "/usr/bin/wineserver",
+    val guestWineserverBinPath: String = "/wine/bin/wineserver",
     val guestWineRootDir: String = "/wine",
     val guestWineShareDir: String = "/usr/share/wine",
     val guestWinePrefixDir: String = "/root/.wine",
@@ -311,8 +311,10 @@ object FexWineEnvBuilder {
         val warnings = mutableListOf<String>()
         val result = LinkedHashMap<String, String>()
         // Preserve essential parent environment keys while dropping stale/empty FEX_ROOTFS and host LD_PRELOAD.
+        // When proot is enabled, also drop LD_LIBRARY_PATH from host env so Bionic libproot.so is never polluted by glibc libs.
         for ((k, v) in baseEnv) {
             if (k == "FEX_ROOTFS" || k == "LD_PRELOAD") continue
+            if (useProot && k == "LD_LIBRARY_PATH") continue
             result[k] = v
         }
 
@@ -337,11 +339,9 @@ object FexWineEnvBuilder {
             }
             result["WINEPREFIX"] = guestLayout.guestWinePrefixDir
             result["WINELOADER"] = guestLayout.guestWineLoaderPath
+            result["WINESERVER"] = guestLayout.guestWineserverBinPath
             result["DISPLAY"] = guestLayout.guestDisplay
             result["VK_ICD_FILENAMES"] = guestLayout.guestVkIcdPath
-            if (wineLayout.wineserverBinary != null) {
-                result["WINESERVER"] = guestLayout.guestWineserverBinPath
-            }
         } else {
             result["WINEPREFIX"] = winePrefixDir.canonicalFile.absolutePath
             result["WINELOADER"] = wineLayout.wineBinary.canonicalFile.absolutePath
@@ -368,39 +368,26 @@ object FexWineEnvBuilder {
         if (pathDirs.isNotEmpty()) {
             result["PATH"] = prependPathList(pathDirs.joinToString(File.pathSeparator), result["PATH"])
         }
-        val libDirs = buildList {
-            if (useProot) {
-                add(guestLayout.guestMiniLibsDir)
-                add("${guestLayout.guestWineRootDir}/lib")
-                add("/lib")
-                add("/usr/lib")
-                if (File(wineLayout.runtimeRoot, "lib64").isDirectory) {
-                    add("${guestLayout.guestWineRootDir}/lib64")
+        // Under proot, NEVER export glibc LD_LIBRARY_PATH on the host ProcessBuilder env (protects Bionic libproot.so);
+        // instead, LD_LIBRARY_PATH is exported strictly inside the guest via `/bin/sh -c`.
+        if (!useProot) {
+            val libDirs = buildList {
+                if (miniLibsDir != null && miniLibsDir.isDirectory) {
+                    File(miniLibsDir, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                    File(miniLibsDir, "lib/pulseaudio").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
                 }
-                if (File(wineLayout.runtimeRoot, "lib/aarch64-linux-gnu").isDirectory) {
-                    add("${guestLayout.guestWineRootDir}/lib/aarch64-linux-gnu")
+                wineLayout.libDir?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                File(wineLayout.runtimeRoot, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                File(wineLayout.runtimeRoot, "lib64").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                if (wineLayout.usedNativeLibraryCarrier) {
+                    wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
                 }
-                if (File(wineLayout.runtimeRoot, "usr/lib/aarch64-linux-gnu").isDirectory) {
-                    add("${guestLayout.guestWineRootDir}/usr/lib/aarch64-linux-gnu")
-                }
-                if (miniLibsDir != null && File(miniLibsDir, "lib/pulseaudio").isDirectory) {
-                    add("${guestLayout.guestMiniLibsDir.trimEnd('/')}/pulseaudio")
-                    add("/usr/lib/pulseaudio")
-                }
+            }.distinct()
+            if (libDirs.isNotEmpty()) {
+                result["LD_LIBRARY_PATH"] = prependPathList(libDirs.joinToString(File.pathSeparator), result["LD_LIBRARY_PATH"])
             }
-            if (miniLibsDir != null && miniLibsDir.isDirectory) {
-                File(miniLibsDir, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-                File(miniLibsDir, "lib/pulseaudio").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            }
-            wineLayout.libDir?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            File(wineLayout.runtimeRoot, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            File(wineLayout.runtimeRoot, "lib64").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            if (wineLayout.usedNativeLibraryCarrier) {
-                wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            }
-        }.distinct()
-        if (libDirs.isNotEmpty()) {
-            result["LD_LIBRARY_PATH"] = prependPathList(libDirs.joinToString(File.pathSeparator), result["LD_LIBRARY_PATH"])
+        } else {
+            result.remove("LD_LIBRARY_PATH")
         }
         val dllDirs = buildList {
             if (useProot) {
@@ -435,10 +422,14 @@ object FexWineEnvBuilder {
         }
         for ((k, v) in envOverrides) {
             if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD") {
+                if (useProot && k == "LD_LIBRARY_PATH") continue
                 result[k] = v
             }
         }
         result.remove("LD_PRELOAD")
+        if (useProot) {
+            result.remove("LD_LIBRARY_PATH")
+        }
 
         // 4. Strict FEX_ROOTFS existence & non-empty validation
         val explicitFexOverride = envOverrides["FEX_ROOTFS"]?.trim()?.takeIf { it.isNotEmpty() }

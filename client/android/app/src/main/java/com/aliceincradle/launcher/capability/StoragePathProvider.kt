@@ -80,6 +80,7 @@ class StoragePathProvider(
     val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
     val prootTmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), PROOT_TMP_DIR), "ProotTmp")
     val x11TmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), X11_TMP_DIR), "X11Tmp")
+    val shmDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), SHM_DIR), "Shm")
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
@@ -243,6 +244,7 @@ class StoragePathProvider(
         const val DEPS_CACHE_DIR = "deps_cache"
         const val PROOT_TMP_DIR = "proot_tmp"
         const val X11_TMP_DIR = "x11_tmp"
+        const val SHM_DIR = "shm"
         const val PROOT_NATIVE_LIB_NAME = "libproot.so"
         const val PROOT_LOADER_NATIVE_LIB_NAME = "libproot_loader.so"
         const val PROOT_LOADER32_NATIVE_LIB_NAME = "libproot_loader32.so"

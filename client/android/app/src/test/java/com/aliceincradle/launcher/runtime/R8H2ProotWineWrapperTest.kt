@@ -75,10 +75,12 @@ class R8H2ProotWineWrapperTest {
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
-                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so") },
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so", "LD_LIBRARY_PATH" to "/stale/host/lib") },
                 processFactory = { cmd, _, env ->
-                    capturedCmd = cmd
-                    capturedEnv = env
+                    if (!cmd.any { it.contains("wineserver -k") }) {
+                        capturedCmd = cmd
+                        capturedEnv = env
+                    }
                     MockProotProcess(stdout = "wine started via proot\n", stderr = "", code = 0)
                 },
                 ioDispatcher = Dispatchers.Unconfined
@@ -103,7 +105,7 @@ class R8H2ProotWineWrapperTest {
             val rootIdx = capturedCmd.indexOf("-r")
             assertTrue(rootIdx >= 0 && capturedCmd[rootIdx + 1] == "/")
             assertTrue(capturedCmd.contains("${wineBin.canonicalPath}:/usr/bin/wine"))
-            assertTrue(capturedCmd.contains("${wineserver.canonicalPath}:/usr/bin/wineserver"))
+            assertTrue(capturedCmd.contains("${wineserver.canonicalPath}:/wine/bin/wineserver"))
             assertTrue(capturedCmd.contains("${paths.wineRuntimeDir.canonicalPath}:/wine"))
             assertFalse("Host noexec winePrefixDir must NOT be bound directly to /root/.wine",
                 capturedCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine"))
@@ -111,26 +113,30 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedCmd.contains("$expectedProotPrefixHost:/root/.wine"))
             assertTrue(capturedCmd.contains("${gameDir.canonicalPath}:/game"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
 
-            // Verify trailing explicit glibc dynamic linker + --library-path + wine + Unicode relative game executable path
-            assertFalse(capturedCmd.contains("/system/bin/linker64:/system/bin/linker64"))
-            assertEquals("/lib/ld-linux-aarch64.so.1", capturedCmd[capturedCmd.size - 5])
-            assertEquals("--library-path", capturedCmd[capturedCmd.size - 4])
-            assertEquals("/usr/lib:/usr/lib/mini-libs:/wine/lib", capturedCmd[capturedCmd.size - 3])
-            assertEquals("/usr/bin/wine", capturedCmd[capturedCmd.size - 2])
+            // Verify trailing /bin/sh -c inner LD_LIBRARY_PATH export + exec /usr/bin/wine "$@" -- <targetExe> (R8H12)
+            assertFalse(capturedCmd.contains("--library-path"))
+            assertEquals("/bin/sh", capturedCmd[capturedCmd.size - 5])
+            assertEquals("-c", capturedCmd[capturedCmd.size - 4])
+            assertEquals(
+                "export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /usr/bin/wine \"\$@\"",
+                capturedCmd[capturedCmd.size - 3]
+            )
+            assertEquals("--", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/子目录 Game/stub.exe", capturedCmd.last())
 
-            // Verify proot guest-view environment variables
+            // Verify proot guest-view environment variables (host LD_LIBRARY_PATH & LD_PRELOAD must be absent)
             assertEquals(paths.prootTmpDir.canonicalPath, capturedEnv["PROOT_TMP_DIR"])
             assertEquals(libLoader.canonicalPath, capturedEnv["PROOT_LOADER"])
             assertEquals(libLoader32.canonicalPath, capturedEnv["PROOT_LOADER_32"])
             assertEquals("/root/.wine", capturedEnv["WINEPREFIX"])
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
+            assertEquals("/wine/bin/wineserver", capturedEnv["WINESERVER"])
             assertFalse("Host LD_PRELOAD must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_PRELOAD"))
-            assertEquals("/usr/bin/wineserver", capturedEnv["WINESERVER"])
+            assertFalse("Host LD_LIBRARY_PATH must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_LIBRARY_PATH"))
             assertTrue(capturedEnv["PATH"]!!.contains("/usr/bin"))
             assertTrue(capturedEnv["PATH"]!!.contains("/wine/bin"))
-            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
             assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertFalse("FEX_ROOTFS must stay omitted when deps/fex is empty", capturedEnv.containsKey("FEX_ROOTFS"))
@@ -206,9 +212,13 @@ class R8H2ProotWineWrapperTest {
                 parentFile?.mkdirs()
                 writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/mini-libs/libvulkan_freedreno.so","api_version":"1.3.255"}}""")
             }
-            // Seed a stale libnoexec_hack.so & stale .X0-lock from an older run -> must be auto-cleaned at launch
+            // Seed a stale libnoexec_hack.so, stale .X0-lock, & stale .wine-0 dir -> must be auto-cleaned at launch
             val staleNoExec = File(miniLibDir, "libnoexec_hack.so").apply { writeText("stale-hack") }
             val staleX0Lock = File(paths.x11TmpDir, ".X0-lock").apply { writeText("99999\n") }
+            val staleWine0Dir = File(paths.x11TmpDir, ".wine-0").apply {
+                mkdirs()
+                File(this, "server-lock").writeText("stale-socket")
+            }
             val fakeKgsl = File(root, "dev_kgsl_3d0").apply { writeText("kgsl") }
 
             val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
@@ -216,21 +226,26 @@ class R8H2ProotWineWrapperTest {
 
             var capturedCmd: List<String> = emptyList()
             var capturedXvfbCmd: List<String> = emptyList()
+            var capturedWineserverKillCmd: List<String> = emptyList()
             var capturedEnv: Map<String, String> = emptyMap()
             var xvfbDestroyed = false
             val capturedLogs = mutableListOf<String>()
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
-                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so") },
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so", "LD_LIBRARY_PATH" to "/stale/host") },
                 kgslDeviceFile = fakeKgsl,
                 xvfbReadyTimeoutMs = 1_000L,
                 xvfbPollIntervalMs = 15L,
                 processFactory = { cmd, _, env ->
-                    if (cmd.contains("/usr/bin/Xvfb")) {
+                    if (cmd.any { it.contains("wineserver -k") }) {
+                        capturedWineserverKillCmd = cmd
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    } else if (cmd.any { it.contains("exec /usr/bin/Xvfb") }) {
                         capturedXvfbCmd = cmd
-                        // Simulate Xvfb creating /tmp/.X11-unix/X0 after stale .X0-lock cleanup
+                        // Simulate Xvfb creating /tmp/.X11-unix/X0 after stale .X0-lock & .wine-0 cleanup
                         assertFalse("Stale .X0-lock must be deleted before Xvfb starts", staleX0Lock.exists())
+                        assertFalse("Stale .wine-0 dir must be deleted before launch", staleWine0Dir.exists())
                         File(paths.x11TmpDir, ".X11-unix/X0").apply {
                             parentFile?.mkdirs()
                             writeText("x11-socket")
@@ -265,14 +280,18 @@ class R8H2ProotWineWrapperTest {
             val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
             assertTrue(result.success)
             assertTrue("Xvfb process must be started and destroyed on Wine exit", xvfbDestroyed)
+            assertTrue("wineserver -k cleanup must run via proot on teardown", capturedWineserverKillCmd.any { it.contains("/wine/bin/wineserver -k") })
+            assertFalse("Cleanup must NEVER invoke killall", capturedWineserverKillCmd.any { it.contains("killall") })
+            assertTrue(capturedWineserverKillCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
             assertTrue(backend.hasRequiredMiniLibsAssets(paths.miniLibsDir))
-            assertTrue(capturedXvfbCmd.contains("/usr/bin/Xvfb"))
+            assertTrue(capturedXvfbCmd.any { it.contains("exec /usr/bin/Xvfb") })
             assertTrue(capturedXvfbCmd.contains(":0"))
             assertTrue(capturedXvfbCmd.contains("1280x720x24"))
             assertTrue(capturedXvfbCmd.contains("-xkbdir"))
             assertTrue(capturedXvfbCmd.contains("/usr/share/X11/xkb"))
             assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
+            assertTrue(capturedXvfbCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
             assertTrue(capturedXvfbCmd.contains("${x11ShareDir.canonicalPath}:/usr/share/X11"))
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
@@ -286,9 +305,11 @@ class R8H2ProotWineWrapperTest {
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
             assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
-            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
+            assertEquals("/wine/bin/wineserver", capturedEnv["WINESERVER"])
+            assertFalse("Host LD_LIBRARY_PATH must be absent when proot is enabled", capturedEnv.containsKey("LD_LIBRARY_PATH"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
+            assertTrue(capturedCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
             assertTrue(capturedCmd.contains("${x11ShareDir.canonicalPath}:/usr/share/X11"))
             assertTrue(capturedCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedCmd.contains("${shBin.canonicalPath}:/bin/sh"))
@@ -305,10 +326,13 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedCmd.contains("${icdJson.canonicalPath}:/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"))
             assertFalse("Host LD_PRELOAD must never be set in proot env", capturedEnv.containsKey("LD_PRELOAD"))
             assertFalse("Stale libnoexec_hack.so must be cleaned automatically at runtime", staleNoExec.exists())
-            assertEquals("/lib/ld-linux-aarch64.so.1", capturedCmd[capturedCmd.size - 5])
-            assertEquals("--library-path", capturedCmd[capturedCmd.size - 4])
-            assertEquals("/usr/lib:/usr/lib/mini-libs:/wine/lib", capturedCmd[capturedCmd.size - 3])
-            assertEquals("/usr/bin/wine", capturedCmd[capturedCmd.size - 2])
+            assertEquals("/bin/sh", capturedCmd[capturedCmd.size - 5])
+            assertEquals("-c", capturedCmd[capturedCmd.size - 4])
+            assertEquals(
+                "export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /usr/bin/wine \"\$@\"",
+                capturedCmd[capturedCmd.size - 3]
+            )
+            assertEquals("--", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/stub.exe", capturedCmd.last())
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] wine: Unhandled Exception 0xc0000005 at 0x00007ff0" })
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] segfault in unityplayer.dll" })
@@ -343,7 +367,7 @@ class R8H2ProotWineWrapperTest {
                 xvfbReadyTimeoutMs = 500L,
                 xvfbPollIntervalMs = 10L,
                 processFactory = { cmd, _, _ ->
-                    if (cmd.contains("/usr/bin/Xvfb")) {
+                    if (cmd.any { it.contains("exec /usr/bin/Xvfb") }) {
                         MockProotProcess(
                             stdout = "",
                             stderr = "XKB: Failed to compile keymap\n",
@@ -372,7 +396,7 @@ class R8H2ProotWineWrapperTest {
                 xvfbReadyTimeoutMs = 80L,
                 xvfbPollIntervalMs = 15L,
                 processFactory = { cmd, _, _ ->
-                    if (cmd.contains("/usr/bin/Xvfb")) {
+                    if (cmd.any { it.contains("exec /usr/bin/Xvfb") }) {
                         object : Process() {
                             private val out = ByteArrayInputStream(ByteArray(0))
                             private val err = ByteArrayInputStream("Xvfb hung\n".toByteArray(StandardCharsets.UTF_8))
@@ -409,7 +433,9 @@ class R8H2ProotWineWrapperTest {
                 baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
                 manageXvfb = false,
                 processFactory = { cmd, _, _ ->
-                    probeCmd = cmd
+                    if (!cmd.any { it.contains("wineserver -k") }) {
+                        probeCmd = cmd
+                    }
                     MockProotProcess(
                         stdout = "AICL_WINE_CMD_PROBE_OK\nMicrosoft Windows 10.0.19043\n",
                         stderr = "0024:err:module:import_dll Library foo.dll not found\n",
@@ -427,7 +453,7 @@ class R8H2ProotWineWrapperTest {
                 )
             )
             assertTrue(probeRes.success)
-            assertEquals("/usr/bin/wine", probeCmd[probeCmd.size - 4])
+            assertEquals("--", probeCmd[probeCmd.size - 4])
             assertEquals("cmd", probeCmd[probeCmd.size - 3])
             assertEquals("/c", probeCmd[probeCmd.size - 2])
             assertTrue(probeCmd.last().contains("AICL_WINE_CMD_PROBE_OK"))
