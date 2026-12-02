@@ -49,9 +49,8 @@ data class FexWineRuntimeConfig(
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
         const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+seh,+relay"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all"
         val LEGACY_DEFAULT_WINE_DEBUG_VALUES: Set<String> = setOf(
-            "err+all,fixme-all",
             "err+all,fixme-all,+server,+msg",
             "err+all,fixme-all,+x11drv",
             "err+all,fixme-all,+x11drv,+loaddll",
@@ -59,7 +58,8 @@ data class FexWineRuntimeConfig(
             "err+all,fixme-all,+winstation,+win",
             "err+all,fixme-all,+winstation",
             "err+all,fixme-all,+seh,+loaddll",
-            "err+all,fixme-all,+seh,+sysparams,+driver,+winstation"
+            "err+all,fixme-all,+seh,+sysparams,+driver,+winstation",
+            "err+all,fixme-all,+seh,+relay"
         )
 
         fun isLegacyDefaultWineDebug(raw: String?): Boolean {
@@ -145,7 +145,7 @@ data class ProotBindMapping(
 
 data class MiniLibsManifest(
     val schemaVersion: Int = 3,
-    val miniLibsVersion: String = "r8h11-xvfb-xkb-gnutls-trixie",
+    val miniLibsVersion: String = "r8h27-fontconfig-egl-trixie",
     val archiveAssetPath: String = StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH,
     val archiveSha256: String = "",
     val guestMiniLibsDir: String = ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR,
@@ -195,9 +195,9 @@ data class MiniLibsManifest(
             }
             MiniLibsManifest(
                 schemaVersion = root.optInt("schemaVersion", 3),
-                miniLibsVersion = root.optString("miniLibsVersion", "r8h11-xvfb-xkb-gnutls-trixie")
+                miniLibsVersion = root.optString("miniLibsVersion", "r8h27-fontconfig-egl-trixie")
                     .trim()
-                    .ifEmpty { "r8h11-xvfb-xkb-gnutls-trixie" },
+                    .ifEmpty { "r8h27-fontconfig-egl-trixie" },
                 archiveAssetPath = root.optString("archiveAssetPath", StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH)
                     .trim()
                     .ifEmpty { StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH },
@@ -280,6 +280,7 @@ data class ProotGuestLayoutConfig(
             ProotBindMapping(relativeSource = "bin/xkbcomp", guestTarget = "/usr/bin/xkbcomp", category = "x11"),
             ProotBindMapping(relativeSource = "bin/sh", guestTarget = "/bin/sh", category = "x11"),
             ProotBindMapping(relativeSource = "share/X11", guestTarget = "/usr/share/X11", category = "x11"),
+            ProotBindMapping(relativeSource = "etc/fonts/fonts.conf", guestTarget = "/etc/fonts/fonts.conf", category = "fonts"),
             ProotBindMapping(
                 relativeSource = "share/vulkan/icd.d/freedreno_icd.aarch64.json",
                 guestTarget = DEFAULT_GUEST_VK_ICD_PATH,

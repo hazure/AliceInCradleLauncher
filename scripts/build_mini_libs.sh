@@ -61,6 +61,8 @@ SEED_PACKAGES = [
     "x11-xkb-utils",
     "dash",
     "libgnutls30",
+    "libfontconfig1",
+    "libegl1",
     # Direct Turnip KGSL runtime deps (resolved cleanly alongside readelf closure)
     "libwayland-client0",
     "libx11-xcb1",
@@ -133,6 +135,8 @@ SONAME_PKG_HINTS = {
     "libunistring.so.5": "libunistring5",
     "libtasn1.so.6": "libtasn1-6",
     "libxkbfile.so.1": "libxkbfile1",
+    "libfontconfig.so.1": "libfontconfig1",
+    "libEGL.so.1": "libegl1",
 }
 
 def sha256_file(path: str) -> str:
@@ -445,6 +449,8 @@ try:
         "libxshmfence.so.1",
         "libdrm.so.2",
         "libgnutls.so.30",
+        "libfontconfig.so.1",
+        "libEGL.so.1",
     ]
 
     queue = collections.deque(seed_sonames)
@@ -521,6 +527,20 @@ try:
     if audit_missing:
         raise RuntimeError(f"readelf -d audit failed; missing deps: {audit_missing}")
 
+    # Create minimal valid /etc/fonts/fonts.conf so libfontconfig.so.1 initializes cleanly inside proot
+    fonts_conf_dir = os.path.join(stage_dir, "etc", "fonts")
+    os.makedirs(fonts_conf_dir, exist_ok=True)
+    with open(os.path.join(fonts_conf_dir, "fonts.conf"), "w", encoding="utf-8") as f:
+        f.write(
+            '<?xml version="1.0"?>\n'
+            '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
+            "<fontconfig>\n"
+            "  <dir>/usr/share/fonts</dir>\n"
+            "  <dir>/system/fonts</dir>\n"
+            "  <cachedir>/tmp/fontconfig</cachedir>\n"
+            "</fontconfig>\n"
+        )
+
     # Create deterministic mini-libs.tar.gz atomically
     tmp_archive = archive_path + ".tmp"
     with tarfile.open(tmp_archive, "w:gz") as tar:
@@ -560,12 +580,13 @@ try:
         {"relativeSource": "bin/xkbcomp", "guestTarget": "/usr/bin/xkbcomp", "category": "x11"},
         {"relativeSource": "bin/sh", "guestTarget": "/bin/sh", "category": "x11"},
         {"relativeSource": "share/X11", "guestTarget": "/usr/share/X11", "category": "x11"},
+        {"relativeSource": "etc/fonts/fonts.conf", "guestTarget": "/etc/fonts/fonts.conf", "category": "fonts"},
         {"relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json", "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", "category": "vulkan"},
     ]
 
     manifest = {
         "schemaVersion": 3,
-        "miniLibsVersion": "r8h11-xvfb-xkb-gnutls-trixie",
+        "miniLibsVersion": "r8h27-fontconfig-egl-trixie",
         "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
         "downloadUrl": release_url,
         "mirrors": [

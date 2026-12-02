@@ -214,6 +214,11 @@ class R8H2ProotWineWrapperTest {
             val libM = File(miniLibDir, "libm.so.6").apply { writeText("elf-libm") }
             File(miniLibDir, "libvulkan_freedreno.so").writeText("elf-turnip")
             File(miniLibDir, "libgnutls.so.30").writeText("elf-gnutls")
+            File(miniLibDir, "libfontconfig.so.1").writeText("elf-fontconfig")
+            val fontsConf = File(paths.miniLibsDir, "etc/fonts/fonts.conf").apply {
+                parentFile?.mkdirs()
+                writeText("<fontconfig/>")
+            }
             val xvfbBin = File(paths.miniLibsDir, "bin/Xvfb").apply {
                 parentFile?.mkdirs()
                 writeText("elf-xvfb")
@@ -369,12 +374,8 @@ class R8H2ProotWineWrapperTest {
                         assertFalse("DXVK must be mounted AFTER wineboot -u completes", File(unifiedPrefixDir, "drive_c/windows/system32/d3d11.dll").exists())
                         File(unifiedPrefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n")
                         val bootStderr = buildString {
-                            repeat(35) { idx ->
-                                append("0024:trace:relay:pre_relay_$idx\n")
-                            }
-                            append("0024:trace:seh:handle_syscall_fault code=c0000005 addr=0x0\n")
-                            repeat(25) { idx ->
-                                append("0024:trace:seh:post_seh_$idx\n")
+                            repeat(90) { idx ->
+                                append("0024:fixme:font:sample line=$idx\n")
                             }
                         }
                         MockProotProcess(
@@ -415,17 +416,11 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
             assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p") })
             assertFalse("Foreground wineserver must NOT pass -d1 flag (R8H24)", capturedWineserverDebugCmd.any { it.contains("-d1") })
-            assertFalse("Evicted pre_relay_9 must NOT be printed", capturedLogs.any { it.contains("pre_relay_9") })
-            assertFalse("Post-cap post_seh_15 must NOT be printed", capturedLogs.any { it.contains("post_seh_15") })
-            val winebootErrLines = capturedLogs.filter { it.startsWith("[WINEBOOT][ERR] ") }
-            assertEquals("Fault window must replay 25 pre-fault + 1 fault + 15 post-fault = 41 stderr lines", 41, winebootErrLines.size)
-            assertEquals("[WINEBOOT][ERR] 0024:trace:relay:pre_relay_10", winebootErrLines.first())
-            assertEquals("[WINEBOOT][ERR] 0024:trace:seh:handle_syscall_fault code=c0000005 addr=0x0", winebootErrLines[25])
-            assertEquals("[WINEBOOT][ERR] 0024:trace:seh:post_seh_14", winebootErrLines.last())
-            assertTrue(capturedLogs.any { it.contains("[WINEBOOT] 命中首次 handle_syscall_fault") })
-            assertTrue(capturedLogs.any { it.contains("[WARN] [WINEBOOT] 首次 handle_syscall_fault 前后窗口日志抓取完毕") })
+            val winebootOutErrLines = capturedLogs.filter { it.startsWith("[WINEBOOT][OUT] ") || it.startsWith("[WINEBOOT][ERR] ") }
+            assertEquals("wineboot log stream must print first 80 lines and cap thereafter", 80, winebootOutErrLines.size)
+            assertTrue(capturedLogs.any { it.contains("[WARN] [WINEBOOT]") && it.contains("80 行") })
             assertTrue(capturedLogs.any { it.contains("[WINEPREFIX] 根目录文件列表") && it.contains("system.reg") })
-            assertEquals("wineboot timeout must be relaxed to 25000ms (R8H26)", 25_000L, FexWineGameRuntimeBackend.WINEBOOT_INIT_TIMEOUT_MS)
+            assertEquals("wineboot timeout must be 60000ms (R8H27)", 60_000L, FexWineGameRuntimeBackend.WINEBOOT_INIT_TIMEOUT_MS)
             assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
             assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
             val wbWorkDirIdx = capturedWinebootCmd.indexOf("-w")
@@ -474,13 +469,14 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
-            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+seh,+relay") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
+            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all,+seh,+relay", capturedEnv["WINEDEBUG"])
-            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H26 default
+            assertEquals("err+all,fixme-all", capturedEnv["WINEDEBUG"])
+            assertTrue(capturedCmd.contains("${fontsConf.canonicalPath}:/etc/fonts/fonts.conf"))
+            // Verify stale legacy WINEDEBUG from SettingsManager auto-migrates to R8H27 clean default
             val staleSettingsMgr = com.aliceincradle.launcher.data.SettingsManager(prefs = null).apply {
-                putEnvVar("WINEDEBUG", "err+all,fixme-all,+seh,+sysparams,+driver,+winstation")
+                putEnvVar("WINEDEBUG", "err+all,fixme-all,+seh,+relay")
             }
             val builtWithStaleSettings = FexWineEnvBuilder.build(
                 wineLayout = WineRuntimeLayout(
@@ -500,7 +496,7 @@ class R8H2ProotWineWrapperTest {
                 baseEnv = emptyMap(),
                 settingsManager = staleSettingsMgr
             )
-            assertEquals("err+all,fixme-all,+seh,+relay", builtWithStaleSettings.env["WINEDEBUG"])
+            assertEquals("err+all,fixme-all", builtWithStaleSettings.env["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])

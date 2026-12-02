@@ -1,14 +1,14 @@
 {
   "schemaVersion": 3,
-  "miniLibsVersion": "r8h11-xvfb-xkb-gnutls-trixie",
+  "miniLibsVersion": "r8h27-fontconfig-egl-trixie",
   "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
   "downloadUrl": "https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
   "mirrors": [
     "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
     "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz"
   ],
-  "archiveSha256": "c0ce43b33f340386734a6f2069f6c224271ca1adc94e71784465eb71b5979d86",
-  "archiveSizeBytes": 14136855,
+  "archiveSha256": "c35583338d10ab96362428509abf210ea0d8f5ad6a7192995bd4ffe40e60b87f",
+  "archiveSizeBytes": 14323529,
   "guestMiniLibsDir": "/usr/lib/mini-libs",
   "guestVkIcdPath": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
   "guestXvfbBinPath": "/usr/bin/Xvfb",
@@ -62,6 +62,11 @@
       "sha256": "b535506630bb6a9a616bc07caf3b29915f980d8c3437852fb96ea64fb1a8a3f8"
     },
     {
+      "package": "libegl1",
+      "version": "1.7.0-1+b2",
+      "sha256": "b663ad1777df7ed8e320f897bbf678c2baef67f5458fe4a43195ac9b444c7afb"
+    },
+    {
       "package": "libexpat1",
       "version": "2.9.0-1~deb13u1",
       "sha256": "d9e1c50fcdad079fe16d77f1578adcc763be1bf7f2da7fa8adca7010b0c84c83"
@@ -70,6 +75,11 @@
       "package": "libffi8",
       "version": "3.4.8-2",
       "sha256": "d84a783b818f2386627604e64b793eb4ac5bb9ea1ba321a194a1c9c82fe09a01"
+    },
+    {
+      "package": "libfontconfig1",
+      "version": "2.15.0-2.3",
+      "sha256": "872781cf62926b68c34a4302a3caae334ff8d4d83a2b2477f8fb454460aadc99"
     },
     {
       "package": "libfontenc1",
@@ -419,6 +429,11 @@
       "category": "x11"
     },
     {
+      "relativeSource": "etc/fonts/fonts.conf",
+      "guestTarget": "/etc/fonts/fonts.conf",
+      "category": "fonts"
+    },
+    {
       "relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json",
       "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
       "category": "vulkan"
@@ -538,6 +553,18 @@
       "sha256": "7a9ee1e1a208b3721b1cacc5c68beb8f03c588cc270da5842af0c2de368d5354",
       "needed": [
         "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libEGL.so.1",
+      "relativePath": "lib/libEGL.so.1",
+      "category": "graphics",
+      "sizeBytes": 133664,
+      "sha256": "40c8eb369e48dd97017e504c6adf5e3ec7f9647c3f11625df4b55f73370ff3d9",
+      "needed": [
+        "libGLdispatch.so.0",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
       ]
     },
     {
@@ -780,6 +807,19 @@
       "sizeBytes": 68088,
       "sha256": "f0527ef7efeaf85fc2f5855d68fddb63bf7b3b90f1228c6b49fb6020b0dca490",
       "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libfontconfig.so.1",
+      "relativePath": "lib/libfontconfig.so.1",
+      "category": "graphics",
+      "sizeBytes": 329664,
+      "sha256": "6a9db1b9262267a0c291de43c0e827263fed8d3f39138d1d7853d2a8d45ba8ad",
+      "needed": [
+        "libfreetype.so.6",
+        "libexpat.so.1",
         "libc.so.6",
         "ld-linux-aarch64.so.1"
       ]
