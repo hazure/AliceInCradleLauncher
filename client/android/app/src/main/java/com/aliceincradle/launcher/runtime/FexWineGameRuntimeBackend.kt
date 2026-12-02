@@ -369,7 +369,7 @@ object GamePathValidator {
     }
 
     /**
-     * Constructs the `proot`-wrapped foreground `wineserver -f -p -d1` command
+     * Constructs the `proot`-wrapped foreground `wineserver -f -p` command
      * reusing the exact same bind mount table as Wine (`/tmp`, `/var/lib/xkb`, `/dev/shm`,
      * `/dev/kgsl-3d0`, `/wine`, `mini-libs`, `/root/.wine`, `/game`).
      */
@@ -463,7 +463,7 @@ object GamePathValidator {
             add(guestLayout.guestGameDir)
             add("/bin/sh")
             add("-c")
-            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -f -p -d1")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -f -p")
         }
     }
 
@@ -940,23 +940,14 @@ class FexWineGameRuntimeBackend(
                     guestLayout = effectiveGuestLayout,
                     kgslDeviceFile = kgslDeviceFile
                 )
-                request.onLog("[WINESERVER] 启动前台调试服务 (-d1 低频白名单过滤): ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
+                request.onLog("[WINESERVER] 启动前台服务: ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
                 val startedWineserver = processFactory(wineserverCmd, x11TmpDir, launchEnv)
                 wineserverProcess = startedWineserver
                 activeWineserverProcess.set(startedWineserver)
-                val wineserverFilteredLogCount = AtomicInteger(0)
                 val handleWineserverLine: (String) -> Unit = { line ->
                     synchronized(wineserverDiagLines) {
                         if (wineserverDiagLines.size < 40) {
                             wineserverDiagLines.add(line)
-                        }
-                    }
-                    if (isTrackedWineserverDiagLine(line)) {
-                        val logged = wineserverFilteredLogCount.incrementAndGet()
-                        if (logged <= MAX_WINESERVER_DIAG_LOG_LINES) {
-                            request.onLog("[WINESERVER] $line")
-                        } else if (logged == MAX_WINESERVER_DIAG_LOG_LINES + 1) {
-                            request.onLog("[WARN] [WINESERVER] 低频白名单诊断日志已达到 $MAX_WINESERVER_DIAG_LOG_LINES 条上限，后续匹配行已限流防刷屏")
                         }
                     }
                 }
@@ -1319,6 +1310,15 @@ class FexWineGameRuntimeBackend(
         var bootOutThread: Thread? = null
         var bootErrThread: Thread? = null
         val bootErrLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bootLoggedLines = AtomicInteger(0)
+        val emitBootLine: (String, String) -> Unit = { prefix, line ->
+            val count = bootLoggedLines.incrementAndGet()
+            if (count <= MAX_WINEBOOT_LOG_LINES) {
+                onLog("$prefix $line")
+            } else if (count == MAX_WINEBOOT_LOG_LINES + 1) {
+                onLog("[WARN] [WINEBOOT] 日志已超过 $MAX_WINEBOOT_LOG_LINES 行，后续输出已限流防刷屏")
+            }
+        }
         try {
             bootProc = processFactory(winebootCmd, winePrefixDir, winebootEnv)
             val proc = bootProc
@@ -1327,7 +1327,7 @@ class FexWineGameRuntimeBackend(
                     BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
-                            onLog("[WINEBOOT][OUT] $line")
+                            emitBootLine("[WINEBOOT][OUT]", line)
                             line = reader.readLine()
                         }
                     }
@@ -1338,7 +1338,6 @@ class FexWineGameRuntimeBackend(
                 isDaemon = true
                 start()
             }
-            val bootSpamCount = AtomicInteger(0)
             bootErrThread = Thread({
                 try {
                     BufferedReader(InputStreamReader(proc.errorStream, StandardCharsets.UTF_8)).use { reader ->
@@ -1347,16 +1346,7 @@ class FexWineGameRuntimeBackend(
                             synchronized(bootErrLines) {
                                 if (bootErrLines.size < 20) bootErrLines.add(line)
                             }
-                            if (isDesktopQueueSpamLine(line)) {
-                                val count = bootSpamCount.incrementAndGet()
-                                if (count <= MAX_DESKTOP_QUEUE_SPAM_LINES) {
-                                    onLog("[WINEBOOT][ERR] $line")
-                                } else if (count == MAX_DESKTOP_QUEUE_SPAM_LINES + 1) {
-                                    onLog("[WARN] [WINEBOOT] get_server_queue_handle/get_desktop_window 重复刷屏已超过 $MAX_DESKTOP_QUEUE_SPAM_LINES 条，后续同类日志已限流")
-                                }
-                            } else {
-                                onLog("[WINEBOOT][ERR] $line")
-                            }
+                            emitBootLine("[WINEBOOT][ERR]", line)
                             line = reader.readLine()
                         }
                     }
@@ -1370,10 +1360,12 @@ class FexWineGameRuntimeBackend(
             val finished = proc.waitFor(winebootTimeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 terminateProcessGracefully(proc)
+                logWinePrefixRootListing(winePrefixDir, onLog)
                 return "WINEPREFIX 初始化失败: wineboot -u 超时 (${winebootTimeoutMs}ms)"
             }
             bootOutThread.join(500L)
             bootErrThread.join(500L)
+            logWinePrefixRootListing(winePrefixDir, onLog)
             val exitCode = proc.exitValue()
             val system32Ready = hasGeneratedSystem32Dir(winePrefixDir)
             if (exitCode == 0 && system32Ready) {
@@ -1402,6 +1394,12 @@ class FexWineGameRuntimeBackend(
             bootOutThread?.join(300L)
             bootErrThread?.join(300L)
         }
+    }
+
+    private fun logWinePrefixRootListing(prefixDir: File, onLog: (String) -> Unit) {
+        val names = prefixDir.listFiles()?.map { it.name }?.sorted().orEmpty()
+        val formatted = if (names.isEmpty()) "<empty>" else names.joinToString(", ")
+        onLog("[WINEPREFIX] 根目录文件列表 (${names.size}): $formatted")
     }
 
     private fun hasGeneratedSystem32Dir(prefixDir: File): Boolean {
@@ -1723,33 +1721,7 @@ class FexWineGameRuntimeBackend(
         const val MAX_TRACE_SERVER_MSG_LINES = 60
         const val MAX_PRIORITY_DIAG_LINES = 50
         const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
-        const val MAX_WINESERVER_DIAG_LOG_LINES = 100
-
-        val WINESERVER_DIAG_KEYWORDS: List<String> = listOf(
-            "open_directory",
-            "create_directory",
-            "open_symlink",
-            "create_symlink",
-            "create_winstation",
-            "open_winstation",
-            "create_desktop",
-            "open_desktop",
-            "set_process_winstation",
-            "set_thread_desktop",
-            "init_first_thread"
-        )
-
-        val WINESERVER_EXCLUDED_KEYWORDS: List<String> = listOf(
-            "new_process(",
-            "get_startup_info("
-        )
-
-        internal fun isTrackedWineserverDiagLine(line: String): Boolean {
-            if (WINESERVER_EXCLUDED_KEYWORDS.any { excluded -> line.contains(excluded, ignoreCase = true) }) {
-                return false
-            }
-            return WINESERVER_DIAG_KEYWORDS.any { keyword -> line.contains(keyword, ignoreCase = true) }
-        }
+        const val MAX_WINEBOOT_LOG_LINES = 120
 
         internal fun isDesktopQueueSpamLine(line: String): Boolean =
             line.contains("get_server_queue_handle", ignoreCase = true) ||
