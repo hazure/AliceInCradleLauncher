@@ -940,18 +940,25 @@ class FexWineGameRuntimeBackend(
                     guestLayout = effectiveGuestLayout,
                     kgslDeviceFile = kgslDeviceFile
                 )
-                request.onLog("[WINESERVER] 启动前台调试服务 (-d1 线程前置环形缓冲抓取): ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
+                request.onLog("[WINESERVER] 启动前台调试服务 (-d1 低频白名单过滤): ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
                 val startedWineserver = processFactory(wineserverCmd, x11TmpDir, launchEnv)
                 wineserverProcess = startedWineserver
                 activeWineserverProcess.set(startedWineserver)
-                val windowCapture = WineserverInitWindowCapture(ringBufferCapacity = MAX_WINESERVER_RINGBUF_LINES)
+                val wineserverFilteredLogCount = AtomicInteger(0)
                 val handleWineserverLine: (String) -> Unit = { line ->
                     synchronized(wineserverDiagLines) {
                         if (wineserverDiagLines.size < 40) {
                             wineserverDiagLines.add(line)
                         }
                     }
-                    windowCapture.onLine(line, request.onLog)
+                    if (isTrackedWineserverDiagLine(line)) {
+                        val logged = wineserverFilteredLogCount.incrementAndGet()
+                        if (logged <= MAX_WINESERVER_DIAG_LOG_LINES) {
+                            request.onLog("[WINESERVER] $line")
+                        } else if (logged == MAX_WINESERVER_DIAG_LOG_LINES + 1) {
+                            request.onLog("[WARN] [WINESERVER] 低频白名单诊断日志已达到 $MAX_WINESERVER_DIAG_LOG_LINES 条上限，后续匹配行已限流防刷屏")
+                        }
+                    }
                 }
                 wineserverStdoutThread = Thread({
                     try {
@@ -1716,55 +1723,32 @@ class FexWineGameRuntimeBackend(
         const val MAX_TRACE_SERVER_MSG_LINES = 60
         const val MAX_PRIORITY_DIAG_LINES = 50
         const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
-        const val MAX_WINESERVER_RINGBUF_LINES = 50
-        const val WINESERVER_WINDOW_TRIGGER = "get_process_winstation("
+        const val MAX_WINESERVER_DIAG_LOG_LINES = 100
+
+        val WINESERVER_DIAG_KEYWORDS: List<String> = listOf(
+            "open_directory",
+            "create_directory",
+            "open_symlink",
+            "create_symlink",
+            "create_winstation",
+            "open_winstation",
+            "create_desktop",
+            "open_desktop",
+            "set_process_winstation",
+            "set_thread_desktop",
+            "init_first_thread"
+        )
 
         val WINESERVER_EXCLUDED_KEYWORDS: List<String> = listOf(
             "new_process(",
             "get_startup_info("
         )
 
-        private val WINESERVER_THREAD_PREFIX_REGEX = Regex("^\\s*([0-9a-fA-F]+:)")
-
-        internal fun extractWineserverThreadPrefix(line: String): String? =
-            WINESERVER_THREAD_PREFIX_REGEX.find(line)?.groupValues?.getOrNull(1)
-
-        internal class WineserverInitWindowCapture(
-            private val ringBufferCapacity: Int = MAX_WINESERVER_RINGBUF_LINES,
-            private val triggerToken: String = WINESERVER_WINDOW_TRIGGER
-        ) {
-            private val perThreadRingBuffers = HashMap<String, ArrayDeque<String>>()
-            private var completed: Boolean = false
-
-            @Synchronized
-            fun onLine(line: String, emit: (String) -> Unit) {
-                if (completed) return
-                if (WINESERVER_EXCLUDED_KEYWORDS.any { excluded -> line.contains(excluded, ignoreCase = true) }) {
-                    return
-                }
-                val rawPrefix = extractWineserverThreadPrefix(line) ?: return
-                val normalizedKey = rawPrefix.lowercase(java.util.Locale.ROOT)
-                if (line.contains(triggerToken, ignoreCase = true)) {
-                    val history = perThreadRingBuffers[normalizedKey]
-                    val historyCount = history?.size ?: 0
-                    emit("[WINESERVER] 命中触发线程 $rawPrefix，回放此前缓存的 $historyCount 条请求/返回及当前触发行")
-                    if (history != null) {
-                        for (buffered in history) {
-                            emit("[WINESERVER] $buffered")
-                        }
-                    }
-                    emit("[WINESERVER] $line")
-                    perThreadRingBuffers.clear()
-                    completed = true
-                    emit("[WARN] [WINESERVER] 线程 $rawPrefix 前置环形缓冲回放完毕，已立即停止后续 wineserver 日志打印防刷屏")
-                    return
-                }
-                val deque = perThreadRingBuffers.getOrPut(normalizedKey) { ArrayDeque(ringBufferCapacity) }
-                if (deque.size >= ringBufferCapacity) {
-                    deque.removeFirst()
-                }
-                deque.addLast(line)
+        internal fun isTrackedWineserverDiagLine(line: String): Boolean {
+            if (WINESERVER_EXCLUDED_KEYWORDS.any { excluded -> line.contains(excluded, ignoreCase = true) }) {
+                return false
             }
+            return WINESERVER_DIAG_KEYWORDS.any { keyword -> line.contains(keyword, ignoreCase = true) }
         }
 
         internal fun isDesktopQueueSpamLine(line: String): Boolean =

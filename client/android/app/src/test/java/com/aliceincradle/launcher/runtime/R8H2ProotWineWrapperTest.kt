@@ -347,23 +347,29 @@ class R8H2ProotWineWrapperTest {
                             writeText("wineserver-socket")
                         }
                         val wsStderrPayload = buildString {
-                            // Unrelated threads buffered separately (must never be dumped when 002c: triggers)
                             append("0020: *fd* created\n")
-                            append("0030: open_directory() = 0\n")
-                            // 60 pre-trigger lines on 002c: (ring buffer cap=50 -> pre_step_0..9 evicted, pre_step_10..59 kept)
-                            repeat(60) { idx ->
-                                append("002c: pre_step_$idx() = 0\n")
-                                if (idx == 30) {
-                                    // Excluded huge-env lines on 002c: (must be skipped from ring buffer)
-                                    append("002c: new_process( desktop=L\"WinSta0\\\\Default\" ) = 0\n")
-                                    append("002c: get_startup_info( desktop=L\"WinSta0\\\\Default\" ) = 0\n")
+                            append("0024: new_process( open_directory ) = 0\n")
+                            append("0024: get_startup_info( init_first_thread ) = 0\n")
+                            append("0024: open_key() = OBJECT_NAME_NOT_FOUND\n")
+                            append("0024: get_process_winstation() = 0\n")
+                            val samples = listOf(
+                                "002c: open_directory() = 0",
+                                "002c: create_directory() = 0",
+                                "002c: open_symlink() = 0",
+                                "002c: create_symlink() = 0",
+                                "002c: create_winstation() = 0",
+                                "002c: open_winstation() = 0",
+                                "002c: create_desktop() = 0",
+                                "002c: open_desktop() = 0",
+                                "002c: set_process_winstation() = 0",
+                                "002c: set_thread_desktop() = 0",
+                                "002c: init_first_thread() = 0"
+                            )
+                            repeat(10) { idx ->
+                                for (s in samples) {
+                                    append("$s #$idx\n")
                                 }
                             }
-                            // Trigger line for thread 002c:
-                            append("002c: get_process_winstation( ) = 0\n")
-                            // Post-trigger lines (must stop printing immediately)
-                            append("002c: post_step_0() = 0\n")
-                            append("0038: get_process_winstation( ) = 0\n")
                         }
                         object : Process() {
                             private val out = ByteArrayInputStream("wineserver: starting\n".toByteArray(StandardCharsets.UTF_8))
@@ -420,22 +426,16 @@ class R8H2ProotWineWrapperTest {
             assertTrue(paths.shmDir.isDirectory)
             assertTrue(capturedLogs.any { it.contains("[SHM]") && it.contains("0777") })
             assertFalse("Non-matching wineserver stdout must NOT spam logs", capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
-            assertFalse("Evicted pre_step_0..9 must NOT be printed", capturedLogs.any { it.contains("pre_step_9()") })
-            assertFalse("new_process( on tracked thread must be excluded", capturedLogs.any { it.contains("new_process(") })
-            assertFalse("get_startup_info( on tracked thread must be excluded", capturedLogs.any { it.contains("get_startup_info(") })
-            assertFalse("Other thread 0030: lines must NOT be dumped", capturedLogs.any { it.contains("0030: open_directory()") })
-            assertFalse("Post-trigger lines on 002c: must NOT be printed", capturedLogs.any { it.contains("post_step_0()") })
-            assertFalse("Post-completion thread 0038: must NOT re-trigger capture", capturedLogs.any { it.contains("0038: get_process_winstation(") })
+            assertFalse("new_process( must be excluded even with open_directory", capturedLogs.any { it.contains("new_process(") })
+            assertFalse("get_startup_info( must be excluded even with init_first_thread", capturedLogs.any { it.contains("get_startup_info(") })
+            assertFalse("Unlisted open_key() must be excluded", capturedLogs.any { it.contains("open_key()") })
+            assertFalse("Unlisted get_process_winstation() must be excluded", capturedLogs.any { it.contains("get_process_winstation()") })
             val trackedWsLines = capturedLogs.filter { it.startsWith("[WINESERVER] 002c:") }
-            assertEquals("Ring buffer must replay 50 pre-trigger lines + 1 trigger line = 51 lines", 51, trackedWsLines.size)
-            assertEquals("[WINESERVER] 002c: pre_step_10() = 0", trackedWsLines.first())
-            assertEquals("[WINESERVER] 002c: pre_step_59() = 0", trackedWsLines[49])
-            assertEquals("[WINESERVER] 002c: get_process_winstation( ) = 0", trackedWsLines.last())
-            assertTrue(capturedLogs.any { it.contains("[WINESERVER] 命中触发线程 002c:") && it.contains("50 条") })
-            assertTrue(capturedLogs.any { it.contains("[WARN] [WINESERVER] 线程 002c: 前置环形缓冲回放完毕") })
+            assertEquals("Low-frequency whitelist wineserver lines must be capped at 100", 100, trackedWsLines.size)
+            assertTrue(capturedLogs.any { it.contains("[WARN] [WINESERVER]") && it.contains("100 条上限") })
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
             assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p -d1") })
-            assertEquals("wineboot timeout must remain 15000ms (R8H22)", 15_000L, FexWineGameRuntimeBackend.WINEBOOT_INIT_TIMEOUT_MS)
+            assertEquals("wineboot timeout must remain 15000ms (R8H23)", 15_000L, FexWineGameRuntimeBackend.WINEBOOT_INIT_TIMEOUT_MS)
             assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
             assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
             val wbWorkDirIdx = capturedWinebootCmd.indexOf("-w")
