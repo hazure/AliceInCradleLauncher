@@ -121,10 +121,10 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedCmd.contains("${wineBin.canonicalPath}:/usr/bin/wine"))
             assertTrue(capturedCmd.contains("${wineserver.canonicalPath}:/wine/bin/wineserver"))
             assertTrue(capturedCmd.contains("${paths.wineRuntimeDir.canonicalPath}:/wine"))
-            assertFalse("Host noexec winePrefixDir must NOT be bound directly to /root/.wine",
-                capturedCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine"))
-            val expectedProotPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).canonicalPath
-            assertTrue(capturedCmd.contains("$expectedProotPrefixHost:/root/.wine"))
+            assertTrue(
+                "Unified winePrefixDir must be bound directly to /root/.wine (R8H17)",
+                capturedCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine")
+            )
             assertTrue(capturedCmd.contains("${gameDir.canonicalPath}:/game"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
@@ -243,18 +243,13 @@ class R8H2ProotWineWrapperTest {
             val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
             val stubExe = File(gameDir, "stub.exe").apply { writeText("MZ") }
 
-            // Seed a stale half-initialized file in prootWinePrefixHost and DXVK DLLs in host winePrefixDir
-            val prootPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).apply { mkdirs() }
-            val staleHalfInitFile = File(prootPrefixHost, "stale_half_init.reg").apply { writeText("corrupt") }
-            val wineserverOpenStateMarker = File(prootPrefixHost, ".wineserver_open_state")
-            File(paths.winePrefixDir, "drive_c/windows/system32/d3d11.dll").apply {
-                parentFile?.mkdirs()
-                writeText("dxvk-d3d11-payload")
-            }
-            File(paths.winePrefixDir, "drive_c/windows/system32/dxgi.dll").apply {
-                parentFile?.mkdirs()
-                writeText("dxvk-dxgi-payload")
-            }
+            // Seed a stale half-initialized file in unified winePrefixDir and DXVK DLLs in deps/dxvk
+            val unifiedPrefixDir = paths.winePrefixDir.apply { mkdirs() }
+            val staleHalfInitFile = File(unifiedPrefixDir, "stale_half_init.reg").apply { writeText("corrupt") }
+            val wineserverOpenStateMarker = File(unifiedPrefixDir, ".wineserver_open_state")
+            paths.depsDxvkDir.mkdirs()
+            File(paths.depsDxvkDir, "d3d11.dll").writeText("dxvk-d3d11-payload")
+            File(paths.depsDxvkDir, "dxgi.dll").writeText("dxvk-dxgi-payload")
 
             var capturedCmd: List<String> = emptyList()
             var capturedXvfbCmd: List<String> = emptyList()
@@ -303,8 +298,10 @@ class R8H2ProotWineWrapperTest {
                     } else if (cmd.any { it.contains("exec /usr/bin/Xvfb") }) {
                         executionOrder += "xvfb"
                         capturedXvfbCmd = cmd
-                        // Verify stale .wine, .X0-lock & .wine-0 were ALL cleaned BEFORE Xvfb & wineserver start
-                        assertFalse("Residual .wine must be cleaned BEFORE Xvfb/wineserver start", staleHalfInitFile.exists())
+                        // Verify stale winePrefixDir, .X0-lock & .wine-0 were cleaned and skeleton pre-created BEFORE Xvfb & wineserver start
+                        assertFalse("Residual winePrefixDir must be cleaned BEFORE Xvfb/wineserver start", staleHalfInitFile.exists())
+                        assertTrue("drive_c/windows/system32 must be pre-created BEFORE wineserver starts", File(unifiedPrefixDir, "drive_c/windows/system32").isDirectory)
+                        assertTrue("dosdevices must be pre-created BEFORE wineserver starts", File(unifiedPrefixDir, "dosdevices").isDirectory)
                         assertFalse("Stale .X0-lock must be deleted before Xvfb starts", staleX0Lock.exists())
                         assertFalse("Stale .wine-0 dir must be deleted before launch", staleWine0Dir.exists())
                         File(paths.x11TmpDir, ".X11-unix/X0").apply {
@@ -328,8 +325,8 @@ class R8H2ProotWineWrapperTest {
                     } else if (cmd.any { it.contains("wineserver -f -p") }) {
                         executionOrder += "wineserver"
                         capturedWineserverDebugCmd = cmd
-                        assertFalse("Residual .wine must already be cleaned BEFORE wineserver starts", staleHalfInitFile.exists())
-                        // Simulate wineserver holding open state inside .wine
+                        assertFalse("Residual winePrefixDir must already be cleaned BEFORE wineserver starts", staleHalfInitFile.exists())
+                        // Simulate wineserver holding open state inside unified winePrefixDir
                         wineserverOpenStateMarker.writeText("open-fd")
                         // Simulate wineserver creating /tmp/.wine-0/server-1234/socket
                         File(paths.x11TmpDir, ".wine-0/server-1234/socket").apply {
@@ -355,9 +352,8 @@ class R8H2ProotWineWrapperTest {
                         capturedWinebootCmd = cmd
                         capturedWinebootEnv = env
                         winebootInvocations++
-                        assertTrue("NEVER delete .wine after wineserver has started", wineserverOpenStateMarker.isFile)
-                        // Simulate wineboot -u creating C:\windows\system32
-                        File(prootPrefixHost, "drive_c/windows/system32").mkdirs()
+                        assertTrue("NEVER delete winePrefixDir after wineserver has started", wineserverOpenStateMarker.isFile)
+                        assertFalse("DXVK must be mounted AFTER wineboot -u completes", File(unifiedPrefixDir, "drive_c/windows/system32/d3d11.dll").exists())
                         MockProotProcess(
                             stdout = "wineboot -u ok\n",
                             stderr = "",
@@ -365,10 +361,10 @@ class R8H2ProotWineWrapperTest {
                         )
                     } else {
                         executionOrder += "wine"
-                        // Verify .initialized and DXVK DLLs are ready BEFORE game launches
-                        assertTrue(File(prootPrefixHost, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME).isFile)
-                        assertTrue(File(prootPrefixHost, "drive_c/windows/system32/d3d11.dll").isFile)
-                        assertTrue(File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
+                        // Verify .initialized and DXVK DLLs are ready in unified winePrefixDir BEFORE game launches
+                        assertTrue(File(unifiedPrefixDir, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME).isFile)
+                        assertTrue(File(unifiedPrefixDir, "drive_c/windows/system32/d3d11.dll").isFile)
+                        assertTrue(File(unifiedPrefixDir, "drive_c/windows/system32/dxgi.dll").isFile)
                         capturedCmd = cmd
                         capturedEnv = env
                         MockProotProcess(
@@ -399,10 +395,14 @@ class R8H2ProotWineWrapperTest {
             assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
             assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
             assertEquals("wineboot -u must carry DISPLAY=:0", ":0", capturedWinebootEnv["DISPLAY"])
-            val expectedInitMarker = File(prootPrefixHost, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME)
+            val expectedInitMarker = File(unifiedPrefixDir, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME)
             assertTrue("wineboot -u must write .initialized marker after C:\\windows\\system32 is generated", expectedInitMarker.isFile)
-            assertTrue("DXVK d3d11.dll must be synced after wineboot -u succeeds", File(prootPrefixHost, "drive_c/windows/system32/d3d11.dll").isFile)
-            assertTrue("DXVK dxgi.dll must be synced after wineboot -u succeeds", File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
+            assertTrue("DXVK d3d11.dll must be mounted into unified winePrefixDir after wineboot -u succeeds", File(unifiedPrefixDir, "drive_c/windows/system32/d3d11.dll").isFile)
+            assertTrue("DXVK dxgi.dll must be mounted into unified winePrefixDir after wineboot -u succeeds", File(unifiedPrefixDir, "drive_c/windows/system32/dxgi.dll").isFile)
+            assertTrue(capturedWineserverDebugCmd.contains("${unifiedPrefixDir.canonicalPath}:/root/.wine"))
+            assertTrue(capturedWineserverKillCmd.contains("${unifiedPrefixDir.canonicalPath}:/root/.wine"))
+            assertTrue(capturedCmd.contains("${unifiedPrefixDir.canonicalPath}:/root/.wine"))
+            assertFalse("Split cache/proot_tmp/.wine must NOT be created", File(paths.prootTmpDir, ".wine").exists())
             assertTrue(capturedLogs.any { it.contains("[WINEBOOT] WINEPREFIX 初始化完成") })
             // Second launch must skip wineboot -u because .initialized marker exists
             executionOrder.clear()
@@ -434,13 +434,13 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
-            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+x11drv,+loaddll") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
+            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+explorer,+winstation") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all,+x11drv,+loaddll", capturedEnv["WINEDEBUG"])
-            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H15 default
+            assertEquals("err+all,fixme-all,+explorer,+winstation", capturedEnv["WINEDEBUG"])
+            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H17 default
             val staleSettingsMgr = com.aliceincradle.launcher.data.SettingsManager(prefs = null).apply {
-                putEnvVar("WINEDEBUG", "err+all,fixme-all")
+                putEnvVar("WINEDEBUG", "err+all,fixme-all,+x11drv,+loaddll")
             }
             val builtWithStaleSettings = FexWineEnvBuilder.build(
                 wineLayout = WineRuntimeLayout(
@@ -460,7 +460,7 @@ class R8H2ProotWineWrapperTest {
                 baseEnv = emptyMap(),
                 settingsManager = staleSettingsMgr
             )
-            assertEquals("err+all,fixme-all,+x11drv,+loaddll", builtWithStaleSettings.env["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,+explorer,+winstation", builtWithStaleSettings.env["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
@@ -700,35 +700,9 @@ class R8H2ProotWineWrapperTest {
             assertTrue(probeLogs.any { it.contains("[OUT] AICL_WINE_CMD_PROBE_OK") })
             assertTrue(probeLogs.any { it.contains("[ERR] 0024:err:module:import_dll") })
 
-            // Verify R8H6: /dev/shm preference vs proot_tmp/.wine fallback & host drive_c sync
-            val fakeDevShm = File(root, "fake_dev_shm").apply { mkdirs() }
-            val missingDevShm = File(root, "missing_dev_shm")
-            assertEquals(
-                fakeDevShm.canonicalPath,
-                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir, devShmDir = fakeDevShm).canonicalPath
-            )
-            assertEquals(
-                File(paths.prootTmpDir.canonicalFile, ".wine").canonicalPath,
-                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir, devShmDir = missingDevShm).canonicalPath
-            )
-
-            // Seed host winePrefixDir/drive_c and verify launch syncs it to proot prefix host target
-            val hostDll = File(paths.winePrefixDir, "drive_c/windows/system32/d3d11.dll").apply {
-                parentFile?.mkdirs()
-                writeText("dxvk-d3d11-payload")
-            }
-            val syncRes = probeBackend.launch(
-                RuntimeLaunchRequest(
-                    gameRootDir = gameDir,
-                    executableFile = stubExe,
-                    envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to FexWineGameRuntimeBackend.WINE_PROBE_CMD)
-                )
-            )
-            assertTrue(syncRes.success)
-            val syncedTargetRoot = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir)
-            val syncedDll = File(syncedTargetRoot, "drive_c/windows/system32/d3d11.dll")
-            assertTrue("Host drive_c DLL must be synced to proot prefix target", syncedDll.isFile)
-            assertEquals(hostDll.readText(), syncedDll.readText())
+            // Verify R8H17: unified winePrefixDir is mounted directly to /root/.wine without split cache/proot_tmp/.wine
+            assertTrue(probeCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine"))
+            assertFalse(File(paths.prootTmpDir, ".wine").exists())
         } finally {
             root.deleteRecursively()
         }

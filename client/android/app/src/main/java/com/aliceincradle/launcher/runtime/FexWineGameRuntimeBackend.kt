@@ -105,32 +105,13 @@ object GamePathValidator {
         listOf(wineBinary.canonicalFile.absolutePath, executableFile.canonicalFile.absolutePath)
 
     /**
-     * Resolves the host directory bound to guest `WINEPREFIX` (`/root/.wine`):
-     * prefers writable `/dev/shm` when available, otherwise falls back to `<prootTmpDir>/.wine`
-     * (never binding the noexec host `files/runtime/wineprefix` directly).
-     */
-    fun resolveProotWinePrefixHostDir(
-        prootTmpDir: File,
-        devShmDir: File = File("/dev/shm")
-    ): File {
-        if (devShmDir.isDirectory && devShmDir.canRead() && devShmDir.canWrite()) {
-            return devShmDir.canonicalFile
-        }
-        val tmpWineDir = File(prootTmpDir.canonicalFile, ".wine")
-        if (!tmpWineDir.exists()) {
-            tmpWineDir.mkdirs()
-        }
-        return tmpWineDir
-    }
-
-    /**
      * Constructs a `proot`-wrapped independent argv list using `nativeLibraryDir/libproot.so`
-     * (`-0 --link2symlink -r /` + soft-coded `-b` bind mounts) so Wine runs cleanly under Android W^X.
+     * (`-0 --link2symlink -r /` + soft-coded `-b` bind mounts) binding `winePrefixDir` directly
+     * to `/root/.wine` without any split cache prefix copy.
      */
     fun buildProotWrappedArgv(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
-        @Suppress("UNUSED_PARAMETER")
         winePrefixDir: File,
         gameRootDir: File,
         executableFile: File?,
@@ -139,7 +120,6 @@ object GamePathValidator {
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
         guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
         wineExtraArgs: List<String>? = null,
-        devShmDir: File = File("/dev/shm"),
         x11TmpDir: File = prootTmpDir,
         shmDir: File? = null,
         kgslDeviceFile: File = File("/dev/kgsl-3d0")
@@ -221,12 +201,8 @@ object GamePathValidator {
                     boundGuestTargets += guestTarget
                 }
             }
-            val prootWinePrefixHost = resolveProotWinePrefixHostDir(
-                prootTmpDir = prootTmpDir,
-                devShmDir = devShmDir
-            )
             add("-b")
-            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("${winePrefixDir.canonicalFile.absolutePath}:${guestLayout.guestWinePrefixDir}")
             add("-b")
             add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
             add("-w")
@@ -315,16 +291,14 @@ object GamePathValidator {
     fun buildProotWineserverKillArgv(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
-        prootTmpDir: File,
+        winePrefixDir: File,
         x11TmpDir: File,
         shmDir: File?,
         miniLibsDir: File?,
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
-        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
-        devShmDir: File = File("/dev/shm")
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig()
     ): List<String> {
         val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
-        val prootWinePrefixHost = resolveProotWinePrefixHostDir(prootTmpDir, devShmDir = devShmDir)
         return buildList {
             add(prootBinary.canonicalFile.absolutePath)
             add("-0")
@@ -366,7 +340,7 @@ object GamePathValidator {
                 }
             }
             add("-b")
-            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("${winePrefixDir.canonicalFile.absolutePath}:${guestLayout.guestWinePrefixDir}")
             add("-w")
             add(guestLayout.guestTmpDir)
             add("/bin/sh")
@@ -383,20 +357,18 @@ object GamePathValidator {
     fun buildProotWineserverDebugArgv(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
+        winePrefixDir: File,
         gameRootDir: File,
-        prootTmpDir: File,
         x11TmpDir: File,
         shmDir: File?,
         miniLibsDir: File?,
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
         guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
-        devShmDir: File = File("/dev/shm"),
         kgslDeviceFile: File = File("/dev/kgsl-3d0")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
         val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
         val wineBinCanonical = wineLayout.wineBinary.canonicalFile.absolutePath
-        val prootWinePrefixHost = resolveProotWinePrefixHostDir(prootTmpDir, devShmDir = devShmDir)
 
         return buildList {
             add(prootBinary.canonicalFile.absolutePath)
@@ -465,7 +437,7 @@ object GamePathValidator {
                 }
             }
             add("-b")
-            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("${winePrefixDir.canonicalFile.absolutePath}:${guestLayout.guestWinePrefixDir}")
             add("-b")
             add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
             add("-w")
@@ -808,39 +780,10 @@ class FexWineGameRuntimeBackend(
                 "FEX_ROOTFS=${builtEnv.env["FEX_ROOTFS"] ?: "<skipped>"}"
         )
 
-        try {
-            val dxvkReport = DxvkMounter.mount(
-                depsDxvkDir = pathProvider.depsDxvkDir,
-                winePrefixDir = winePrefixDir,
-                dllNames = config.dxvkDllNames,
-                requireAll = config.requireDxvk,
-                onLog = request.onLog
-            )
-            request.onLog(
-                "[DXVK] 挂载完成 (copied=${dxvkReport.copiedCount}, skipped=${dxvkReport.skippedCount}, target=${dxvkReport.system32Dir.absolutePath})"
-            )
-        } catch (t: Throwable) {
-            val msg = t.message ?: "DXVK 挂载失败"
-            AppLogger.e(TAG, "DXVK mount failed", t)
-            request.onLog("[ERROR] $msg")
-            return@withContext RuntimeLaunchResult(
-                success = false,
-                backendId = backendId,
-                message = msg,
-                isPlaceholder = false
-            )
-        }
-
-        val prootWinePrefixHost = if (useProot) {
-            GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!)
-        } else {
-            null
-        }
         val needsPrefixInit = useProot &&
             manageWinebootInit &&
             probeArgs == null &&
-            prootWinePrefixHost != null &&
-            !File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME).isFile
+            !File(winePrefixDir, WINEPREFIX_INIT_MARKER_NAME).isFile
         val command = if (useProot) {
             GamePathValidator.buildProotWrappedArgv(
                 prootBinary = prootExecs.proot!!,
@@ -889,9 +832,9 @@ class FexWineGameRuntimeBackend(
             if (useProot && shmDir != null) {
                 ensureShmDir0777(shmDir, request.onLog)
             }
-            // Step 1 (STRICT ORDER): Before Xvfb/wineserver ever start, clean residual .wine (if uninitialized) and .wine-0
-            if (needsPrefixInit && prootWinePrefixHost != null) {
-                cleanResidualWinePrefixDir(prootWinePrefixHost, request.onLog)
+            // Step 1 (STRICT ORDER): Before Xvfb/wineserver ever start, clean & prepare winePrefixDir (if uninitialized) and clean .wine-0
+            if (needsPrefixInit) {
+                prepareFreshWinePrefixDir(winePrefixDir, request.onLog)
             }
             if (useProot && x11TmpDir != null) {
                 cleanStaleWineServerLockDirs(x11TmpDir, request.onLog)
@@ -969,8 +912,8 @@ class FexWineGameRuntimeBackend(
                 val wineserverCmd = GamePathValidator.buildProotWineserverDebugArgv(
                     prootBinary = prootExecs.proot!!,
                     wineLayout = wineLayout,
+                    winePrefixDir = winePrefixDir,
                     gameRootDir = resolvedPaths.gameRootDir,
-                    prootTmpDir = prootTmpDir,
                     x11TmpDir = x11TmpDir,
                     shmDir = shmDir,
                     miniLibsDir = miniLibsDir,
@@ -1056,12 +999,11 @@ class FexWineGameRuntimeBackend(
                 }
             }
             // Step 4: If uninitialized, run wineboot -u with DISPLAY=:0 after Xvfb & wineserver are ready
-            if (useProot && manageWinebootInit && probeArgs == null && prootWinePrefixHost != null && prootTmpDir != null && x11TmpDir != null) {
+            if (useProot && manageWinebootInit && probeArgs == null && prootTmpDir != null && x11TmpDir != null) {
                 runFirstTimeWinebootIfNeeded(
                     prootBinary = prootExecs.proot!!,
                     wineLayout = wineLayout,
                     winePrefixDir = winePrefixDir,
-                    prootWinePrefixHost = prootWinePrefixHost,
                     gameRootDir = resolvedPaths.gameRootDir,
                     prootTmpDir = prootTmpDir,
                     x11TmpDir = x11TmpDir,
@@ -1072,12 +1014,27 @@ class FexWineGameRuntimeBackend(
                     onLog = request.onLog
                 )
             }
-            // Step 5: Sync DXVK d3d11.dll/dxgi.dll into current .wine/drive_c/windows/system32/ right before launching game
-            if (useProot && prootWinePrefixHost != null) {
-                syncHostWinePrefixIfPresent(
-                    sourceWinePrefixDir = winePrefixDir,
-                    targetWinePrefixDir = prootWinePrefixHost,
+            // Step 5: Mount DXVK d3d11.dll/dxgi.dll directly into unified winePrefixDir/drive_c/windows/system32/
+            try {
+                val dxvkReport = DxvkMounter.mount(
+                    depsDxvkDir = pathProvider.depsDxvkDir,
+                    winePrefixDir = winePrefixDir,
+                    dllNames = config.dxvkDllNames,
+                    requireAll = config.requireDxvk,
                     onLog = request.onLog
+                )
+                request.onLog(
+                    "[DXVK] 挂载完成 (copied=${dxvkReport.copiedCount}, skipped=${dxvkReport.skippedCount}, target=${dxvkReport.system32Dir.absolutePath})"
+                )
+            } catch (t: Throwable) {
+                val msg = t.message ?: "DXVK 挂载失败"
+                AppLogger.e(TAG, "DXVK mount failed", t)
+                request.onLog("[ERROR] $msg")
+                return@withContext RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = msg,
+                    isPlaceholder = false
                 )
             }
             // Step 6: Launch target game
@@ -1213,11 +1170,11 @@ class FexWineGameRuntimeBackend(
             activeProcess.compareAndSet(process, null)
             activeWineserverProcess.compareAndSet(wineserverProcess, null)
             activeXvfbProcess.compareAndSet(xvfbProcess, null)
-            if (useProot && process != null && prootTmpDir != null && x11TmpDir != null) {
+            if (useProot && process != null && x11TmpDir != null) {
                 shutdownWineserverViaProot(
                     prootBinary = prootExecs.proot!!,
                     wineLayout = wineLayout,
-                    prootTmpDir = prootTmpDir,
+                    winePrefixDir = winePrefixDir,
                     x11TmpDir = x11TmpDir,
                     shmDir = shmDir,
                     miniLibsDir = miniLibsDir,
@@ -1284,7 +1241,6 @@ class FexWineGameRuntimeBackend(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
         winePrefixDir: File,
-        prootWinePrefixHost: File,
         gameRootDir: File,
         prootTmpDir: File,
         x11TmpDir: File,
@@ -1294,12 +1250,12 @@ class FexWineGameRuntimeBackend(
         launchEnv: Map<String, String>,
         onLog: (String) -> Unit
     ) {
-        val initMarker = File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME)
+        val initMarker = File(winePrefixDir, WINEPREFIX_INIT_MARKER_NAME)
         if (initMarker.isFile) {
             onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -u")
             return
         }
-        // NOTE: Residual .wine cleanup MUST already have happened BEFORE wineserver started (never delete .wine while wineserver runs).
+        // NOTE: Residual winePrefixDir cleanup & skeleton creation MUST already have happened BEFORE wineserver started.
         val winebootCmd = GamePathValidator.buildProotWrappedArgv(
             prootBinary = prootBinary,
             wineLayout = wineLayout,
@@ -1364,7 +1320,7 @@ class FexWineGameRuntimeBackend(
             bootOutThread.join(500L)
             bootErrThread.join(500L)
             val exitCode = proc.exitValue()
-            val system32Ready = hasGeneratedSystem32Dir(prootWinePrefixHost)
+            val system32Ready = hasGeneratedSystem32Dir(winePrefixDir)
             if (exitCode == 0 && system32Ready) {
                 initMarker.writeText("initialized_at=${System.currentTimeMillis()}\n", StandardCharsets.UTF_8)
                 onLog("[WINEBOOT] WINEPREFIX 初始化完成 (C:\\windows\\system32 已就绪)，已写入标记 ${initMarker.name}")
@@ -1400,76 +1356,25 @@ class FexWineGameRuntimeBackend(
         return parent.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
     }
 
-    private fun cleanResidualWinePrefixDir(targetPrefixDir: File, onLog: (String) -> Unit) {
-        if (!targetPrefixDir.exists()) {
-            targetPrefixDir.mkdirs()
-            return
-        }
-        val children = targetPrefixDir.listFiles().orEmpty()
-        if (children.isEmpty()) return
+    private fun prepareFreshWinePrefixDir(targetPrefixDir: File, onLog: (String) -> Unit) {
         var removedCount = 0
-        for (child in children) {
-            if (child.deleteRecursively()) {
-                removedCount++
-            }
-        }
-        if (removedCount > 0) {
-            onLog("[WINEBOOT] 已清理半初始化残留 .wine 目录 ($removedCount 项): ${targetPrefixDir.absolutePath}")
-        }
-    }
-
-    private fun syncHostWinePrefixIfPresent(
-        sourceWinePrefixDir: File,
-        targetWinePrefixDir: File,
-        onLog: (String) -> Unit
-    ) {
-        val driveCDir = File(sourceWinePrefixDir, "drive_c")
-        if (!driveCDir.isDirectory) return
-        if (sourceWinePrefixDir.canonicalFile == targetWinePrefixDir.canonicalFile) return
-        try {
-            if (!targetWinePrefixDir.exists() && !targetWinePrefixDir.mkdirs()) {
-                AppLogger.w(TAG, "Unable to create proot WINEPREFIX target dir: ${targetWinePrefixDir.absolutePath}")
-                return
-            }
-            val copied = copyDirectoryStreaming(sourceWinePrefixDir, targetWinePrefixDir)
-            onLog("[WINEPREFIX] 已同步宿主 C 盘文件至 ${targetWinePrefixDir.absolutePath} (copied=$copied)")
-        } catch (t: Throwable) {
-            AppLogger.w(TAG, "Failed syncing host WINEPREFIX into proot tmpfs dir", t)
-            onLog("[WARN] 同步宿主 WINEPREFIX 至临时目录失败: ${t.message}")
-        }
-    }
-
-    private fun copyDirectoryStreaming(sourceDir: File, targetDir: File): Int {
-        var copiedCount = 0
-        val children = sourceDir.listFiles() ?: return 0
-        val buffer = ByteArray(8 * 1024)
-        for (child in children) {
-            val dst = File(targetDir, child.name)
-            if (child.isDirectory) {
-                if (!dst.exists()) dst.mkdirs()
-                copiedCount += copyDirectoryStreaming(child, dst)
-            } else if (child.isFile) {
-                if (dst.isFile && dst.length() == child.length() && dst.lastModified() >= child.lastModified()) {
-                    continue
+        if (targetPrefixDir.exists()) {
+            val children = targetPrefixDir.listFiles().orEmpty()
+            for (child in children) {
+                if (child.deleteRecursively()) {
+                    removedCount++
                 }
-                dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
-                val tmp = File(dst.parentFile, "${dst.name}.tmp")
-                FileInputStream(child).use { input ->
-                    FileOutputStream(tmp).use { output ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                        }
-                        output.fd.sync()
-                    }
-                }
-                if (dst.exists()) dst.delete()
-                tmp.renameTo(dst)
-                copiedCount++
             }
+        } else {
+            targetPrefixDir.mkdirs()
         }
-        return copiedCount
+        val system32Dir = File(targetPrefixDir, "drive_c/windows/system32")
+        val dosdevicesDir = File(targetPrefixDir, "dosdevices")
+        system32Dir.mkdirs()
+        dosdevicesDir.mkdirs()
+        onLog(
+            "[WINEPREFIX] 已重建干净 WINEPREFIX (cleaned=$removedCount) 并预创建 drive_c/windows/system32 与 dosdevices: ${targetPrefixDir.absolutePath}"
+        )
     }
 
     private fun ensureMiniLibsReady(
@@ -1610,7 +1515,7 @@ class FexWineGameRuntimeBackend(
     private fun shutdownWineserverViaProot(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
-        prootTmpDir: File,
+        winePrefixDir: File,
         x11TmpDir: File,
         shmDir: File?,
         miniLibsDir: File?,
@@ -1621,7 +1526,7 @@ class FexWineGameRuntimeBackend(
         val killCmd = GamePathValidator.buildProotWineserverKillArgv(
             prootBinary = prootBinary,
             wineLayout = wineLayout,
-            prootTmpDir = prootTmpDir,
+            winePrefixDir = winePrefixDir,
             x11TmpDir = x11TmpDir,
             shmDir = shmDir,
             miniLibsDir = miniLibsDir,
@@ -1734,7 +1639,9 @@ class FexWineGameRuntimeBackend(
                 line.contains("get_desktop_window", ignoreCase = true)
 
         internal fun isPriorityX11OrLoadDllLine(line: String): Boolean =
-            line.contains("x11drv", ignoreCase = true) ||
+            line.contains("explorer", ignoreCase = true) ||
+                line.contains("winstation", ignoreCase = true) ||
+                line.contains("x11drv", ignoreCase = true) ||
                 line.contains("loaddll", ignoreCase = true) ||
                 line.contains("nodrv", ignoreCase = true) ||
                 line.contains("failed", ignoreCase = true)
