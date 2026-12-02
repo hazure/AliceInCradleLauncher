@@ -7,10 +7,13 @@ data class RuntimeDisplayDescriptor(
     val kind: String,
     val framebufferFile: File? = null,
     val isActive: Boolean = false,
-    val winePrefixDir: File? = null
+    val winePrefixDir: File? = null,
+    val inputSocketPath: String? = null,
+    val sessionId: String = ""
 ) {
     companion object {
         const val KIND_XVFB_FBDIR = "xvfb_fbdir"
+        const val KIND_BIONIC_DAC = "bionic_dac"
     }
 }
 

@@ -1,7 +1,11 @@
 package com.aliceincradle.launcher.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
@@ -74,6 +78,7 @@ import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
 import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.display.DisplayFrameSourceFactory
+import com.aliceincradle.launcher.display.GameDisplayActivity
 import com.aliceincradle.launcher.display.GameDisplayRenderer
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
@@ -846,6 +851,28 @@ private fun RuntimeLogConsoleDialog(
     var activeSurfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
     var hasRenderedFrame by remember(state.framebufferPath, state.isDisplayActive) { mutableStateOf(false) }
 
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == GameDisplayActivity.ACTION_STOP_GAME) {
+                    onStopGame()
+                }
+            }
+        }
+        val filter = IntentFilter(GameDisplayActivity.ACTION_STOP_GAME)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }.onFailure { t ->
+                AppLogger.w("AICL_MAIN_SCREEN", "Error unregistering GameDisplayActivity stop receiver", t)
+            }
+        }
+    }
+
     LaunchedEffect(state.logs.size) {
         if (state.logs.isNotEmpty() && state.isLogPanelExpanded) {
             listState.animateScrollToItem(state.logs.lastIndex)
@@ -914,6 +941,24 @@ private fun RuntimeLogConsoleDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!state.framebufferPath.isNullOrBlank()) {
+                            TextButton(
+                                onClick = {
+                                    context.startActivity(
+                                        GameDisplayActivity.createIntent(
+                                            context = context,
+                                            displayKind = state.displayKind,
+                                            framebufferPath = state.framebufferPath,
+                                            inputSocketPath = state.inputSocketPath,
+                                            sessionId = state.displaySessionId
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("runtime_open_fullscreen_game_button")
+                            ) {
+                                Text("独立全屏")
+                            }
+                        }
                         TextButton(
                             onClick = onToggleLogPanel,
                             modifier = Modifier.testTag("runtime_toggle_logs_button")

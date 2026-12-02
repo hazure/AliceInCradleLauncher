@@ -2,6 +2,7 @@ package com.aliceincradle.launcher.capability
 
 import android.content.Context
 import com.aliceincradle.launcher.runtime.AicpEngineModule
+import com.aliceincradle.launcher.runtime.BionicAicrRuntimeModule
 import com.aliceincradle.launcher.runtime.FexWineRuntimeModule
 import com.aliceincradle.launcher.runtime.RuntimeProvisionerModule
 
@@ -19,6 +20,7 @@ object EditionBootstrapFactory {
             registry.register(OnlineComponentSourceModule(sourceConfigProvider))
             registry.register(AicpEngineModule(storagePaths))
             registry.register(FexWineRuntimeModule(storagePaths))
+            registry.register(BionicAicrRuntimeModule(storagePaths))
             registry.register(
                 RuntimeProvisionerModule(
                     pathProvider = storagePaths,

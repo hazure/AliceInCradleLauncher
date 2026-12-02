@@ -81,7 +81,9 @@ class StoragePathProvider(
     val prootTmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), PROOT_TMP_DIR), "ProotTmp")
     val x11TmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), X11_TMP_DIR), "X11Tmp")
     val shmDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), SHM_DIR), "Shm")
+    val dacSocketDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DAC_SOCK_DIR), "DacSocket")
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
+    val bionicWineDir: File get() = File(depsDir, BIONIC_WINE_DIR)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
     val runtimeRootDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), RUNTIME_DIR), "Runtime")
@@ -94,6 +96,10 @@ class StoragePathProvider(
     val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
     val externalAicpManifestsDir: File? get() = externalFilesDirProvider()?.let { File(File(it, AICP_DIR), MANIFESTS_DIR) }
     val aicpNativeBinaryFile: File? get() = nativeLibraryDirProvider()?.let { File(it, AICP_NATIVE_LIB_NAME) }
+    val aicrNativeBinaryFile: File?
+        get() = nativeLibraryDirProvider()
+            ?.let { File(it, AICR_NATIVE_LIB_NAME) }
+            ?.takeIf { it.isFile && it.canExecute() }
     val aicpFallbackBinaryFile: File get() = File(aicpDir, AICP_BINARY_NAME)
     private val tempRoot: File get() = File(cacheDirProvider(), COMPONENTS_DIR)
 
@@ -266,6 +272,9 @@ class StoragePathProvider(
         const val AICP_DIR = "aicp"
         const val MANIFESTS_DIR = "manifests"
         const val AICP_NATIVE_LIB_NAME = "libaicp.so"
+        const val AICR_NATIVE_LIB_NAME = "libaicr.so"
+        const val BIONIC_WINE_DIR = "bionic_wine"
+        const val DAC_SOCK_DIR = "dac"
         const val AICP_BINARY_NAME = "aicp"
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"

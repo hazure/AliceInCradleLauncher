@@ -16,7 +16,8 @@ import kotlin.math.min
 class GameDisplayRenderer(
     private val frameSource: DisplayFrameSource,
     private val targetFps: Int = DEFAULT_TARGET_FPS,
-    private val onFirstFrameRendered: (DisplayFrameInfo) -> Unit = {}
+    private val onFirstFrameRendered: (DisplayFrameInfo) -> Unit = {},
+    private val onViewportUpdated: (DisplayViewportRect) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
     private var renderThread: Thread? = null
@@ -132,13 +133,10 @@ class GameDisplayRenderer(
             val bmpW = bitmap.width.toFloat()
             val bmpH = bitmap.height.toFloat()
             if (viewW > 0f && viewH > 0f && bmpW > 0f && bmpH > 0f) {
-                val scale = min(viewW / bmpW, viewH / bmpH)
-                val scaledW = bmpW * scale
-                val scaledH = bmpH * scale
-                val left = (viewW - scaledW) * 0.5f
-                val top = (viewH - scaledH) * 0.5f
+                val viewport = DisplayViewportMapper.computeAspectFitViewport(viewW, viewH, bmpW, bmpH)
+                onViewportUpdated(viewport)
                 srcRect.set(0, 0, bitmap.width, bitmap.height)
-                dstRect.set(left, top, left + scaledW, top + scaledH)
+                dstRect.set(viewport.left, viewport.top, viewport.right, viewport.bottom)
                 canvas.drawBitmap(bitmap, srcRect, dstRect, null)
             }
         } finally {
