@@ -57,6 +57,10 @@ SEED_PACKAGES = [
     "libxshmfence1",
     "libdrm2",
     "xvfb",
+    "xkb-data",
+    "x11-xkb-utils",
+    "dash",
+    "libgnutls30",
     # Direct Turnip KGSL runtime deps (resolved cleanly alongside readelf closure)
     "libwayland-client0",
     "libx11-xcb1",
@@ -121,6 +125,14 @@ SONAME_PKG_HINTS = {
     "libselinux.so.1": "libselinux1",
     "libpcre2-8.so.0": "libpcre2-8-0",
     "libxcvt.so.0": "libxcvt0",
+    "libgnutls.so.30": "libgnutls30t64",
+    "libhogweed.so.6": "libhogweed6t64",
+    "libgmp.so.10": "libgmp10",
+    "libp11-kit.so.0": "libp11-kit0",
+    "libidn2.so.0": "libidn2-0",
+    "libunistring.so.5": "libunistring5",
+    "libtasn1.so.6": "libtasn1-6",
+    "libxkbfile.so.1": "libxkbfile1",
 }
 
 def sha256_file(path: str) -> str:
@@ -328,7 +340,7 @@ try:
     for seed in SEED_PACKAGES:
         fetch_and_extract_pkg(seed)
 
-    # 2. Extract Xvfb binary from Debian xvfb package
+    # 2. Extract Xvfb, xkbcomp, /bin/sh (dash), and /usr/share/X11/xkb from Debian packages
     xvfb_candidates = [
         os.path.join(deb_extract_dir, "usr", "bin", "Xvfb"),
         os.path.join(deb_extract_dir, "bin", "Xvfb"),
@@ -339,6 +351,34 @@ try:
     xvfb_dst = os.path.join(bin_dir, "Xvfb")
     shutil.copy2(xvfb_src, xvfb_dst)
     os.chmod(xvfb_dst, 0o755)
+
+    xkbcomp_candidates = [
+        os.path.join(deb_extract_dir, "usr", "bin", "xkbcomp"),
+        os.path.join(deb_extract_dir, "bin", "xkbcomp"),
+    ]
+    xkbcomp_src = next((p for p in xkbcomp_candidates if os.path.isfile(p)), None)
+    if not xkbcomp_src:
+        raise RuntimeError("xkbcomp binary not found in extracted Debian x11-xkb-utils package")
+    xkbcomp_dst = os.path.join(bin_dir, "xkbcomp")
+    shutil.copy2(xkbcomp_src, xkbcomp_dst)
+    os.chmod(xkbcomp_dst, 0o755)
+
+    dash_candidates = [
+        os.path.join(deb_extract_dir, "usr", "bin", "dash"),
+        os.path.join(deb_extract_dir, "bin", "dash"),
+    ]
+    dash_src = next((p for p in dash_candidates if os.path.isfile(p)), None)
+    if not dash_src:
+        raise RuntimeError("dash binary not found in extracted Debian dash package")
+    sh_dst = os.path.join(bin_dir, "sh")
+    shutil.copy2(dash_src, sh_dst)
+    os.chmod(sh_dst, 0o755)
+
+    xkb_data_src = os.path.join(deb_extract_dir, "usr", "share", "X11", "xkb")
+    if not os.path.isdir(xkb_data_src):
+        raise RuntimeError("/usr/share/X11/xkb directory not found in extracted Debian xkb-data package")
+    xkb_data_dst = os.path.join(stage_dir, "share", "X11", "xkb")
+    shutil.copytree(xkb_data_src, xkb_data_dst, symlinks=True)
 
     # 3. Fetch soft-coded Glibc KGSL Turnip driver (libvulkan_freedreno.so)
     print(f"[INFO] Downloading Glibc KGSL Turnip ({turnip_version}): {turnip_url}")
@@ -404,10 +444,11 @@ try:
         "libxcb-present.so.0",
         "libxshmfence.so.1",
         "libdrm.so.2",
+        "libgnutls.so.30",
     ]
 
     queue = collections.deque(seed_sonames)
-    for dep in read_needed(xvfb_dst) + read_needed(turnip_so_dst):
+    for dep in read_needed(xvfb_dst) + read_needed(xkbcomp_dst) + read_needed(sh_dst) + read_needed(turnip_so_dst):
         queue.append(dep)
 
     bundled_sonames: set[str] = {"libvulkan_freedreno.so"}
@@ -469,9 +510,9 @@ try:
     if unresolved:
         raise RuntimeError(f"Unresolved transitive shared library dependencies: {sorted(set(unresolved))}")
 
-    # 5. Final strict readelf -d audit across bin/Xvfb and all lib/*.so*
+    # 5. Final strict readelf -d audit across bin/Xvfb, bin/xkbcomp, bin/sh and all lib/*.so*
     audit_missing = []
-    for elf_path in [xvfb_dst] + [os.path.join(lib_dir, f) for f in sorted(os.listdir(lib_dir))]:
+    for elf_path in [xvfb_dst, xkbcomp_dst, sh_dst] + [os.path.join(lib_dir, f) for f in sorted(os.listdir(lib_dir))]:
         if not os.path.isfile(elf_path):
             continue
         for dep in read_needed(elf_path):
@@ -516,11 +557,15 @@ try:
         {"relativeSource": "lib/libstdc++.so.6", "guestTarget": "/usr/lib/libstdc++.so.6", "category": "glibc"},
         {"relativeSource": "lib", "guestTarget": "/usr/lib/mini-libs", "category": "core"},
         {"relativeSource": "bin/Xvfb", "guestTarget": "/usr/bin/Xvfb", "category": "x11"},
+        {"relativeSource": "bin/xkbcomp", "guestTarget": "/usr/bin/xkbcomp", "category": "x11"},
+        {"relativeSource": "bin/sh", "guestTarget": "/bin/sh", "category": "x11"},
+        {"relativeSource": "share/X11", "guestTarget": "/usr/share/X11", "category": "x11"},
         {"relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json", "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", "category": "vulkan"},
     ]
 
     manifest = {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
+        "miniLibsVersion": "r8h11-xvfb-xkb-gnutls-trixie",
         "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
         "downloadUrl": release_url,
         "mirrors": [

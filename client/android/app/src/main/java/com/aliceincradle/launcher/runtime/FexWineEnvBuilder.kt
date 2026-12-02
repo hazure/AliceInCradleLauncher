@@ -128,7 +128,8 @@ data class ProotBindMapping(
 )
 
 data class MiniLibsManifest(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
+    val miniLibsVersion: String = "r8h11-xvfb-xkb-gnutls-trixie",
     val archiveAssetPath: String = StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH,
     val archiveSha256: String = "",
     val guestMiniLibsDir: String = ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR,
@@ -177,7 +178,10 @@ data class MiniLibsManifest(
                 }
             }
             MiniLibsManifest(
-                schemaVersion = root.optInt("schemaVersion", 1),
+                schemaVersion = root.optInt("schemaVersion", 3),
+                miniLibsVersion = root.optString("miniLibsVersion", "r8h11-xvfb-xkb-gnutls-trixie")
+                    .trim()
+                    .ifEmpty { "r8h11-xvfb-xkb-gnutls-trixie" },
                 archiveAssetPath = root.optString("archiveAssetPath", StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH)
                     .trim()
                     .ifEmpty { StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH },
@@ -215,6 +219,8 @@ data class ProotGuestLayoutConfig(
     val guestMiniLibsDir: String = DEFAULT_GUEST_MINI_LIBS_DIR,
     val guestVkIcdPath: String = DEFAULT_GUEST_VK_ICD_PATH,
     val guestXvfbBinPath: String = DEFAULT_GUEST_XVFB_BIN_PATH,
+    val guestXkbDir: String = DEFAULT_GUEST_XKB_DIR,
+    val guestXkbVarDir: String = DEFAULT_GUEST_XKB_VAR_DIR,
     val guestDisplay: String = DEFAULT_GUEST_DISPLAY,
     val guestDynamicLinkerPath: String = DEFAULT_GUEST_DYNAMIC_LINKER_PATH,
     val guestLinkerLibraryPath: String = DEFAULT_GUEST_LINKER_LIBRARY_PATH,
@@ -225,6 +231,8 @@ data class ProotGuestLayoutConfig(
         const val DEFAULT_GUEST_MINI_LIBS_DIR = "/usr/lib/mini-libs"
         const val DEFAULT_GUEST_VK_ICD_PATH = "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
         const val DEFAULT_GUEST_XVFB_BIN_PATH = "/usr/bin/Xvfb"
+        const val DEFAULT_GUEST_XKB_DIR = "/usr/share/X11/xkb"
+        const val DEFAULT_GUEST_XKB_VAR_DIR = "/var/lib/xkb"
         const val DEFAULT_GUEST_DISPLAY = ":0"
         const val DEFAULT_GUEST_DYNAMIC_LINKER_PATH = "/lib/ld-linux-aarch64.so.1"
         const val DEFAULT_GUEST_LINKER_LIBRARY_PATH = "/usr/lib:/usr/lib/mini-libs:/wine/lib"
@@ -253,6 +261,9 @@ data class ProotGuestLayoutConfig(
         val DEFAULT_LIB_BIND_MAPPINGS = DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + listOf(
             ProotBindMapping(relativeSource = "lib", guestTarget = DEFAULT_GUEST_MINI_LIBS_DIR, category = "core"),
             ProotBindMapping(relativeSource = "bin/Xvfb", guestTarget = DEFAULT_GUEST_XVFB_BIN_PATH, category = "x11"),
+            ProotBindMapping(relativeSource = "bin/xkbcomp", guestTarget = "/usr/bin/xkbcomp", category = "x11"),
+            ProotBindMapping(relativeSource = "bin/sh", guestTarget = "/bin/sh", category = "x11"),
+            ProotBindMapping(relativeSource = "share/X11", guestTarget = "/usr/share/X11", category = "x11"),
             ProotBindMapping(
                 relativeSource = "share/vulkan/icd.d/freedreno_icd.aarch64.json",
                 guestTarget = DEFAULT_GUEST_VK_ICD_PATH,

@@ -181,10 +181,26 @@ class R8H2ProotWineWrapperTest {
             val libC = File(miniLibDir, "libc.so.6").apply { writeText("elf-libc") }
             val libM = File(miniLibDir, "libm.so.6").apply { writeText("elf-libm") }
             File(miniLibDir, "libvulkan_freedreno.so").writeText("elf-turnip")
+            File(miniLibDir, "libgnutls.so.30").writeText("elf-gnutls")
             val xvfbBin = File(paths.miniLibsDir, "bin/Xvfb").apply {
                 parentFile?.mkdirs()
                 writeText("elf-xvfb")
                 setExecutable(true, false)
+            }
+            val xkbcompBin = File(paths.miniLibsDir, "bin/xkbcomp").apply {
+                parentFile?.mkdirs()
+                writeText("elf-xkbcomp")
+                setExecutable(true, false)
+            }
+            val shBin = File(paths.miniLibsDir, "bin/sh").apply {
+                parentFile?.mkdirs()
+                writeText("elf-dash")
+                setExecutable(true, false)
+            }
+            val x11ShareDir = File(paths.miniLibsDir, "share/X11").apply { mkdirs() }
+            File(x11ShareDir, "xkb/rules/evdev").apply {
+                parentFile?.mkdirs()
+                writeText("xkb-rules")
             }
             val icdJson = File(paths.miniLibsDir, "share/vulkan/icd.d/freedreno_icd.aarch64.json").apply {
                 parentFile?.mkdirs()
@@ -249,11 +265,19 @@ class R8H2ProotWineWrapperTest {
             val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
             assertTrue(result.success)
             assertTrue("Xvfb process must be started and destroyed on Wine exit", xvfbDestroyed)
+            assertTrue(backend.hasRequiredMiniLibsAssets(paths.miniLibsDir))
             assertTrue(capturedXvfbCmd.contains("/usr/bin/Xvfb"))
             assertTrue(capturedXvfbCmd.contains(":0"))
             assertTrue(capturedXvfbCmd.contains("1280x720x24"))
+            assertTrue(capturedXvfbCmd.contains("-xkbdir"))
+            assertTrue(capturedXvfbCmd.contains("/usr/share/X11/xkb"))
             assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
+            assertTrue(capturedXvfbCmd.contains("${x11ShareDir.canonicalPath}:/usr/share/X11"))
+            assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
+            assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
+            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
             assertEquals("err+all,fixme-all", capturedEnv["WINEDEBUG"])
@@ -264,6 +288,10 @@ class R8H2ProotWineWrapperTest {
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
             assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
+            assertTrue(capturedCmd.contains("${x11ShareDir.canonicalPath}:/usr/share/X11"))
+            assertTrue(capturedCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
+            assertTrue(capturedCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedCmd.contains("${fakeKgsl.canonicalPath}:/dev/kgsl-3d0"))
             assertTrue(capturedCmd.contains("${wineShareDir.canonicalPath}:/usr/share/wine"))
             assertTrue(capturedCmd.contains("${ldLinux.canonicalPath}:/lib/ld-linux-aarch64.so.1"))
@@ -307,12 +335,79 @@ class R8H2ProotWineWrapperTest {
             )
             assertFalse("Missing /dev/kgsl-3d0 must not be bind-mounted", noKgslArgv.any { it.contains("kgsl-3d0") })
 
+            // Verify R8H11 fail-fast: dead Xvfb aborts immediately with real stderr and NEVER launches Wine
+            var wineInvokedOnDeadXvfb = false
+            val deadXvfbBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                xvfbReadyTimeoutMs = 500L,
+                xvfbPollIntervalMs = 10L,
+                processFactory = { cmd, _, _ ->
+                    if (cmd.contains("/usr/bin/Xvfb")) {
+                        MockProotProcess(
+                            stdout = "",
+                            stderr = "XKB: Failed to compile keymap\n",
+                            code = 1
+                        )
+                    } else {
+                        wineInvokedOnDeadXvfb = true
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    }
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val deadRes = deadXvfbBackend.launch(RuntimeLaunchRequest(gameDir, stubExe))
+            assertFalse("Launch must fail fast when Xvfb dies", deadRes.success)
+            assertFalse("Wine must NEVER be launched when Xvfb fails to start", wineInvokedOnDeadXvfb)
+            assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_XVFB_START_FAILED, deadRes.errorCode)
+            assertTrue(deadRes.message.contains("Display server (Xvfb) failed to start"))
+            assertTrue(deadRes.message.contains("XKB: Failed to compile keymap"))
+
+            // Verify R8H11 timeout: hung Xvfb without X0 socket is destroyed and Wine is NOT launched
+            var hungXvfbDestroyed = false
+            var wineInvokedOnHungXvfb = false
+            val hungXvfbBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                xvfbReadyTimeoutMs = 80L,
+                xvfbPollIntervalMs = 15L,
+                processFactory = { cmd, _, _ ->
+                    if (cmd.contains("/usr/bin/Xvfb")) {
+                        object : Process() {
+                            private val out = ByteArrayInputStream(ByteArray(0))
+                            private val err = ByteArrayInputStream("Xvfb hung\n".toByteArray(StandardCharsets.UTF_8))
+                            override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+                            override fun getInputStream(): InputStream = out
+                            override fun getErrorStream(): InputStream = err
+                            override fun waitFor(): Int = 0
+                            override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = true
+                            override fun exitValue(): Int {
+                                if (!hungXvfbDestroyed) throw IllegalThreadStateException("still alive")
+                                return 1
+                            }
+                            override fun destroy() { hungXvfbDestroyed = true }
+                        }
+                    } else {
+                        wineInvokedOnHungXvfb = true
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    }
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val hungRes = hungXvfbBackend.launch(RuntimeLaunchRequest(gameDir, stubExe))
+            assertFalse(hungRes.success)
+            assertTrue("Hung Xvfb process must be destroyed on timeout", hungXvfbDestroyed)
+            assertFalse("Wine must NEVER be launched when Xvfb times out", wineInvokedOnHungXvfb)
+            assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_XVFB_START_FAILED, hungRes.errorCode)
+            assertTrue(hungRes.message.contains("Display server (Xvfb) failed to start"))
+
             // Verify Wine cmd probe mode launches /usr/bin/wine cmd even without an exe target
             val probeLogs = mutableListOf<String>()
             var probeCmd: List<String> = emptyList()
             val probeBackend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
                 baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                manageXvfb = false,
                 processFactory = { cmd, _, _ ->
                     probeCmd = cmd
                     MockProotProcess(

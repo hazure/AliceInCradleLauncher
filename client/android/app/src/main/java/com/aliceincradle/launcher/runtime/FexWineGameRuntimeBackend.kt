@@ -160,6 +160,8 @@ object GamePathValidator {
             add(guestLayout.guestRoot)
             add("-b")
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
             if (kgslDeviceFile.exists()) {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
                 add("-b")
@@ -190,7 +192,9 @@ object GamePathValidator {
                 val canonicalMiniRoot = miniLibsDir.canonicalFile
                 val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
                 val boundGuestTargets = HashSet<String>()
-                val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + miniLibsBindMappings
+                val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS +
+                    miniLibsBindMappings +
+                    ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
                 for (mapping in effectiveMappings) {
                     val relSource = mapping.relativeSource.trim().trimStart('/')
                     val guestTarget = mapping.guestTarget.trim()
@@ -243,7 +247,9 @@ object GamePathValidator {
         val canonicalMiniRoot = miniLibsDir.canonicalFile
         val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
         val boundGuestTargets = HashSet<String>()
-        val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + miniLibsBindMappings
+        val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS +
+            miniLibsBindMappings +
+            ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
 
         return buildList {
             add(prootBinary.canonicalFile.absolutePath)
@@ -253,6 +259,8 @@ object GamePathValidator {
             add(guestLayout.guestRoot)
             add("-b")
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
             for (mapping in effectiveMappings) {
                 val relSource = mapping.relativeSource.trim().trimStart('/')
                 val guestTarget = mapping.guestTarget.trim()
@@ -281,6 +289,8 @@ object GamePathValidator {
             add("-screen")
             add("0")
             add(screenSpec)
+            add("-xkbdir")
+            add(guestLayout.guestXkbDir)
             add("-nolisten")
             add("tcp")
         }
@@ -580,6 +590,8 @@ class FexWineGameRuntimeBackend(
         request.onLog(
             "[ENV] proot=$useProot, WINEPREFIX=${builtEnv.env["WINEPREFIX"]}, " +
                 "WINELOADER=${builtEnv.env["WINELOADER"]}, " +
+                "DISPLAY=${builtEnv.env["DISPLAY"] ?: "<none>"}, " +
+                "VK_ICD_FILENAMES=${builtEnv.env["VK_ICD_FILENAMES"] ?: "<none>"}, " +
                 "PROOT_TMP_DIR=${builtEnv.env["PROOT_TMP_DIR"] ?: "<none>"}, " +
                 "FEX_TSOENABLED=${builtEnv.env["FEX_TSOENABLED"]}, " +
                 "FEX_X87REDUCEDPRECISION=${builtEnv.env["FEX_X87REDUCEDPRECISION"]}, " +
@@ -667,11 +679,15 @@ class FexWineGameRuntimeBackend(
                     val startedXvfb = processFactory(xvfbCmd, x11TmpDir, launchEnv)
                     xvfbProcess = startedXvfb
                     activeXvfbProcess.set(startedXvfb)
+                    val xvfbStderrLines = java.util.Collections.synchronizedList(mutableListOf<String>())
                     xvfbStderrThread = Thread({
                         try {
                             BufferedReader(InputStreamReader(startedXvfb.errorStream, StandardCharsets.UTF_8)).use { reader ->
                                 var line = reader.readLine()
                                 while (line != null) {
+                                    if (xvfbStderrLines.size < 40) {
+                                        xvfbStderrLines.add(line)
+                                    }
                                     request.onLog("[X11] $line")
                                     line = reader.readLine()
                                 }
@@ -692,7 +708,27 @@ class FexWineGameRuntimeBackend(
                     if (socketReady) {
                         request.onLog("[X11] Xvfb ${effectiveGuestLayout.guestDisplay} 已就绪 (/tmp/.X11-unix/X0)")
                     } else {
-                        request.onLog("[WARN] 等待 /tmp/.X11-unix/X0 超时 (${xvfbReadyTimeoutMs}ms)，继续尝试拉起 Wine")
+                        terminateProcessGracefully(startedXvfb)
+                        activeXvfbProcess.compareAndSet(startedXvfb, null)
+                        xvfbProcess = null
+                        xvfbStderrThread.join(300L)
+                        val stderrSnippet = synchronized(xvfbStderrLines) {
+                            xvfbStderrLines.joinToString(" | ").trim()
+                        }
+                        val failMsg = if (stderrSnippet.isNotEmpty()) {
+                            "$XVFB_START_FAILED_MESSAGE: $stderrSnippet"
+                        } else {
+                            XVFB_START_FAILED_MESSAGE
+                        }
+                        AppLogger.e(TAG, failMsg)
+                        request.onLog("[ERROR] $failMsg")
+                        return@withContext RuntimeLaunchResult(
+                            success = false,
+                            backendId = backendId,
+                            message = failMsg,
+                            isPlaceholder = false,
+                            errorCode = ERROR_CODE_XVFB_START_FAILED
+                        )
                     }
                 }
             }
@@ -898,10 +934,12 @@ class FexWineGameRuntimeBackend(
         }
         val markerFile = File(targetDir, MINI_LIBS_MARKER_FILE)
         val expectedSha = manifest.archiveSha256.trim()
+        val expectedStamp = "${manifest.miniLibsVersion.trim()}:$expectedSha"
         val libSubDir = File(targetDir, "lib")
         if (libSubDir.isDirectory && markerFile.isFile) {
-            val recordedSha = kotlin.runCatching { markerFile.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
-            if (expectedSha.isEmpty() || recordedSha.equals(expectedSha, ignoreCase = true)) {
+            val recordedStamp = kotlin.runCatching { markerFile.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+            val hasRequiredR8H11Assets = hasRequiredMiniLibsAssets(targetDir)
+            if (hasRequiredR8H11Assets && (expectedSha.isEmpty() || recordedStamp.equals(expectedStamp, ignoreCase = true))) {
                 cleanupStaleNoExecHack(targetDir, onLog)
                 return targetDir
             }
@@ -929,7 +967,7 @@ class FexWineGameRuntimeBackend(
             }
             try {
                 WineRuntimeExtractor.extractTarOrTarGz(tempArchive, stagingDir)
-                File(stagingDir, MINI_LIBS_MARKER_FILE).writeText(expectedSha, StandardCharsets.UTF_8)
+                File(stagingDir, MINI_LIBS_MARKER_FILE).writeText(expectedStamp, StandardCharsets.UTF_8)
                 val backupDir = File(targetDir.parentFile ?: targetDir, "${targetDir.name}.old")
                 if (backupDir.exists()) backupDir.deleteRecursively()
                 if (targetDir.exists() && !targetDir.renameTo(backupDir)) {
@@ -980,13 +1018,7 @@ class FexWineGameRuntimeBackend(
             if (socketFile.exists()) {
                 return true
             }
-            val exited = try {
-                xvfbProcess.exitValue()
-                true
-            } catch (_: IllegalThreadStateException) {
-                false
-            }
-            if (exited) {
+            if (!xvfbProcess.isAlive) {
                 return socketFile.exists()
             }
             try {
@@ -998,6 +1030,13 @@ class FexWineGameRuntimeBackend(
         }
         return socketFile.exists()
     }
+
+    internal fun hasRequiredMiniLibsAssets(miniLibsRoot: File): Boolean =
+        File(miniLibsRoot, "bin/Xvfb").isFile &&
+            File(miniLibsRoot, "bin/xkbcomp").isFile &&
+            File(miniLibsRoot, "bin/sh").isFile &&
+            File(miniLibsRoot, "share/X11/xkb").isDirectory &&
+            File(miniLibsRoot, "lib/libgnutls.so.30").isFile
 
     private fun cleanupStaleNoExecHack(miniLibsRoot: File, onLog: (String) -> Unit) {
         val staleCandidates = listOf(
@@ -1018,6 +1057,8 @@ class FexWineGameRuntimeBackend(
         const val WINE_PROBE_CMD = "cmd"
         const val WINE_PROBE_NOTEPAD = "notepad"
         const val ERROR_CODE_WX_EACCES = "WINE_WX_EACCES"
+        const val ERROR_CODE_XVFB_START_FAILED = "XVFB_START_FAILED"
+        const val XVFB_START_FAILED_MESSAGE = "Display server (Xvfb) failed to start"
         const val WX_EACCES_USER_MESSAGE = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"
         private const val MINI_LIBS_MARKER_FILE = ".mini-libs.sha256"
         private const val TAG = "AICL_FEX_WINE"
