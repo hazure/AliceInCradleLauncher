@@ -940,11 +940,11 @@ class FexWineGameRuntimeBackend(
                     guestLayout = effectiveGuestLayout,
                     kgslDeviceFile = kgslDeviceFile
                 )
-                request.onLog("[WINESERVER] 启动前台调试服务 (-d1 状态机窗口抓取): ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
+                request.onLog("[WINESERVER] 启动前台调试服务 (-d1 线程前置环形缓冲抓取): ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
                 val startedWineserver = processFactory(wineserverCmd, x11TmpDir, launchEnv)
                 wineserverProcess = startedWineserver
                 activeWineserverProcess.set(startedWineserver)
-                val windowCapture = WineserverInitWindowCapture(maxLines = MAX_WINESERVER_WINDOW_LINES)
+                val windowCapture = WineserverInitWindowCapture(ringBufferCapacity = MAX_WINESERVER_RINGBUF_LINES)
                 val handleWineserverLine: (String) -> Unit = { line ->
                     synchronized(wineserverDiagLines) {
                         if (wineserverDiagLines.size < 40) {
@@ -1716,7 +1716,7 @@ class FexWineGameRuntimeBackend(
         const val MAX_TRACE_SERVER_MSG_LINES = 60
         const val MAX_PRIORITY_DIAG_LINES = 50
         const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
-        const val MAX_WINESERVER_WINDOW_LINES = 45
+        const val MAX_WINESERVER_RINGBUF_LINES = 50
         const val WINESERVER_WINDOW_TRIGGER = "get_process_winstation("
 
         val WINESERVER_EXCLUDED_KEYWORDS: List<String> = listOf(
@@ -1730,11 +1730,10 @@ class FexWineGameRuntimeBackend(
             WINESERVER_THREAD_PREFIX_REGEX.find(line)?.groupValues?.getOrNull(1)
 
         internal class WineserverInitWindowCapture(
-            private val maxLines: Int = MAX_WINESERVER_WINDOW_LINES,
+            private val ringBufferCapacity: Int = MAX_WINESERVER_RINGBUF_LINES,
             private val triggerToken: String = WINESERVER_WINDOW_TRIGGER
         ) {
-            private var trackedThreadPrefix: String? = null
-            private var capturedCount: Int = 0
+            private val perThreadRingBuffers = HashMap<String, ArrayDeque<String>>()
             private var completed: Boolean = false
 
             @Synchronized
@@ -1743,31 +1742,28 @@ class FexWineGameRuntimeBackend(
                 if (WINESERVER_EXCLUDED_KEYWORDS.any { excluded -> line.contains(excluded, ignoreCase = true) }) {
                     return
                 }
-                val currentPrefix = trackedThreadPrefix
-                if (currentPrefix == null) {
-                    if (!line.contains(triggerToken, ignoreCase = true)) {
-                        return
+                val rawPrefix = extractWineserverThreadPrefix(line) ?: return
+                val normalizedKey = rawPrefix.lowercase(java.util.Locale.ROOT)
+                if (line.contains(triggerToken, ignoreCase = true)) {
+                    val history = perThreadRingBuffers[normalizedKey]
+                    val historyCount = history?.size ?: 0
+                    emit("[WINESERVER] 命中触发线程 $rawPrefix，回放此前缓存的 $historyCount 条请求/返回及当前触发行")
+                    if (history != null) {
+                        for (buffered in history) {
+                            emit("[WINESERVER] $buffered")
+                        }
                     }
-                    val extracted = extractWineserverThreadPrefix(line) ?: return
-                    trackedThreadPrefix = extracted
-                    capturedCount = 1
-                    emit("[WINESERVER] 命中触发线程 $extracted，开始抓取连续 $maxLines 条窗口日志")
                     emit("[WINESERVER] $line")
-                    if (capturedCount >= maxLines) {
-                        completed = true
-                        emit("[WARN] [WINESERVER] 线程 $extracted 连续 $maxLines 条窗口日志抓取完毕，已自动停止打印防刷屏")
-                    }
-                    return
-                }
-                if (!line.trimStart().startsWith(currentPrefix, ignoreCase = true)) {
-                    return
-                }
-                capturedCount++
-                emit("[WINESERVER] $line")
-                if (capturedCount >= maxLines) {
+                    perThreadRingBuffers.clear()
                     completed = true
-                    emit("[WARN] [WINESERVER] 线程 $currentPrefix 连续 $maxLines 条窗口日志抓取完毕，已自动停止打印防刷屏")
+                    emit("[WARN] [WINESERVER] 线程 $rawPrefix 前置环形缓冲回放完毕，已立即停止后续 wineserver 日志打印防刷屏")
+                    return
                 }
+                val deque = perThreadRingBuffers.getOrPut(normalizedKey) { ArrayDeque(ringBufferCapacity) }
+                if (deque.size >= ringBufferCapacity) {
+                    deque.removeFirst()
+                }
+                deque.addLast(line)
             }
         }
 
