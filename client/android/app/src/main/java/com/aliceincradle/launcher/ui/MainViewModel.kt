@@ -167,8 +167,10 @@ data class GameRuntimeUiState(
     val isLogPanelExpanded: Boolean = true,
     val displayKind: String? = null,
     val framebufferPath: String? = null,
+    val displaySocketPath: String? = null,
     val inputSocketPath: String? = null,
     val displaySessionId: String = "",
+    val displayTransport: String? = null,
     val isDisplayActive: Boolean = false,
     val backendName: String = "",
     val exitCode: Int? = null,
@@ -2027,8 +2029,10 @@ class MainViewModel @JvmOverloads constructor(
                                     gameRuntime = state.gameRuntime.copy(
                                         displayKind = descriptor.kind,
                                         framebufferPath = descriptor.framebufferFile?.absolutePath,
+                                        displaySocketPath = descriptor.displaySocketPath,
                                         inputSocketPath = descriptor.inputSocketPath,
                                         displaySessionId = descriptor.sessionId,
+                                        displayTransport = descriptor.transport,
                                         isDisplayActive = descriptor.isActive
                                     )
                                 )

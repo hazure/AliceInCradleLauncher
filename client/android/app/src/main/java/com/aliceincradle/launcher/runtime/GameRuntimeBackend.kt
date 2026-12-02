@@ -9,11 +9,16 @@ data class RuntimeDisplayDescriptor(
     val isActive: Boolean = false,
     val winePrefixDir: File? = null,
     val inputSocketPath: String? = null,
-    val sessionId: String = ""
+    val sessionId: String = "",
+    val displaySocketPath: String? = null,
+    val transport: String = TRANSPORT_XVFB_FBDIR
 ) {
     companion object {
         const val KIND_XVFB_FBDIR = "xvfb_fbdir"
         const val KIND_BIONIC_DAC = "bionic_dac"
+        const val TRANSPORT_XVFB_FBDIR = "xvfb-fbdir"
+        const val TRANSPORT_SHM_FB = "shm-fb"
+        const val TRANSPORT_AHB_DAC = "ahb-dac"
     }
 }
 

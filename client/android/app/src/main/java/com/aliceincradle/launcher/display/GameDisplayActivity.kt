@@ -48,9 +48,20 @@ import java.util.concurrent.atomic.AtomicReference
 data class GameDisplayLaunchParams(
     val displayKind: String = "",
     val framebufferPath: String = "",
+    val displaySocketPath: String = "",
     val inputSocketPath: String = "",
-    val sessionId: String = ""
-)
+    val sessionId: String = "",
+    val transport: String = ""
+) {
+    fun usesDacDisplay(): Boolean = displaySocketPath.isNotBlank()
+
+    fun resolvedTransport(): String = when {
+        transport.isNotBlank() -> transport
+        displaySocketPath.isNotBlank() -> com.aliceincradle.launcher.runtime.RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC
+        framebufferPath.isNotBlank() -> com.aliceincradle.launcher.runtime.RuntimeDisplayDescriptor.TRANSPORT_SHM_FB
+        else -> ""
+    }
+}
 
 /**
  * Isolated `:game` process fullscreen activity hosting the game [SurfaceView],
@@ -89,8 +100,10 @@ class GameDisplayActivity : ComponentActivity() {
                 GameDisplayScreen(
                     displayKind = params.displayKind,
                     framebufferPath = params.framebufferPath,
+                    displaySocketPath = params.displaySocketPath,
                     inputSocketPath = params.inputSocketPath,
                     sessionId = params.sessionId,
+                    transport = params.transport,
                     currentViewportRef = currentViewport,
                     touchClient = touchClient,
                     onStopGame = {
@@ -137,30 +150,38 @@ class GameDisplayActivity : ComponentActivity() {
         const val ACTION_STOP_GAME = "com.aliceincradle.launcher.action.STOP_GAME"
         const val EXTRA_DISPLAY_KIND = "extra_display_kind"
         const val EXTRA_FRAMEBUFFER_PATH = "extra_framebuffer_path"
+        const val EXTRA_DISPLAY_SOCKET_PATH = "extra_display_socket_path"
         const val EXTRA_INPUT_SOCKET_PATH = "extra_input_socket_path"
         const val EXTRA_SESSION_ID = "extra_session_id"
+        const val EXTRA_TRANSPORT = "extra_transport"
 
         fun createIntent(
             context: Context,
             displayKind: String?,
             framebufferPath: String?,
             inputSocketPath: String?,
-            sessionId: String
+            sessionId: String,
+            displaySocketPath: String? = null,
+            transport: String? = null
         ): Intent = Intent(context, GameDisplayActivity::class.java).apply {
             if (context !is Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             putExtra(EXTRA_DISPLAY_KIND, displayKind.orEmpty())
             putExtra(EXTRA_FRAMEBUFFER_PATH, framebufferPath.orEmpty())
+            putExtra(EXTRA_DISPLAY_SOCKET_PATH, displaySocketPath.orEmpty())
             putExtra(EXTRA_INPUT_SOCKET_PATH, inputSocketPath.orEmpty())
             putExtra(EXTRA_SESSION_ID, sessionId)
+            putExtra(EXTRA_TRANSPORT, transport.orEmpty())
         }
 
         fun parseLaunchParams(intent: Intent?): GameDisplayLaunchParams = GameDisplayLaunchParams(
             displayKind = intent?.getStringExtra(EXTRA_DISPLAY_KIND).orEmpty(),
             framebufferPath = intent?.getStringExtra(EXTRA_FRAMEBUFFER_PATH).orEmpty(),
+            displaySocketPath = intent?.getStringExtra(EXTRA_DISPLAY_SOCKET_PATH).orEmpty(),
             inputSocketPath = intent?.getStringExtra(EXTRA_INPUT_SOCKET_PATH).orEmpty(),
-            sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+            sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty(),
+            transport = intent?.getStringExtra(EXTRA_TRANSPORT).orEmpty()
         )
     }
 }
@@ -169,27 +190,35 @@ class GameDisplayActivity : ComponentActivity() {
 private fun GameDisplayScreen(
     displayKind: String,
     framebufferPath: String,
+    displaySocketPath: String,
     inputSocketPath: String,
     sessionId: String,
+    transport: String,
     currentViewportRef: AtomicReference<DisplayViewportRect>,
     touchClient: DacTouchInputClient?,
     onStopGame: () -> Unit
 ) {
     var surfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
-    var hasRenderedFrame by remember(framebufferPath) { mutableStateOf(false) }
+    var hasRenderedFrame by remember(framebufferPath, displaySocketPath) { mutableStateOf(false) }
     var showOverlayLogs by remember { mutableStateOf(false) }
     var lastTouchDiag by remember { mutableStateOf("等待画面与触摸输入...") }
+    var dacStats by remember(displaySocketPath) { mutableStateOf(DacDisplayStats()) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestTouchClient by rememberUpdatedState(touchClient)
     val latestSessionId by rememberUpdatedState(sessionId)
 
-    DisposableEffect(surfaceHolder, displayKind, framebufferPath) {
+    DisposableEffect(surfaceHolder, displayKind, framebufferPath, displaySocketPath, sessionId) {
         val holder = surfaceHolder
-        val source = if (holder != null && framebufferPath.isNotBlank()) {
+        val source = if (holder != null && (displaySocketPath.isNotBlank() || framebufferPath.isNotBlank())) {
             DisplayFrameSourceFactory.createFromPath(
                 displayKind = displayKind.ifBlank { null },
-                framebufferPath = framebufferPath,
-                isActive = true
+                framebufferPath = framebufferPath.ifBlank { null },
+                isActive = true,
+                displaySocketPath = displaySocketPath.ifBlank { null },
+                sessionId = sessionId,
+                onDacStatsChanged = { stats ->
+                    mainHandler.post { dacStats = stats }
+                }
             )
         } else {
             null
@@ -269,8 +298,14 @@ private fun GameDisplayScreen(
         )
 
         if (!hasRenderedFrame) {
+            val waitText = when {
+                displaySocketPath.isNotBlank() ->
+                    "DAC 通道 (${dacStats.state.name}): ${dacStats.lastMessageType.ifBlank { displaySocketPath }} (frames=${dacStats.frameCount})"
+                framebufferPath.isNotBlank() -> "正在连接帧缓冲: $framebufferPath"
+                else -> "未指定显示源路径"
+            }
             Text(
-                text = if (framebufferPath.isBlank()) "未指定帧缓冲路径" else "正在连接帧缓冲: $framebufferPath",
+                text = waitText,
                 color = Color.White.copy(alpha = 0.78f),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier
@@ -323,15 +358,23 @@ private fun GameDisplayScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "进程: :game | session=${sessionId.ifBlank { "default" }}",
+                            text = "进程: :game | transport=${transport.ifBlank { if (displaySocketPath.isNotBlank()) "ahb-dac" else "xvfb-fbdir" }} | session=${sessionId.ifBlank { "default" }}",
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
                         )
-                        Text(
-                            text = "fb=$framebufferPath",
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                        )
+                        if (displaySocketPath.isNotBlank()) {
+                            Text(
+                                text = "dac=${dacStats.state.name} frames=${dacStats.frameCount} (${dacStats.width}x${dacStats.height}) msg=${dacStats.lastMessageType}",
+                                color = Color(0xFF80DEEA),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                            )
+                        } else {
+                            Text(
+                                text = "fb=$framebufferPath",
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                            )
+                        }
                         Text(
                             text = lastTouchDiag,
                             color = Color(0xFFA5D6A7),

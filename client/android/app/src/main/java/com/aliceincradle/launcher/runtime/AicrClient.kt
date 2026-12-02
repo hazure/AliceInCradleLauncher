@@ -47,6 +47,58 @@ data class AicrNdjsonEvent(
     }
 }
 
+data class AicrSessionConfig(
+    val sessionId: String,
+    val displayBackend: String = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC,
+    val dacLayerDir: String? = null,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val displaySocketPath: String = "",
+    val inputSocketPath: String = "",
+    val fullscreen: Boolean = true,
+    val wineRuntimeDir: String = "",
+    val winePrefixDir: String = "",
+    val gameRootDir: String = "",
+    val executablePath: String = "",
+    val dxvkDir: String? = null,
+    val pidFilePath: String? = null
+) {
+    fun toJsonString(): String = JSONObject().apply {
+        put("sessionId", sessionId)
+        if (displayBackend.isNotBlank()) put("displayBackend", displayBackend)
+        if (!dacLayerDir.isNullOrBlank()) put("dacLayerDir", dacLayerDir)
+        if (width > 0) put("width", width)
+        if (height > 0) put("height", height)
+        if (displaySocketPath.isNotBlank()) put("displaySocketPath", displaySocketPath)
+        if (inputSocketPath.isNotBlank()) put("inputSocketPath", inputSocketPath)
+        put("fullscreen", fullscreen)
+        if (wineRuntimeDir.isNotBlank()) put("wineRuntimeDir", wineRuntimeDir)
+        if (winePrefixDir.isNotBlank()) put("winePrefixDir", winePrefixDir)
+        if (gameRootDir.isNotBlank()) put("gameRootDir", gameRootDir)
+        if (executablePath.isNotBlank()) put("executablePath", executablePath)
+        if (!dxvkDir.isNullOrBlank()) put("dxvkDir", dxvkDir)
+        if (!pidFilePath.isNullOrBlank()) put("pidFilePath", pidFilePath)
+    }.toString(2)
+
+    fun writeToFile(targetFile: File): File {
+        targetFile.parentFile?.let { parent ->
+            if (!parent.exists()) {
+                parent.mkdirs()
+            }
+        }
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        tmpFile.writeText(toJsonString(), StandardCharsets.UTF_8)
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        if (!tmpFile.renameTo(targetFile)) {
+            targetFile.writeText(tmpFile.readText(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
+            tmpFile.delete()
+        }
+        return targetFile
+    }
+}
+
 data class AicrCommandResult(
     val exitCode: Int,
     val events: List<AicrNdjsonEvent>,
@@ -66,10 +118,14 @@ data class AicrCommandResult(
 class AicrClient(
     private val pathProvider: StoragePathProvider,
     private val binaryProvider: () -> File? = { pathProvider.aicrNativeBinaryFile },
-    private val processFactory: (List<String>, File?) -> Process = { cmd, workDir ->
+    private val processFactory: ((List<String>, File?) -> Process)? = null,
+    private val envProcessFactory: (List<String>, File?, Map<String, String>) -> Process = { cmd, workDir, extraEnv ->
         ProcessBuilder(cmd).apply {
             if (workDir != null && workDir.isDirectory) {
                 directory(workDir)
+            }
+            if (extraEnv.isNotEmpty()) {
+                environment().putAll(extraEnv)
             }
             redirectErrorStream(false)
         }.start()
@@ -135,42 +191,48 @@ class AicrClient(
         executableFile: File,
         dxvkDir: File? = null,
         pidFile: File? = null,
+        configFile: File? = null,
+        extraEnv: Map<String, String> = emptyMap(),
         onProcessStarted: (Process) -> Unit = {},
         onEvent: (AicrNdjsonEvent) -> Unit = {},
         onLog: (String) -> Unit = {}
     ): AicrCommandResult {
-        val args = buildList {
-            add("launch")
-            add("--json")
-            add("--session-id")
-            add(sessionId)
-            if (displaySocketPath.isNotBlank()) {
-                add("--display-socket")
-                add(displaySocketPath)
-            }
-            if (inputSocketPath.isNotBlank()) {
-                add("--input-socket")
-                add(inputSocketPath)
-            }
-            add("--fullscreen=${if (fullscreen) "true" else "false"}")
-            add("--runtime-dir")
-            add(runtimeDir.absolutePath)
-            add("--prefix")
-            add(prefixDir.absolutePath)
-            add("--game-dir")
-            add(gameRootDir.absolutePath)
-            add("--exe")
-            add(executableFile.absolutePath)
-            if (dxvkDir != null) {
-                add("--dxvk-dir")
-                add(dxvkDir.absolutePath)
-            }
-            if (pidFile != null) {
-                add("--pid-file")
-                add(pidFile.absolutePath)
+        val args = if (configFile != null) {
+            listOf("launch", "--config", configFile.absolutePath, "--json")
+        } else {
+            buildList {
+                add("launch")
+                add("--json")
+                add("--session-id")
+                add(sessionId)
+                if (displaySocketPath.isNotBlank()) {
+                    add("--display-socket")
+                    add(displaySocketPath)
+                }
+                if (inputSocketPath.isNotBlank()) {
+                    add("--input-socket")
+                    add(inputSocketPath)
+                }
+                add("--fullscreen=${if (fullscreen) "true" else "false"}")
+                add("--runtime-dir")
+                add(runtimeDir.absolutePath)
+                add("--prefix")
+                add(prefixDir.absolutePath)
+                add("--game-dir")
+                add(gameRootDir.absolutePath)
+                add("--exe")
+                add(executableFile.absolutePath)
+                if (dxvkDir != null) {
+                    add("--dxvk-dir")
+                    add(dxvkDir.absolutePath)
+                }
+                if (pidFile != null) {
+                    add("--pid-file")
+                    add(pidFile.absolutePath)
+                }
             }
         }
-        return exec(args, gameRootDir, onEvent, onLog, onProcessStarted)
+        return exec(args, gameRootDir, onEvent, onLog, onProcessStarted, extraEnv)
     }
 
     suspend fun stop(
@@ -189,7 +251,8 @@ class AicrClient(
         workDir: File?,
         onEvent: (AicrNdjsonEvent) -> Unit,
         onLog: (String) -> Unit,
-        onProcessStarted: (Process) -> Unit = {}
+        onProcessStarted: (Process) -> Unit = {},
+        extraEnv: Map<String, String> = emptyMap()
     ): AicrCommandResult = withContext(ioDispatcher) {
         val bin = binaryProvider()
         if (bin == null || !bin.isFile) {
@@ -199,7 +262,7 @@ class AicrClient(
         }
 
         val cmd = listOf(bin.absolutePath) + args
-        val proc = processFactory(cmd, workDir)
+        val proc = processFactory?.invoke(cmd, workDir) ?: envProcessFactory(cmd, workDir, extraEnv)
         onProcessStarted(proc)
 
         val events = Collections.synchronizedList(mutableListOf<AicrNdjsonEvent>())

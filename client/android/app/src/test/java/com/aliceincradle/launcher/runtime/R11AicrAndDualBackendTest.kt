@@ -149,6 +149,116 @@ class R11AicrAndDualBackendTest {
         }
     }
 
+    @Test
+    fun bionicBackendRunsProbeInjectsDacLayerEnvAndExposesDisplayDescriptor() = runBlocking {
+        val root = Files.createTempDirectory("aicl-r13-bionic-wiring").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeDir = File(root, "native").apply { mkdirs() }
+            val gameDir = File(root, "game").apply { mkdirs() }
+            val exe = File(gameDir, "stub.exe").apply { writeText("MZ") }
+            val fakeAicr = File(nativeDir, "libaicr.so").apply {
+                writeText("bin")
+                setExecutable(true, false)
+            }
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeDir }
+            )
+            File(paths.bionicWineDir, "bin").mkdirs()
+            File(paths.bionicWineDir, "bin/wine").writeText("bionic-wine")
+            paths.dacLayerDir.mkdirs()
+
+            var capturedLaunchEnv: Map<String, String> = emptyMap()
+            var capturedLaunchCmd: List<String> = emptyList()
+            val client = AicrClient(
+                pathProvider = paths,
+                binaryProvider = { fakeAicr },
+                ioDispatcher = Dispatchers.Unconfined,
+                envProcessFactory = { cmd, _, extraEnv ->
+                    val sub = cmd.getOrNull(1).orEmpty()
+                    if (sub == "launch") {
+                        capturedLaunchCmd = cmd
+                        capturedLaunchEnv = extraEnv
+                        val out = """{"schemaVersion":1,"command":"launch","event":"display","success":true,"data":{"transport":"ahb-dac","displaySocketPath":"${paths.dacSocketDir.absolutePath}/override-disp.sock"},"timestamp":"2026-12-02T00:00:00Z"}""" + "\n" +
+                            """{"schemaVersion":1,"command":"launch","event":"result","success":true,"data":{"exitCode":0},"timestamp":"2026-12-02T00:00:01Z"}""" + "\n"
+                        fakeProcess(stdout = out, stderr = "", exitCode = 0)
+                    } else {
+                        val out = """{"schemaVersion":1,"command":"probe","event":"result","success":true,"data":{"driverKind":"bionic-turnip","hasKgsl":true,"icdPath":"/icd/turnip.json","reason":"Adreno KGSL"},"timestamp":"2026-12-02T00:00:00Z"}""" + "\n"
+                        fakeProcess(stdout = out, stderr = "", exitCode = 0)
+                    }
+                }
+            )
+
+            val backend = BionicAicrGameRuntimeBackend(
+                pathProvider = paths,
+                aicrClient = client,
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val descriptors = mutableListOf<RuntimeDisplayDescriptor>()
+            val logs = mutableListOf<String>()
+            val res = backend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = exe,
+                    onLog = { logs += it },
+                    onDisplayStateChanged = { descriptors += it }
+                )
+            )
+            assertTrue(res.success)
+            assertFalse(capturedLaunchCmd.contains("--config"))
+            assertTrue(capturedLaunchCmd.contains("--session-id"))
+            val configFiles = paths.dacSocketDir.listFiles { f -> f.name.endsWith("-config.json") }?.toList().orEmpty()
+            assertEquals(1, configFiles.size)
+            val configJson = org.json.JSONObject(configFiles.first().readText())
+            assertEquals("ahb-dac", configJson.getString("displayBackend"))
+            assertEquals(paths.dacLayerDir.absolutePath, configJson.getString("dacLayerDir"))
+            assertTrue(configJson.getBoolean("fullscreen"))
+            assertEquals("ahb-dac", capturedLaunchEnv["AICL_DISPLAY_BACKEND"])
+            assertEquals("1", capturedLaunchEnv["AICL_DAC_ENABLE"])
+            assertEquals("VK_LAYER_AICL_DAC", capturedLaunchEnv["VK_INSTANCE_LAYERS"])
+            assertEquals(paths.dacLayerDir.absolutePath, capturedLaunchEnv["VK_LAYER_PATH"])
+            assertTrue(logs.any { it.contains("driver=bionic-turnip") })
+            assertTrue(logs.any { it.contains("显示事件就绪") })
+            assertTrue(descriptors.any { it.transport == RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC && !it.displaySocketPath.isNullOrBlank() })
+            assertFalse(descriptors.last().isActive)
+
+            // Verify AicrClient.launch --config overload
+            var capturedConfigCmd: List<String> = emptyList()
+            val configClient = AicrClient(
+                pathProvider = paths,
+                binaryProvider = { fakeAicr },
+                ioDispatcher = Dispatchers.Unconfined,
+                processFactory = { cmd, _ ->
+                    capturedConfigCmd = cmd
+                    fakeProcess(
+                        stdout = """{"schemaVersion":1,"command":"launch","event":"result","success":true,"data":{"exitCode":0},"timestamp":"2026-12-02T00:00:00Z"}""" + "\n",
+                        stderr = "",
+                        exitCode = 0
+                    )
+                }
+            )
+            val cfgLaunchRes = configClient.launch(
+                sessionId = "s-cfg",
+                displaySocketPath = "",
+                inputSocketPath = "",
+                fullscreen = true,
+                runtimeDir = paths.bionicWineDir,
+                prefixDir = paths.winePrefixDir,
+                gameRootDir = gameDir,
+                executableFile = exe,
+                configFile = configFiles.first()
+            )
+            assertTrue(cfgLaunchRes.isSuccess)
+            assertTrue(capturedConfigCmd.contains("--config"))
+            assertTrue(capturedConfigCmd.contains(configFiles.first().absolutePath))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun fakeProcess(stdout: String, stderr: String, exitCode: Int): Process = object : Process() {
         private val outStream = ByteArrayInputStream(stdout.toByteArray(StandardCharsets.UTF_8))
         private val errStream = ByteArrayInputStream(stderr.toByteArray(StandardCharsets.UTF_8))

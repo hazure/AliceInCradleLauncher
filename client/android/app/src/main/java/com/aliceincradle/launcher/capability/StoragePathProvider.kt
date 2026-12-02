@@ -85,12 +85,36 @@ class StoragePathProvider(
     val gameCrashLogFile: File get() = File(cacheDirProvider(), GAME_CRASH_LOG_NAME)
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
     val bionicWineDir: File get() = File(depsDir, BIONIC_WINE_DIR)
+    val dacLayerDir: File get() = File(depsDir, DAC_LAYER_DIR)
+    val dacLayerLibraryFile: File get() = File(dacLayerDir, DAC_LAYER_LIB_NAME)
+    val dacLayerManifestFile: File get() = File(dacLayerDir, DAC_LAYER_MANIFEST_NAME)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
     val runtimeRootDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), RUNTIME_DIR), "Runtime")
     val wineRuntimeDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINE_DIR), "Runtime/wine")
     val miniLibsDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, MINI_LIBS_DIR), "Runtime/mini-libs")
     val winePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINEPREFIX_DIR), "Runtime/wineprefix")
+
+    val dacDisplaySocketFile: File get() = File(dacSocketDir, DAC_DISPLAY_SOCKET_NAME)
+    val dacInputSocketFile: File get() = File(dacSocketDir, DAC_INPUT_SOCKET_NAME)
+
+    fun hasValidDacLayer(): Boolean =
+        dacLayerDir.isDirectory && dacLayerLibraryFile.isFile && dacLayerManifestFile.isFile
+
+    fun dacDisplaySocketFile(sessionId: String): File {
+        val safeId = sanitizePathSegment(sessionId, "default")
+        return File(dacSocketDir, "$safeId-display.sock")
+    }
+
+    fun dacInputSocketFile(sessionId: String): File {
+        val safeId = sanitizePathSegment(sessionId, "default")
+        return File(dacSocketDir, "$safeId-input.sock")
+    }
+
+    fun dacSessionConfigFile(sessionId: String): File {
+        val safeId = sanitizePathSegment(sessionId, "default")
+        return File(dacSocketDir, "$safeId-config.json")
+    }
 
     fun openBundledAsset(assetPath: String): InputStream? = assetOpener?.invoke(assetPath)
     val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
@@ -275,7 +299,12 @@ class StoragePathProvider(
         const val AICP_NATIVE_LIB_NAME = "libaicp.so"
         const val AICR_NATIVE_LIB_NAME = "libaicr.so"
         const val BIONIC_WINE_DIR = "bionic_wine"
+        const val DAC_LAYER_DIR = "dac_layer"
+        const val DAC_LAYER_LIB_NAME = "libaicl_dac.so"
+        const val DAC_LAYER_MANIFEST_NAME = "VkLayer_aicl_dac.json"
         const val DAC_SOCK_DIR = "dac"
+        const val DAC_DISPLAY_SOCKET_NAME = "display.sock"
+        const val DAC_INPUT_SOCKET_NAME = "input.sock"
         const val GAME_CRASH_LOG_NAME = "game_crash.log"
         const val AICP_BINARY_NAME = "aicp"
         const val GAMES_DIR = "Games"

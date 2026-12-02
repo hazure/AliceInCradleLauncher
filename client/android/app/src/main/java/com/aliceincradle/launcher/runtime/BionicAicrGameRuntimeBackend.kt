@@ -75,10 +75,66 @@ class BionicAicrGameRuntimeBackend(
         }
         val sessionId = "bionic-" + UUID.randomUUID().toString().take(8)
         val sockDir = pathProvider.dacSocketDir
-        val displaySock = File(sockDir, "$sessionId-display.sock").absolutePath
-        val inputSock = File(sockDir, "$sessionId-input.sock").absolutePath
+        val displaySock = pathProvider.dacDisplaySocketFile(sessionId).absolutePath
+        val inputSock = pathProvider.dacInputSocketFile(sessionId).absolutePath
         val pidFile = File(sockDir, "$sessionId.pid")
+        val configFile = pathProvider.dacSessionConfigFile(sessionId)
         val winePrefixDir = pathProvider.winePrefixDir
+        val dacLayerDir = pathProvider.dacLayerDir
+        val validDxvkDir = pathProvider.depsDxvkDir.takeIf { it.isDirectory }
+        val targetWidth = request.envOverrides["AICL_DAC_WIDTH"]?.toIntOrNull() ?: DEFAULT_DISPLAY_WIDTH
+        val targetHeight = request.envOverrides["AICL_DAC_HEIGHT"]?.toIntOrNull() ?: DEFAULT_DISPLAY_HEIGHT
+
+        val sessionConfig = AicrSessionConfig(
+            sessionId = sessionId,
+            displayBackend = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC,
+            dacLayerDir = dacLayerDir.takeIf { it.isDirectory }?.absolutePath,
+            width = targetWidth,
+            height = targetHeight,
+            displaySocketPath = displaySock,
+            inputSocketPath = inputSock,
+            fullscreen = true,
+            wineRuntimeDir = pathProvider.bionicWineDir.absolutePath,
+            winePrefixDir = winePrefixDir.absolutePath,
+            gameRootDir = request.gameRootDir.absolutePath,
+            executablePath = request.executableFile.absolutePath,
+            dxvkDir = validDxvkDir?.absolutePath,
+            pidFilePath = pidFile.absolutePath
+        )
+        runCatching {
+            sessionConfig.writeToFile(configFile)
+        }.onFailure { t ->
+            AppLogger.w(TAG, "Failed writing AICR session config ${configFile.absolutePath}", t)
+            request.onLog("[AICR][WARN] 写入会话配置失败: ${t.message}")
+        }
+
+        val probeRes = aicrClient.probe(
+            runtimeDir = pathProvider.bionicWineDir,
+            onLog = request.onLog
+        )
+        val gpuData = probeRes.lastResultEvent?.data
+        if (gpuData != null) {
+            request.onLog(
+                "[GPU] driver=${gpuData.optString("driverKind")}, hasKgsl=${gpuData.optBoolean("hasKgsl")}, " +
+                    "icd=${gpuData.optString("icdPath")}, reason=${gpuData.optString("reason")}"
+            )
+        }
+
+        val dacEnv = buildMap {
+            put("AICL_DISPLAY_BACKEND", RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC)
+            put("AICL_DAC_LAYER_DIR", dacLayerDir.absolutePath)
+            put("AICL_DAC_SESSION_ID", sessionId)
+            put("AICL_DAC_SOCKET", displaySock)
+            put("AICL_DAC_INPUT_SOCKET", inputSock)
+            put("AICL_DAC_FULLSCREEN", "1")
+            if (dacLayerDir.isDirectory) {
+                put("AICL_DAC_ENABLE", "1")
+                put("VK_INSTANCE_LAYERS", "VK_LAYER_AICL_DAC")
+                put("VK_LAYER_PATH", dacLayerDir.absolutePath)
+            }
+            put("AICL_DAC_WIDTH", targetWidth.toString())
+            put("AICL_DAC_HEIGHT", targetHeight.toString())
+        }
 
         activePidFile.set(pidFile)
         val activeDesc = RuntimeDisplayDescriptor(
@@ -87,7 +143,9 @@ class BionicAicrGameRuntimeBackend(
             isActive = true,
             winePrefixDir = winePrefixDir,
             inputSocketPath = inputSock,
-            sessionId = sessionId
+            sessionId = sessionId,
+            displaySocketPath = displaySock,
+            transport = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC
         )
         activeDisplayDescriptor.set(activeDesc)
         request.onDisplayStateChanged(activeDesc)
@@ -102,10 +160,25 @@ class BionicAicrGameRuntimeBackend(
                 prefixDir = winePrefixDir,
                 gameRootDir = request.gameRootDir,
                 executableFile = request.executableFile,
-                dxvkDir = pathProvider.depsDxvkDir.takeIf { it.isDirectory },
+                dxvkDir = validDxvkDir,
                 pidFile = pidFile,
+                configFile = null,
+                extraEnv = dacEnv,
                 onProcessStarted = { proc -> activeProcess.set(proc) },
                 onEvent = { ev ->
+                    if (ev.event == "display" && ev.data != null) {
+                        val updatedSock = ev.data.optString("displaySocketPath", "").ifBlank { displaySock }
+                        val updatedInput = ev.data.optString("inputSocketPath", "").ifBlank { inputSock }
+                        val updatedTransport = ev.data.optString("transport", "").ifBlank { RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC }
+                        val updatedDesc = activeDesc.copy(
+                            displaySocketPath = updatedSock,
+                            inputSocketPath = updatedInput,
+                            transport = updatedTransport
+                        )
+                        activeDisplayDescriptor.set(updatedDesc)
+                        request.onDisplayStateChanged(updatedDesc)
+                        request.onLog("[DAC] 显示事件就绪: transport=$updatedTransport socket=$updatedSock")
+                    }
                     if (!ev.success && ev.errorMessage != null) {
                         request.onLog("[AICR][${ev.errorCode ?: "ERR"}] ${ev.errorMessage}")
                     }
@@ -140,6 +213,8 @@ class BionicAicrGameRuntimeBackend(
         const val BACKEND_ID = "bionic_aicr"
         const val BACKEND_PRIORITY = 120
         private const val STOP_GRACE_MS = 1_500L
+        const val DEFAULT_DISPLAY_WIDTH = 1280
+        const val DEFAULT_DISPLAY_HEIGHT = 720
     }
 }
 

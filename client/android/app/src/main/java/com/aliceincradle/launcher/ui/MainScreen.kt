@@ -944,7 +944,10 @@ private fun RuntimeLogConsoleDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!state.framebufferPath.isNullOrBlank() || !state.inputSocketPath.isNullOrBlank()) {
+                        if (!state.framebufferPath.isNullOrBlank() ||
+                            !state.displaySocketPath.isNullOrBlank() ||
+                            !state.inputSocketPath.isNullOrBlank()
+                        ) {
                             TextButton(
                                 onClick = {
                                     try {
@@ -954,7 +957,9 @@ private fun RuntimeLogConsoleDialog(
                                                 displayKind = state.displayKind,
                                                 framebufferPath = state.framebufferPath,
                                                 inputSocketPath = state.inputSocketPath,
-                                                sessionId = state.displaySessionId
+                                                sessionId = state.displaySessionId,
+                                                displaySocketPath = state.displaySocketPath,
+                                                transport = state.displayTransport
                                             )
                                         )
                                     } catch (t: Throwable) {
