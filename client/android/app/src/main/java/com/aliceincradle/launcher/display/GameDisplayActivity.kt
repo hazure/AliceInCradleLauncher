@@ -42,6 +42,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.aliceincradle.launcher.logging.AppLogger
 import java.util.concurrent.atomic.AtomicReference
 
+data class GameDisplayLaunchParams(
+    val displayKind: String = "",
+    val framebufferPath: String = "",
+    val inputSocketPath: String = "",
+    val sessionId: String = ""
+)
+
 /**
  * Isolated `:game` process fullscreen activity hosting the game [SurfaceView],
  * multi-touch DAC input forwarding, and a minimal collapsible overlay bar.
@@ -49,30 +56,38 @@ import java.util.concurrent.atomic.AtomicReference
 class GameDisplayActivity : ComponentActivity() {
 
     private val currentViewport = AtomicReference(DisplayViewportRect(0f, 0f, 1280f, 720f))
-    private var touchClient: DacTouchInputClient? = null
+    private val launchParamsState = mutableStateOf(GameDisplayLaunchParams())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveFullscreen()
-
-        val displayKind = intent.getStringExtra(EXTRA_DISPLAY_KIND).orEmpty()
-        val framebufferPath = intent.getStringExtra(EXTRA_FRAMEBUFFER_PATH).orEmpty()
-        val inputSocketPath = intent.getStringExtra(EXTRA_INPUT_SOCKET_PATH).orEmpty()
-        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
-
-        if (inputSocketPath.isNotBlank()) {
-            touchClient = DacTouchInputClient(inputSocketPath) { msg ->
-                AppLogger.w(TAG, msg)
-            }
-        }
+        launchParamsState.value = parseLaunchParams(intent)
 
         setContent {
+            val params by launchParamsState
+            val touchClient = remember(params.inputSocketPath) {
+                if (params.inputSocketPath.isNotBlank()) {
+                    DacTouchInputClient(params.inputSocketPath) { msg ->
+                        AppLogger.w(TAG, msg)
+                    }
+                } else {
+                    null
+                }
+            }
+            DisposableEffect(touchClient) {
+                onDispose {
+                    runCatching { touchClient?.close() }.onFailure { t ->
+                        AppLogger.w(TAG, "Error closing DacTouchInputClient", t)
+                    }
+                }
+            }
+
             MaterialTheme {
                 GameDisplayScreen(
-                    displayKind = displayKind,
-                    framebufferPath = framebufferPath,
-                    inputSocketPath = inputSocketPath,
-                    sessionId = sessionId,
+                    displayKind = params.displayKind,
+                    framebufferPath = params.framebufferPath,
+                    inputSocketPath = params.inputSocketPath,
+                    sessionId = params.sessionId,
                     currentViewportRef = currentViewport,
                     touchClient = touchClient,
                     onStopGame = {
@@ -86,19 +101,17 @@ class GameDisplayActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchParamsState.value = parseLaunchParams(intent)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             enableImmersiveFullscreen()
         }
-    }
-
-    override fun onDestroy() {
-        runCatching { touchClient?.close() }.onFailure { t ->
-            AppLogger.w(TAG, "Error closing DacTouchInputClient", t)
-        }
-        touchClient = null
-        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
@@ -142,6 +155,13 @@ class GameDisplayActivity : ComponentActivity() {
             putExtra(EXTRA_INPUT_SOCKET_PATH, inputSocketPath.orEmpty())
             putExtra(EXTRA_SESSION_ID, sessionId)
         }
+
+        fun parseLaunchParams(intent: Intent?): GameDisplayLaunchParams = GameDisplayLaunchParams(
+            displayKind = intent?.getStringExtra(EXTRA_DISPLAY_KIND).orEmpty(),
+            framebufferPath = intent?.getStringExtra(EXTRA_FRAMEBUFFER_PATH).orEmpty(),
+            inputSocketPath = intent?.getStringExtra(EXTRA_INPUT_SOCKET_PATH).orEmpty(),
+            sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+        )
     }
 }
 

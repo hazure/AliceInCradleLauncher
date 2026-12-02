@@ -1,6 +1,10 @@
 package com.aliceincradle.launcher.display
 
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aliceincradle.launcher.AiclApplication
+import java.io.BufferedReader
+import java.io.StringReader
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,5 +74,36 @@ class DisplayViewportMapperTest {
         assertEquals(0.25, json.getDouble("normX"), 0.001)
         assertEquals(0.75, json.getDouble("normY"), 0.001)
         assertEquals(123456L, json.getLong("timestampMs"))
+    }
+
+    @Test
+    fun drainsDacInputAckLinesAndParsesGameDisplayParamsAndProcessIsolation() {
+        assertTrue(DacTouchInputClient.drainAckLine(BufferedReader(StringReader("""{"ok":true}""" + "\n"))))
+        var capturedErr = ""
+        assertFalse(
+            DacTouchInputClient.drainAckLine(
+                BufferedReader(StringReader("""{"ok":false,"error":"out of range"}""" + "\n")),
+                onError = { capturedErr = it }
+            )
+        )
+        assertTrue(capturedErr.contains("out of range"))
+
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val intent = GameDisplayActivity.createIntent(
+            context = context,
+            displayKind = "bionic_dac",
+            framebufferPath = "",
+            inputSocketPath = "/cache/dac/s-1.sock",
+            sessionId = "s-1"
+        )
+        val params = GameDisplayActivity.parseLaunchParams(intent)
+        assertEquals("bionic_dac", params.displayKind)
+        assertEquals("", params.framebufferPath)
+        assertEquals("/cache/dac/s-1.sock", params.inputSocketPath)
+        assertEquals("s-1", params.sessionId)
+
+        assertTrue(AiclApplication.isIsolatedGameProcess("com.aliceincradle.launcher:game"))
+        assertFalse(AiclApplication.isIsolatedGameProcess("com.aliceincradle.launcher"))
+        assertFalse(AiclApplication.isIsolatedGameProcess(null))
     }
 }

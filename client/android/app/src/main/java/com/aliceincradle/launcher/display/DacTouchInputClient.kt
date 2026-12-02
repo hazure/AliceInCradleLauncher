@@ -4,7 +4,9 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.view.MotionEvent
 import com.aliceincradle.launcher.logging.AppLogger
+import java.io.BufferedReader
 import java.io.Closeable
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.LinkedBlockingQueue
@@ -148,6 +150,7 @@ class DacTouchInputClient(
     private val running = AtomicBoolean(true)
     private var socket: LocalSocket? = null
     private var writer: OutputStreamWriter? = null
+    private var reader: BufferedReader? = null
 
     private val workerThread = Thread({
         try {
@@ -184,6 +187,10 @@ class DacTouchInputClient(
             w.write(line)
             w.write("\n")
             w.flush()
+            val r = reader
+            if (r != null) {
+                drainAckLine(r, onError)
+            }
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Failed writing DAC touch event to $inputSocketPath", t)
             closeConnection()
@@ -196,9 +203,12 @@ class DacTouchInputClient(
         return try {
             val s = LocalSocket()
             s.connect(LocalSocketAddress(inputSocketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+            s.soTimeout = ACK_READ_TIMEOUT_MS
             val w = OutputStreamWriter(s.outputStream, StandardCharsets.UTF_8)
+            val r = BufferedReader(InputStreamReader(s.inputStream, StandardCharsets.UTF_8))
             socket = s
             writer = w
+            reader = r
             w
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Unable to connect DAC input socket $inputSocketPath", t)
@@ -208,12 +218,16 @@ class DacTouchInputClient(
     }
 
     private fun closeConnection() {
+        runCatching { reader?.close() }.onFailure { t ->
+            AppLogger.w(TAG, "Error closing DAC reader", t)
+        }
         runCatching { writer?.close() }.onFailure { t ->
             AppLogger.w(TAG, "Error closing DAC writer", t)
         }
         runCatching { socket?.close() }.onFailure { t ->
             AppLogger.w(TAG, "Error closing DAC LocalSocket", t)
         }
+        reader = null
         writer = null
         socket = null
     }
@@ -234,5 +248,25 @@ class DacTouchInputClient(
         private const val MAX_QUEUED_EVENTS = 512
         private const val POLL_TIMEOUT_MS = 100L
         private const val JOIN_TIMEOUT_MS = 250L
+        private const val ACK_READ_TIMEOUT_MS = 250
+
+        internal fun drainAckLine(reader: BufferedReader, onError: (String) -> Unit = {}): Boolean {
+            val ackLine = reader.readLine() ?: return false
+            val trimmed = ackLine.trim()
+            if (trimmed.isEmpty()) return true
+            return try {
+                val obj = JSONObject(trimmed)
+                val ok = obj.optBoolean("ok", true)
+                if (!ok) {
+                    val err = obj.optString("error", "unknown error")
+                    AppLogger.w(TAG, "DAC input server rejected event: $err")
+                    onError("DAC 触摸事件被拒绝: $err")
+                }
+                ok
+            } catch (t: Throwable) {
+                AppLogger.w(TAG, "Malformed DAC input ACK: $trimmed", t)
+                false
+            }
+        }
     }
 }

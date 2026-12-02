@@ -104,6 +104,28 @@ fun MainScreen(viewModel: MainViewModel) {
     val oldLogsClearedMsg = stringResource(R.string.settings_old_logs_cleared)
     val logClearedMsg = stringResource(R.string.log_cleared_ok)
 
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == GameDisplayActivity.ACTION_STOP_GAME) {
+                    viewModel.stopGame()
+                }
+            }
+        }
+        val filter = IntentFilter(GameDisplayActivity.ACTION_STOP_GAME)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }.onFailure { t ->
+                AppLogger.w("AICL_MAIN_SCREEN", "Error unregistering GameDisplayActivity stop receiver", t)
+            }
+        }
+    }
+
     LaunchedEffect(uiState.selectedTab) {
         if (pagerState.currentPage != uiState.selectedTab.ordinal) {
             pagerState.scrollToPage(uiState.selectedTab.ordinal)
@@ -851,28 +873,6 @@ private fun RuntimeLogConsoleDialog(
     var activeSurfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
     var hasRenderedFrame by remember(state.framebufferPath, state.isDisplayActive) { mutableStateOf(false) }
 
-    DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action == GameDisplayActivity.ACTION_STOP_GAME) {
-                    onStopGame()
-                }
-            }
-        }
-        val filter = IntentFilter(GameDisplayActivity.ACTION_STOP_GAME)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
-        }
-        onDispose {
-            runCatching { context.unregisterReceiver(receiver) }.onFailure { t ->
-                AppLogger.w("AICL_MAIN_SCREEN", "Error unregistering GameDisplayActivity stop receiver", t)
-            }
-        }
-    }
-
     LaunchedEffect(state.logs.size) {
         if (state.logs.isNotEmpty() && state.isLogPanelExpanded) {
             listState.animateScrollToItem(state.logs.lastIndex)
@@ -941,7 +941,7 @@ private fun RuntimeLogConsoleDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!state.framebufferPath.isNullOrBlank()) {
+                        if (!state.framebufferPath.isNullOrBlank() || !state.inputSocketPath.isNullOrBlank()) {
                             TextButton(
                                 onClick = {
                                     context.startActivity(
