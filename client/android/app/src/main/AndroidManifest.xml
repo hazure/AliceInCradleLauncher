@@ -33,6 +33,7 @@
 
         <activity
             android:name=".display.GameDisplayActivity"
+            android:theme="@style/Theme.AICL.GameDisplay"
             android:process=":game"
             android:screenOrientation="sensorLandscape"
             android:launchMode="singleTask"

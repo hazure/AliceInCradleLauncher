@@ -42,6 +42,7 @@ import com.aliceincradle.launcher.data.UpdateChannelStore
 import com.aliceincradle.launcher.data.UpdateCheckPhase
 import com.aliceincradle.launcher.data.UpdateCheckState
 import com.aliceincradle.launcher.data.formatFileSize
+import com.aliceincradle.launcher.display.GameCrashLogStore
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.AICPClient
 import com.aliceincradle.launcher.runtime.AicpApplySummary
@@ -1813,8 +1814,22 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun openRuntimeConsole() {
+        consumePendingGameCrashLog()
         _uiState.update { state ->
             state.copy(gameRuntime = state.gameRuntime.copy(isConsoleVisible = true))
+        }
+    }
+
+    fun consumePendingGameCrashLog() {
+        val crashFile = storagePathProviderOverride?.gameCrashLogFile
+            ?: appContext?.let { CapabilityStoragePathProvider(it).gameCrashLogFile }
+            ?: return
+        val crashText = GameCrashLogStore.consumeCrashLog(crashFile) ?: return
+        appendRuntimeLog("[GAME_CRASH] 检测到上次 :game 进程异常退出堆栈：")
+        crashText.lineSequence().forEach { line ->
+            if (line.isNotBlank()) {
+                appendRuntimeLog("[GAME_CRASH] $line")
+            }
         }
     }
 

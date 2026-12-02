@@ -468,6 +468,9 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     if (uiState.gameRuntime.isConsoleVisible) {
+        LaunchedEffect(uiState.gameRuntime.isConsoleVisible) {
+            viewModel.consumePendingGameCrashLog()
+        }
         RuntimeLogConsoleDialog(
             state = uiState.gameRuntime,
             onStopGame = { viewModel.stopGame() },
@@ -944,15 +947,24 @@ private fun RuntimeLogConsoleDialog(
                         if (!state.framebufferPath.isNullOrBlank() || !state.inputSocketPath.isNullOrBlank()) {
                             TextButton(
                                 onClick = {
-                                    context.startActivity(
-                                        GameDisplayActivity.createIntent(
-                                            context = context,
-                                            displayKind = state.displayKind,
-                                            framebufferPath = state.framebufferPath,
-                                            inputSocketPath = state.inputSocketPath,
-                                            sessionId = state.displaySessionId
+                                    try {
+                                        context.startActivity(
+                                            GameDisplayActivity.createIntent(
+                                                context = context,
+                                                displayKind = state.displayKind,
+                                                framebufferPath = state.framebufferPath,
+                                                inputSocketPath = state.inputSocketPath,
+                                                sessionId = state.displaySessionId
+                                            )
                                         )
-                                    )
+                                    } catch (t: Throwable) {
+                                        AppLogger.e("AICL_MAIN_SCREEN", "Failed launching GameDisplayActivity", t)
+                                        Toast.makeText(
+                                            context,
+                                            "启动独立全屏视窗失败: ${t.message ?: t.javaClass.simpleName}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 },
                                 modifier = Modifier.testTag("runtime_open_fullscreen_game_button")
                             ) {

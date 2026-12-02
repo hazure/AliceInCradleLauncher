@@ -5,4 +5,8 @@
         <item name="android:windowSplashScreenBackground">@color/ic_splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_aicl</item>
     </style>
+
+    <style name="Theme.AICL.GameDisplay" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>

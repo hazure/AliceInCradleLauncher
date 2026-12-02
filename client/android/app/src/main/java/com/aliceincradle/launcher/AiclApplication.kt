@@ -5,6 +5,7 @@ import android.os.Build
 import com.aliceincradle.launcher.brand.BrandAssets
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.EditionBootstrapFactory
+import com.aliceincradle.launcher.display.GameCrashLogStore
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -15,6 +16,7 @@ class AiclApplication : Application() {
         BrandAssets.initialize(filesDir)
         val processName = resolveCurrentProcessName()
         if (isIsolatedGameProcess(processName)) {
+            GameCrashLogStore.installUncaughtHandler(cacheDir, processName ?: GAME_PROCESS_SUFFIX)
             AppLogger.i(TAG, "Skipping main capability bootstrap in isolated game process ($processName)")
             return
         }

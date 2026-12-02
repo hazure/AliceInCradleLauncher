@@ -82,6 +82,7 @@ class StoragePathProvider(
     val x11TmpDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), X11_TMP_DIR), "X11Tmp")
     val shmDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), SHM_DIR), "Shm")
     val dacSocketDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DAC_SOCK_DIR), "DacSocket")
+    val gameCrashLogFile: File get() = File(cacheDirProvider(), GAME_CRASH_LOG_NAME)
     val depsWineDir: File get() = File(depsDir, WINE_DIR)
     val bionicWineDir: File get() = File(depsDir, BIONIC_WINE_DIR)
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
@@ -275,6 +276,7 @@ class StoragePathProvider(
         const val AICR_NATIVE_LIB_NAME = "libaicr.so"
         const val BIONIC_WINE_DIR = "bionic_wine"
         const val DAC_SOCK_DIR = "dac"
+        const val GAME_CRASH_LOG_NAME = "game_crash.log"
         const val AICP_BINARY_NAME = "aicp"
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"

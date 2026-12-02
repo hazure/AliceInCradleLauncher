@@ -2,6 +2,7 @@ package com.aliceincradle.launcher.ui
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.display.GameCrashLogStore
 import com.aliceincradle.launcher.runtime.GameRuntimeBackend
 import com.aliceincradle.launcher.runtime.RuntimeDisplayDescriptor
 import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
@@ -141,6 +142,16 @@ class GameRuntimeViewModelTest {
             assertTrue(state.logs.any { it.contains("Player line 1") })
             assertTrue(state.logs.any { it.contains("Player line 20") })
             assertFalse(state.logs.any { it.contains("Player line 21") })
+
+            GameCrashLogStore.writeCrash(
+                crashLogFile = paths.gameCrashLogFile,
+                processName = ":game",
+                threadName = "main",
+                throwable = RuntimeException("test crash trace")
+            )
+            vm.openRuntimeConsole()
+            assertTrue(vm.uiState.value.gameRuntime.logs.any { it.contains("test crash trace") })
+            assertFalse(paths.gameCrashLogFile.exists())
         } finally {
             root.deleteRecursively()
         }

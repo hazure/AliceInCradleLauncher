@@ -1,10 +1,13 @@
 package com.aliceincradle.launcher.display
 
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aliceincradle.launcher.AiclApplication
 import java.io.BufferedReader
+import java.io.File
 import java.io.StringReader
+import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,6 +104,25 @@ class DisplayViewportMapperTest {
         assertEquals("", params.framebufferPath)
         assertEquals("/cache/dac/s-1.sock", params.inputSocketPath)
         assertEquals("s-1", params.sessionId)
+        assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+
+        val tmpDir = Files.createTempDirectory("aicl-crash-store").toFile()
+        try {
+            val crashFile = File(tmpDir, "game_crash.log")
+            GameCrashLogStore.writeCrash(
+                crashLogFile = crashFile,
+                processName = "com.aliceincradle.launcher:game",
+                threadName = "main",
+                throwable = IllegalStateException("simulated :game crash")
+            )
+            assertTrue(crashFile.isFile)
+            val consumed = GameCrashLogStore.consumeCrashLog(crashFile)
+            assertTrue(consumed?.contains("simulated :game crash") == true)
+            assertFalse(crashFile.exists())
+            assertEquals(null, GameCrashLogStore.consumeCrashLog(crashFile))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
 
         assertTrue(AiclApplication.isIsolatedGameProcess("com.aliceincradle.launcher:game"))
         assertFalse(AiclApplication.isIsolatedGameProcess("com.aliceincradle.launcher"))

@@ -1,18 +1,20 @@
 package com.aliceincradle.launcher.display
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +63,7 @@ class GameDisplayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableImmersiveFullscreen()
+        GameCrashLogStore.installUncaughtHandler(cacheDir, ":game")
         launchParamsState.value = parseLaunchParams(intent)
 
         setContent {
@@ -99,6 +102,7 @@ class GameDisplayActivity : ComponentActivity() {
                 )
             }
         }
+        window.decorView.post { enableImmersiveFullscreen() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -114,24 +118,17 @@ class GameDisplayActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun enableImmersiveFullscreen() {
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        } else {
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                )
+        try {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val decorView = window.decorView
+            val controller = WindowInsetsControllerCompat(window, decorView)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed enabling immersive fullscreen", t)
         }
     }
 
@@ -150,6 +147,9 @@ class GameDisplayActivity : ComponentActivity() {
             inputSocketPath: String?,
             sessionId: String
         ): Intent = Intent(context, GameDisplayActivity::class.java).apply {
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             putExtra(EXTRA_DISPLAY_KIND, displayKind.orEmpty())
             putExtra(EXTRA_FRAMEBUFFER_PATH, framebufferPath.orEmpty())
             putExtra(EXTRA_INPUT_SOCKET_PATH, inputSocketPath.orEmpty())
@@ -176,9 +176,12 @@ private fun GameDisplayScreen(
     onStopGame: () -> Unit
 ) {
     var surfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
-    var hasRenderedFrame by remember { mutableStateOf(false) }
+    var hasRenderedFrame by remember(framebufferPath) { mutableStateOf(false) }
     var showOverlayLogs by remember { mutableStateOf(false) }
     var lastTouchDiag by remember { mutableStateOf("等待画面与触摸输入...") }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestTouchClient by rememberUpdatedState(touchClient)
+    val latestSessionId by rememberUpdatedState(sessionId)
 
     DisposableEffect(surfaceHolder, displayKind, framebufferPath) {
         val holder = surfaceHolder
@@ -195,8 +198,10 @@ private fun GameDisplayScreen(
             GameDisplayRenderer(
                 frameSource = source,
                 onFirstFrameRendered = { info ->
-                    hasRenderedFrame = true
-                    lastTouchDiag = "分辨率 ${info.width}x${info.height} | input=${if (inputSocketPath.isNotBlank()) "DAC" else "只读直显"}"
+                    mainHandler.post {
+                        hasRenderedFrame = true
+                        lastTouchDiag = "分辨率 ${info.width}x${info.height} | input=${if (inputSocketPath.isNotBlank()) "DAC" else "只读直显"}"
+                    }
                 },
                 onViewportUpdated = { viewport ->
                     currentViewportRef.set(viewport)
@@ -247,12 +252,12 @@ private fun GameDisplayScreen(
                         val events = DacInputEvent.fromMotionEvent(
                             event = motionEvent,
                             viewport = viewport,
-                            sessionId = sessionId
+                            sessionId = latestSessionId
                         )
                         if (events.isNotEmpty()) {
                             val first = events.first()
                             lastTouchDiag = "${first.type} ptr=${first.pointerId} (${String.format("%.3f", first.normX)}, ${String.format("%.3f", first.normY)})"
-                            events.forEach { ev -> touchClient?.enqueue(ev) }
+                            events.forEach { ev -> latestTouchClient?.enqueue(ev) }
                         }
                         if (motionEvent.actionMasked == MotionEvent.ACTION_UP) {
                             view.performClick()
