@@ -110,7 +110,7 @@ class R8H2ProotWineWrapperTest {
             val expectedProotPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).canonicalPath
             assertTrue(capturedCmd.contains("$expectedProotPrefixHost:/root/.wine"))
             assertTrue(capturedCmd.contains("${gameDir.canonicalPath}:/game"))
-            assertTrue(capturedCmd.contains("${paths.prootTmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
 
             // Verify trailing explicit glibc dynamic linker + --library-path + wine + Unicode relative game executable path
             assertFalse(capturedCmd.contains("/system/bin/linker64:/system/bin/linker64"))
@@ -175,50 +175,96 @@ class R8H2ProotWineWrapperTest {
                 writeText("nls-data")
             }
 
-            // Populate extracted mini-libs with dynamic linker, glibc base libs, and Termux audio libs
+            // Populate extracted mini-libs with dynamic linker, glibc base libs, Xvfb, and Turnip ICD JSON
             val miniLibDir = File(paths.miniLibsDir, "lib").apply { mkdirs() }
             val ldLinux = File(miniLibDir, "ld-linux-aarch64.so.1").apply { writeText("elf-ld-linux") }
             val libC = File(miniLibDir, "libc.so.6").apply { writeText("elf-libc") }
             val libM = File(miniLibDir, "libm.so.6").apply { writeText("elf-libm") }
-            val libPulse = File(miniLibDir, "libpulse.so.0").apply { writeText("elf-pulse") }
-            val libAsound = File(miniLibDir, "libasound.so.2").apply { writeText("elf-asound") }
-            val pulseSubDir = File(miniLibDir, "pulseaudio").apply { mkdirs() }
-            File(pulseSubDir, "libpulsecommon-17.0.so").writeText("elf-pulsecommon")
-            // Seed a stale libnoexec_hack.so from an older install -> must be auto-cleaned at launch
+            File(miniLibDir, "libvulkan_freedreno.so").writeText("elf-turnip")
+            val xvfbBin = File(paths.miniLibsDir, "bin/Xvfb").apply {
+                parentFile?.mkdirs()
+                writeText("elf-xvfb")
+                setExecutable(true, false)
+            }
+            val icdJson = File(paths.miniLibsDir, "share/vulkan/icd.d/freedreno_icd.aarch64.json").apply {
+                parentFile?.mkdirs()
+                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/mini-libs/libvulkan_freedreno.so","api_version":"1.3.255"}}""")
+            }
+            // Seed a stale libnoexec_hack.so & stale .X0-lock from an older run -> must be auto-cleaned at launch
             val staleNoExec = File(miniLibDir, "libnoexec_hack.so").apply { writeText("stale-hack") }
+            val staleX0Lock = File(paths.x11TmpDir, ".X0-lock").apply { writeText("99999\n") }
+            val fakeKgsl = File(root, "dev_kgsl_3d0").apply { writeText("kgsl") }
 
             val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
             val stubExe = File(gameDir, "stub.exe").apply { writeText("MZ") }
 
             var capturedCmd: List<String> = emptyList()
+            var capturedXvfbCmd: List<String> = emptyList()
             var capturedEnv: Map<String, String> = emptyMap()
+            var xvfbDestroyed = false
             val capturedLogs = mutableListOf<String>()
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
                 baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so") },
+                kgslDeviceFile = fakeKgsl,
+                xvfbReadyTimeoutMs = 1_000L,
+                xvfbPollIntervalMs = 15L,
                 processFactory = { cmd, _, env ->
-                    capturedCmd = cmd
-                    capturedEnv = env
-                    MockProotProcess(
-                        stdout = "ok\n",
-                        stderr = "wine: Unhandled Exception 0xc0000005 at 0x00007ff0\nsegfault in unityplayer.dll\n",
-                        code = 0
-                    )
+                    if (cmd.contains("/usr/bin/Xvfb")) {
+                        capturedXvfbCmd = cmd
+                        // Simulate Xvfb creating /tmp/.X11-unix/X0 after stale .X0-lock cleanup
+                        assertFalse("Stale .X0-lock must be deleted before Xvfb starts", staleX0Lock.exists())
+                        File(paths.x11TmpDir, ".X11-unix/X0").apply {
+                            parentFile?.mkdirs()
+                            writeText("x11-socket")
+                        }
+                        object : Process() {
+                            private val out = ByteArrayInputStream(ByteArray(0))
+                            private val err = ByteArrayInputStream("Xvfb :0 ready\n".toByteArray(StandardCharsets.UTF_8))
+                            override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+                            override fun getInputStream(): InputStream = out
+                            override fun getErrorStream(): InputStream = err
+                            override fun waitFor(): Int = 0
+                            override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = true
+                            override fun exitValue(): Int {
+                                if (!xvfbDestroyed) throw IllegalThreadStateException("still running")
+                                return 0
+                            }
+                            override fun destroy() { xvfbDestroyed = true }
+                        }
+                    } else {
+                        capturedCmd = cmd
+                        capturedEnv = env
+                        MockProotProcess(
+                            stdout = "ok\n",
+                            stderr = "wine: Unhandled Exception 0xc0000005 at 0x00007ff0\nsegfault in unityplayer.dll\n",
+                            code = 0
+                        )
+                    }
                 },
                 ioDispatcher = Dispatchers.Unconfined
             )
 
             val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
             assertTrue(result.success)
+            assertTrue("Xvfb process must be started and destroyed on Wine exit", xvfbDestroyed)
+            assertTrue(capturedXvfbCmd.contains("/usr/bin/Xvfb"))
+            assertTrue(capturedXvfbCmd.contains(":0"))
+            assertTrue(capturedXvfbCmd.contains("1280x720x24"))
+            assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
             assertEquals("err+all,fixme-all", capturedEnv["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
+            assertEquals(":0", capturedEnv["DISPLAY"])
+            assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
             assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
             assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
-            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.contains("/usr/lib/pulseaudio"))
+            assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedCmd.contains("${fakeKgsl.canonicalPath}:/dev/kgsl-3d0"))
             assertTrue(capturedCmd.contains("${wineShareDir.canonicalPath}:/usr/share/wine"))
             assertTrue(capturedCmd.contains("${ldLinux.canonicalPath}:/lib/ld-linux-aarch64.so.1"))
             assertTrue(capturedCmd.contains("${ldLinux.canonicalPath}:/usr/lib/ld-linux-aarch64.so.1"))
@@ -227,9 +273,8 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedCmd.contains("${libM.canonicalPath}:/lib/libm.so.6"))
             assertTrue(capturedCmd.contains("${libM.canonicalPath}:/usr/lib/libm.so.6"))
             assertTrue(capturedCmd.contains("${miniLibDir.canonicalPath}:/usr/lib/mini-libs"))
-            assertTrue(capturedCmd.contains("${libPulse.canonicalPath}:/usr/lib/libpulse.so.0"))
-            assertTrue(capturedCmd.contains("${libAsound.canonicalPath}:/usr/lib/libasound.so.2"))
-            assertTrue(capturedCmd.contains("${pulseSubDir.canonicalPath}:/usr/lib/pulseaudio"))
+            assertTrue(capturedCmd.contains("${xvfbBin.canonicalPath}:/usr/bin/Xvfb"))
+            assertTrue(capturedCmd.contains("${icdJson.canonicalPath}:/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"))
             assertFalse("Host LD_PRELOAD must never be set in proot env", capturedEnv.containsKey("LD_PRELOAD"))
             assertFalse("Stale libnoexec_hack.so must be cleaned automatically at runtime", staleNoExec.exists())
             assertEquals("/lib/ld-linux-aarch64.so.1", capturedCmd[capturedCmd.size - 5])
@@ -239,6 +284,28 @@ class R8H2ProotWineWrapperTest {
             assertEquals("/game/stub.exe", capturedCmd.last())
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] wine: Unhandled Exception 0xc0000005 at 0x00007ff0" })
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] segfault in unityplayer.dll" })
+
+            // Verify KGSL mount is omitted when /dev/kgsl-3d0 does not exist
+            val noKgslArgv = GamePathValidator.buildProotWrappedArgv(
+                prootBinary = File(nativeDir, StoragePathProvider.PROOT_NATIVE_LIB_NAME),
+                wineLayout = WineRuntimeLayout(
+                    runtimeRoot = paths.wineRuntimeDir,
+                    wineBinary = File(paths.wineRuntimeDir, "bin/wine"),
+                    wineserverBinary = null,
+                    libDir = File(paths.wineRuntimeDir, "lib"),
+                    arm64ecFexDll = null,
+                    wow64FexDll = null,
+                    versionLabel = "test",
+                    reusedExisting = true
+                ),
+                winePrefixDir = paths.winePrefixDir,
+                gameRootDir = gameDir,
+                executableFile = stubExe,
+                prootTmpDir = paths.prootTmpDir,
+                x11TmpDir = paths.x11TmpDir,
+                kgslDeviceFile = File(root, "nonexistent_kgsl")
+            )
+            assertFalse("Missing /dev/kgsl-3d0 must not be bind-mounted", noKgslArgv.any { it.contains("kgsl-3d0") })
 
             // Verify Wine cmd probe mode launches /usr/bin/wine cmd even without an exe target
             val probeLogs = mutableListOf<String>()

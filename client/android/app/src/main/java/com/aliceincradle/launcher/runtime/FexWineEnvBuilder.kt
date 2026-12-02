@@ -128,10 +128,12 @@ data class ProotBindMapping(
 )
 
 data class MiniLibsManifest(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val archiveAssetPath: String = StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH,
     val archiveSha256: String = "",
     val guestMiniLibsDir: String = ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR,
+    val guestVkIcdPath: String = ProotGuestLayoutConfig.DEFAULT_GUEST_VK_ICD_PATH,
+    val guestXvfbBinPath: String = ProotGuestLayoutConfig.DEFAULT_GUEST_XVFB_BIN_PATH,
     val guestLibBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
 ) {
     companion object {
@@ -183,6 +185,12 @@ data class MiniLibsManifest(
                 guestMiniLibsDir = root.optString("guestMiniLibsDir", ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR)
                     .trim()
                     .ifEmpty { ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR },
+                guestVkIcdPath = root.optString("guestVkIcdPath", ProotGuestLayoutConfig.DEFAULT_GUEST_VK_ICD_PATH)
+                    .trim()
+                    .ifEmpty { ProotGuestLayoutConfig.DEFAULT_GUEST_VK_ICD_PATH },
+                guestXvfbBinPath = root.optString("guestXvfbBinPath", ProotGuestLayoutConfig.DEFAULT_GUEST_XVFB_BIN_PATH)
+                    .trim()
+                    .ifEmpty { ProotGuestLayoutConfig.DEFAULT_GUEST_XVFB_BIN_PATH },
                 guestLibBindMappings = mappings.ifEmpty { ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS }
             )
         } catch (t: Throwable) {
@@ -205,6 +213,9 @@ data class ProotGuestLayoutConfig(
     val guestTmpDir: String = "/tmp",
     val guestHomeDir: String = "/root",
     val guestMiniLibsDir: String = DEFAULT_GUEST_MINI_LIBS_DIR,
+    val guestVkIcdPath: String = DEFAULT_GUEST_VK_ICD_PATH,
+    val guestXvfbBinPath: String = DEFAULT_GUEST_XVFB_BIN_PATH,
+    val guestDisplay: String = DEFAULT_GUEST_DISPLAY,
     val guestDynamicLinkerPath: String = DEFAULT_GUEST_DYNAMIC_LINKER_PATH,
     val guestLinkerLibraryPath: String = DEFAULT_GUEST_LINKER_LIBRARY_PATH,
     val guestLibBindMappings: List<ProotBindMapping> = DEFAULT_LIB_BIND_MAPPINGS,
@@ -212,6 +223,9 @@ data class ProotGuestLayoutConfig(
 ) {
     companion object {
         const val DEFAULT_GUEST_MINI_LIBS_DIR = "/usr/lib/mini-libs"
+        const val DEFAULT_GUEST_VK_ICD_PATH = "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        const val DEFAULT_GUEST_XVFB_BIN_PATH = "/usr/bin/Xvfb"
+        const val DEFAULT_GUEST_DISPLAY = ":0"
         const val DEFAULT_GUEST_DYNAMIC_LINKER_PATH = "/lib/ld-linux-aarch64.so.1"
         const val DEFAULT_GUEST_LINKER_LIBRARY_PATH = "/usr/lib:/usr/lib/mini-libs:/wine/lib"
 
@@ -238,9 +252,12 @@ data class ProotGuestLayoutConfig(
 
         val DEFAULT_LIB_BIND_MAPPINGS = DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + listOf(
             ProotBindMapping(relativeSource = "lib", guestTarget = DEFAULT_GUEST_MINI_LIBS_DIR, category = "core"),
-            ProotBindMapping(relativeSource = "lib/libpulse.so.0", guestTarget = "/usr/lib/libpulse.so.0", category = "audio"),
-            ProotBindMapping(relativeSource = "lib/libasound.so.2", guestTarget = "/usr/lib/libasound.so.2", category = "audio"),
-            ProotBindMapping(relativeSource = "lib/pulseaudio", guestTarget = "/usr/lib/pulseaudio", category = "audio")
+            ProotBindMapping(relativeSource = "bin/Xvfb", guestTarget = DEFAULT_GUEST_XVFB_BIN_PATH, category = "x11"),
+            ProotBindMapping(
+                relativeSource = "share/vulkan/icd.d/freedreno_icd.aarch64.json",
+                guestTarget = DEFAULT_GUEST_VK_ICD_PATH,
+                category = "vulkan"
+            )
         )
     }
 }
@@ -309,6 +326,8 @@ object FexWineEnvBuilder {
             }
             result["WINEPREFIX"] = guestLayout.guestWinePrefixDir
             result["WINELOADER"] = guestLayout.guestWineLoaderPath
+            result["DISPLAY"] = guestLayout.guestDisplay
+            result["VK_ICD_FILENAMES"] = guestLayout.guestVkIcdPath
             if (wineLayout.wineserverBinary != null) {
                 result["WINESERVER"] = guestLayout.guestWineserverBinPath
             }

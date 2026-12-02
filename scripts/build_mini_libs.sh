@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# Builds assets/mini-libs/mini-libs.tar.gz and soft-coded mini-libs-manifest.json
-# combining:
-#   1) Debian bookworm arm64 glibc runtime (libc6, libgcc-s1, libstdc++6):
-#      ld-linux-aarch64.so.1, libc.so.6, libm.so.6, libdl.so.2, libpthread.so.0,
-#      librt.so.1, libresolv.so.2, libgcc_s.so.1, libstdc++.so.6, etc.
-#   2) Termux $PREFIX/lib audio & core shared libraries:
-#      libpulse.so.0, libasound.so.2 and all transitive non-bionic dependencies.
+# Builds pure Debian ARM64 glibc assets/mini-libs/mini-libs.tar.gz and soft-coded
+# mini-libs-manifest.json (zero Termux Bionic binaries, zero openbox):
+#   1) Debian ARM64 glibc + X11 + Vulkan loader + Xvfb packages:
+#      libc6, libgcc-s1, libstdc++6, libfreetype6, libvulkan1, libx11-6, libxext6,
+#      libxrender1, libxrandr2, libxfixes3, libxcb-dri3-0, libxcb-present0,
+#      libxshmfence1, libdrm2, xvfb
+#   2) Soft-coded Glibc KGSL Turnip Vulkan ICD (libvulkan_freedreno.so) + standard
+#      share/vulkan/icd.d/freedreno_icd.aarch64.json
+#   3) Automatic recursive readelf -d transitive shared library closure & audit.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-PREFIX_DIR="${PREFIX:-/data/data/com.termux/files/usr}"
-PREFIX_LIB="${PREFIX_DIR}/lib"
 OUT_DIR="${1:-${REPO_ROOT}/client/android/app/src/main/assets/mini-libs}"
 ARCHIVE_PATH="${OUT_DIR}/mini-libs.tar.gz"
 MANIFEST_PATH="${OUT_DIR}/mini-libs-manifest.json"
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-https://deb.debian.org/debian}"
+DEBIAN_SUITE="${DEBIAN_SUITE:-trixie}"
 RELEASE_URL="${MINI_LIBS_RELEASE_URL:-https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz}"
+TURNIP_VERSION="${TURNIP_VERSION:-turnip-27.0.0-devel-20261129-debian-trixie-arm64}"
+TURNIP_URL="${TURNIP_URL:-https://github.com/lfdevs/mesa-for-android-container/releases/download/turnip-27.0.0-devel-20261129/turnip_27.0.0-devel-20261129_debian_trixie_arm64.tar.gz}"
 
 mkdir -p "${OUT_DIR}"
 
-python3 - "${PREFIX_LIB}" "${ARCHIVE_PATH}" "${MANIFEST_PATH}" "${DEBIAN_MIRROR}" "${RELEASE_URL}" <<'PY'
+python3 - "${ARCHIVE_PATH}" "${MANIFEST_PATH}" "${DEBIAN_MIRROR}" "${DEBIAN_SUITE}" "${RELEASE_URL}" "${TURNIP_VERSION}" "${TURNIP_URL}" <<'PY'
 import collections
 import gzip
 import hashlib
@@ -28,6 +31,7 @@ import io
 import json
 import lzma
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,46 +39,89 @@ import tarfile
 import tempfile
 import urllib.request
 
-prefix_lib, archive_path, manifest_path, debian_mirror, release_url = sys.argv[1:6]
+archive_path, manifest_path, debian_mirror, debian_suite, release_url, turnip_version, turnip_url = sys.argv[1:8]
 
-DEBIAN_PACKAGES = ("libc6", "libgcc-s1", "libstdc++6")
+SEED_PACKAGES = [
+    "libc6",
+    "libgcc-s1",
+    "libstdc++6",
+    "libfreetype6",
+    "libvulkan1",
+    "libx11-6",
+    "libxext6",
+    "libxrender1",
+    "libxrandr2",
+    "libxfixes3",
+    "libxcb-dri3-0",
+    "libxcb-present0",
+    "libxshmfence1",
+    "libdrm2",
+    "xvfb",
+    # Direct Turnip KGSL runtime deps (resolved cleanly alongside readelf closure)
+    "libwayland-client0",
+    "libx11-xcb1",
+    "libxcb-xfixes0",
+    "libxcb-randr0",
+    "libxcb-shm0",
+    "libexpat1",
+    "libzstd1",
+]
 
-# Libraries to extract from Debian bookworm arm64 packages into lib/
-GLIBC_KEEP_PREFIXES = (
-    "ld-linux-aarch64.so",
-    "libc.so",
-    "libm.so",
-    "libdl.so",
-    "libpthread.so",
-    "librt.so",
-    "libresolv.so",
-    "libutil.so",
-    "libnss_",
-    "libgcc_s.so",
-    "libstdc++.so",
-)
-
-ANDROID_SYSTEM_LIBS = {
-    "libc.so",
-    "libm.so",
-    "libdl.so",
-    "liblog.so",
-    "libandroid.so",
-    "libOpenSLES.so",
-    "libGLESv2.so",
-    "libEGL.so",
-    "libvulkan.so",
+# Debian SONAME -> package overrides for cases where package name differs slightly from SONAME.
+SONAME_PKG_HINTS = {
+    "libz.so.1": "zlib1g",
+    "libbz2.so.1.0": "libbz2-1.0",
+    "libpng16.so.16": "libpng16-16t64",
+    "libbrotlidec.so.1": "libbrotli1",
+    "libbrotlicommon.so.1": "libbrotli1",
+    "libXau.so.6": "libxau6",
+    "libXdmcp.so.6": "libxdmcp6",
+    "libxcb.so.1": "libxcb1",
+    "libxcb-dri3.so.0": "libxcb-dri3-0",
+    "libxcb-present.so.0": "libxcb-present0",
+    "libxcb-xfixes.so.0": "libxcb-xfixes0",
+    "libxcb-randr.so.0": "libxcb-randr0",
+    "libxcb-shm.so.0": "libxcb-shm0",
+    "libX11.so.6": "libx11-6",
+    "libX11-xcb.so.1": "libx11-xcb1",
+    "libXext.so.6": "libxext6",
+    "libXrender.so.1": "libxrender1",
+    "libXrandr.so.2": "libxrandr2",
+    "libXfixes.so.3": "libxfixes3",
+    "libXfont2.so.2": "libxfont2",
+    "libfontenc.so.1": "libfontenc1",
+    "libpixman-1.so.0": "libpixman-1-0",
+    "libbsd.so.0": "libbsd0",
+    "libmd.so.0": "libmd0",
+    "libgcrypt.so.20": "libgcrypt20",
+    "libgpg-error.so.0": "libgpg-error0",
+    "libnettle.so.8": "libnettle8t64",
+    "libsha1.so.0": "libsha1-0",
+    "libcrypto.so.3": "libssl3t64",
+    "libunwind.so.8": "libunwind8",
+    "libffi.so.8": "libffi8",
+    "libGL.so.1": "libgl1",
+    "libGLX.so.0": "libglx0",
+    "libGLdispatch.so.0": "libglvnd0",
+    "libglapi.so.0": "libglapi-mesa",
+    "libaudit.so.1": "libaudit1",
+    "libcap-ng.so.0": "libcap-ng0",
+    "libdbus-1.so.3": "libdbus-1-3",
+    "libsystemd.so.0": "libsystemd0",
+    "liblzma.so.5": "liblzma5",
+    "liblz4.so.1": "liblz4-1",
+    "libcap.so.2": "libcap2",
+    "libtirpc.so.3": "libtirpc3t64",
+    "libgssapi_krb5.so.2": "libgssapi-krb5-2",
+    "libkrb5.so.3": "libkrb5-3",
+    "libk5crypto.so.3": "libk5crypto3",
+    "libkrb5support.so.0": "libkrb5support0",
+    "libcom_err.so.2": "libcom-err2",
+    "libkeyutils.so.1": "libkeyutils1",
+    "libselinux.so.1": "libselinux1",
+    "libpcre2-8.so.0": "libpcre2-8-0",
+    "libxcvt.so.0": "libxcvt0",
 }
-
-AUDIO_SEEDS = [
-    ("libpulse.so.0", "libpulse.so.0", "audio"),
-    ("libasound.so", "libasound.so.2", "audio"),
-]
-
-CORE_SEEDS = [
-    ("libz.so.1", "libz.so.1", "core"),
-    ("libfreetype.so", "libfreetype.so", "core"),
-]
 
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
@@ -101,48 +148,41 @@ def read_needed(elf_path: str) -> list[str]:
             deps.append(line.split("[", 1)[1].split("]", 1)[0])
     return deps
 
-def find_termux_lib(name: str) -> str | None:
-    for sub in ("", "pulseaudio"):
-        candidate = os.path.join(prefix_lib, sub, name)
-        if os.path.exists(candidate):
-            return candidate
-    return None
-
 def http_get_bytes(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "AICL-mini-libs-builder/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read()
+    last_err = None
+    for attempt in range(4):
+        try:
+            return subprocess.check_output(
+                ["curl", "-fsSL", "--retry", "3", "--retry-delay", "1", "--connect-timeout", "20", url],
+                stderr=subprocess.PIPE,
+            )
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"Failed downloading {url}: {last_err}")
 
-def resolve_debian_packages(mirror: str, wanted: tuple[str, ...]) -> dict[str, dict[str, str]]:
-    idx_url = f"{mirror.rstrip('/')}/dists/bookworm/main/binary-arm64/Packages.gz"
-    print(f"[INFO] Fetching Debian bookworm arm64 index: {idx_url}")
+def load_debian_index(mirror: str, suite: str) -> dict[str, dict[str, str]]:
+    idx_url = f"{mirror.rstrip('/')}/dists/{suite}/main/binary-arm64/Packages.gz"
+    print(f"[INFO] Fetching Debian {suite} arm64 index: {idx_url}")
     raw_gz = http_get_bytes(idx_url)
     text = gzip.decompress(raw_gz).decode("utf-8", errors="replace")
-    found: dict[str, dict[str, str]] = {}
+    packages: dict[str, dict[str, str]] = {}
     cur: dict[str, str] = {}
     for line in text.splitlines():
         if not line.strip():
             pkg = cur.get("Package")
-            if pkg in wanted and pkg not in found:
-                found[pkg] = dict(cur)
-                if len(found) == len(wanted):
-                    break
+            if pkg:
+                packages[pkg] = dict(cur)
             cur = {}
             continue
         if ":" in line and not line[0].isspace():
             k, v = line.split(":", 1)
             cur[k.strip()] = v.strip()
-    if cur:
-        pkg = cur.get("Package")
-        if pkg in wanted and pkg not in found:
-            found[pkg] = dict(cur)
-    missing = [p for p in wanted if p not in found]
-    if missing:
-        raise RuntimeError(f"Failed to locate Debian bookworm arm64 packages: {missing}")
-    return found
+    if cur and cur.get("Package"):
+        packages[cur["Package"]] = dict(cur)
+    print(f"[INFO] Loaded {len(packages)} packages from Debian {suite} arm64")
+    return packages
 
 def extract_deb_data_tar(deb_bytes: bytes, dest_dir: str) -> None:
-    """Pure-Python Debian .deb (ar archive) data.tar.* extractor."""
     if not deb_bytes.startswith(b"!<arch>\n"):
         raise RuntimeError("Invalid .deb archive header")
     pos = 8
@@ -168,7 +208,7 @@ def extract_deb_data_tar(deb_bytes: bytes, dest_dir: str) -> None:
     elif data_name.endswith(".tar"):
         tar_bytes = data_payload
     else:
-        raise RuntimeError(f"Unsupported .deb data member compression: {data_name}")
+        raise RuntimeError(f"Unsupported .deb data compression: {data_name}")
 
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
         for m in tf.getmembers():
@@ -189,67 +229,157 @@ def extract_deb_data_tar(deb_bytes: bytes, dest_dir: str) -> None:
                     os.unlink(target)
                 os.symlink(m.linkname, target)
 
+def resolve_symlink_rooted(path: str, root_dir: str) -> str | None:
+    cur = path
+    hops = 0
+    while os.path.islink(cur) and hops < 12:
+        link_target = os.readlink(cur)
+        if os.path.isabs(link_target):
+            cur = os.path.join(root_dir, link_target.lstrip("/"))
+        else:
+            cur = os.path.normpath(os.path.join(os.path.dirname(cur), link_target))
+        hops += 1
+    return cur if os.path.isfile(cur) else None
+
+def guess_pkg_for_soname(soname: str, index: dict[str, dict[str, str]]) -> str | None:
+    if soname in SONAME_PKG_HINTS:
+        cand = SONAME_PKG_HINTS[soname]
+        if cand in index:
+            return cand
+        if cand.endswith("t64") and cand[:-3] in index:
+            return cand[:-3]
+        if f"{cand}t64" in index:
+            return f"{cand}t64"
+    # Heuristic: libfoo.so.1 -> libfoo1 / libfoo-1 / libfoo1t64
+    m = re.match(r"^([A-Za-z0-9_+-]+)\.so\.([0-9]+)$", soname)
+    if m:
+        base = m.group(1).lower().replace("_", "-")
+        ver = m.group(2)
+        for cand in (f"{base}{ver}", f"{base}{ver}t64", f"{base}-{ver}", f"{base}-{ver}t64", base):
+            if cand in index:
+                return cand
+    return None
+
+def collect_sonames_from_dir(root_dir: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    search_dirs = [
+        os.path.join(root_dir, "lib", "aarch64-linux-gnu"),
+        os.path.join(root_dir, "usr", "lib", "aarch64-linux-gnu"),
+        os.path.join(root_dir, "lib"),
+        os.path.join(root_dir, "usr", "lib"),
+    ]
+    for d in search_dirs:
+        if not os.path.isdir(d):
+            continue
+        for entry in sorted(os.listdir(d)):
+            if ".so" not in entry or entry.endswith((".a", ".o", ".py", ".la")):
+                continue
+            full = os.path.join(d, entry)
+            real = resolve_symlink_rooted(full, root_dir)
+            if real:
+                found.setdefault(entry, real)
+    return found
+
 stage_dir = tempfile.mkdtemp(prefix="aicl-mini-libs-")
-deb_extract_dir = tempfile.mkdtemp(prefix="aicl-deb-glibc-")
+deb_extract_dir = tempfile.mkdtemp(prefix="aicl-deb-stage-")
+turnip_dir = tempfile.mkdtemp(prefix="aicl-turnip-")
 try:
+    bin_dir = os.path.join(stage_dir, "bin")
     lib_dir = os.path.join(stage_dir, "lib")
-    pulse_dir = os.path.join(lib_dir, "pulseaudio")
-    os.makedirs(pulse_dir, exist_ok=True)
+    icd_dir = os.path.join(stage_dir, "share", "vulkan", "icd.d")
+    os.makedirs(bin_dir, exist_ok=True)
+    os.makedirs(lib_dir, exist_ok=True)
+    os.makedirs(icd_dir, exist_ok=True)
 
-    bundled_records = []
-    visited = set()
-
-    # 1. Fetch and extract Debian bookworm arm64 libc6, libgcc-s1, libstdc++6
-    pkg_meta = resolve_debian_packages(debian_mirror, DEBIAN_PACKAGES)
+    pkg_index = load_debian_index(debian_mirror, debian_suite)
+    downloaded_pkgs: set[str] = set()
     debian_sources = []
-    for pkg_name in DEBIAN_PACKAGES:
-        info = pkg_meta[pkg_name]
+
+    def fetch_and_extract_pkg(pkg_name: str) -> None:
+        if pkg_name in downloaded_pkgs:
+            return
+        if pkg_name not in pkg_index:
+            # Handle t64 transition fallback automatically
+            if f"{pkg_name}t64" in pkg_index:
+                pkg_name = f"{pkg_name}t64"
+            elif pkg_name.endswith("t64") and pkg_name[:-3] in pkg_index:
+                pkg_name = pkg_name[:-3]
+            else:
+                raise RuntimeError(f"Debian {debian_suite} arm64 package not found: {pkg_name}")
+        if pkg_name in downloaded_pkgs:
+            return
+        info = pkg_index[pkg_name]
         deb_url = f"{debian_mirror.rstrip('/')}/{info['Filename']}"
         expected_sha = info.get("SHA256", "").strip().lower()
-        print(f"[INFO] Downloading {pkg_name} ({info.get('Version', '?')}): {deb_url}")
+        print(f"[INFO] Downloading {pkg_name} ({info.get('Version', '?')})")
         deb_bytes = http_get_bytes(deb_url)
         actual_sha = hashlib.sha256(deb_bytes).hexdigest().lower()
         if expected_sha and actual_sha != expected_sha:
-            raise RuntimeError(f"SHA256 mismatch for {pkg_name}: expected {expected_sha}, got {actual_sha}")
+            raise RuntimeError(f"SHA256 mismatch for {pkg_name}: {actual_sha} != {expected_sha}")
         extract_deb_data_tar(deb_bytes, deb_extract_dir)
+        downloaded_pkgs.add(pkg_name)
         debian_sources.append({
             "package": pkg_name,
             "version": info.get("Version", ""),
             "sha256": actual_sha,
         })
 
-    # Collect matching glibc/gcc/stdc++ shared libraries from Debian arm64 multiarch dirs.
-    deb_lib_dirs = [
-        os.path.join(deb_extract_dir, "lib", "aarch64-linux-gnu"),
-        os.path.join(deb_extract_dir, "usr", "lib", "aarch64-linux-gnu"),
-        os.path.join(deb_extract_dir, "lib"),
-    ]
-    # First resolve all real files & SONAME aliases we care about
-    soname_to_real: dict[str, str] = {}
-    for d in deb_lib_dirs:
-        if not os.path.isdir(d):
-            continue
-        for entry in sorted(os.listdir(d)):
-            if not any(entry.startswith(p) for p in GLIBC_KEEP_PREFIXES):
-                continue
-            if entry.endswith(".a") or entry.endswith(".o") or entry.endswith(".py"):
-                continue
-            full = os.path.join(d, entry)
-            # Follow symlinks manually inside deb_extract_dir so absolute symlinks stay rooted
-            cur = full
-            hops = 0
-            while os.path.islink(cur) and hops < 10:
-                link_target = os.readlink(cur)
-                if os.path.isabs(link_target):
-                    cur = os.path.join(deb_extract_dir, link_target.lstrip("/"))
-                else:
-                    cur = os.path.normpath(os.path.join(os.path.dirname(cur), link_target))
-                hops += 1
-            if os.path.isfile(cur):
-                soname_to_real.setdefault(entry, cur)
+    # 1. Fetch all seed Debian ARM64 packages
+    for seed in SEED_PACKAGES:
+        fetch_and_extract_pkg(seed)
 
-    # Copy canonical SONAMEs (e.g. ld-linux-aarch64.so.1, libc.so.6, libm.so.6, libgcc_s.so.1, libstdc++.so.6)
-    canonical_glibc_sonames = [
+    # 2. Extract Xvfb binary from Debian xvfb package
+    xvfb_candidates = [
+        os.path.join(deb_extract_dir, "usr", "bin", "Xvfb"),
+        os.path.join(deb_extract_dir, "bin", "Xvfb"),
+    ]
+    xvfb_src = next((p for p in xvfb_candidates if os.path.isfile(p)), None)
+    if not xvfb_src:
+        raise RuntimeError("Xvfb binary not found in extracted Debian xvfb package")
+    xvfb_dst = os.path.join(bin_dir, "Xvfb")
+    shutil.copy2(xvfb_src, xvfb_dst)
+    os.chmod(xvfb_dst, 0o755)
+
+    # 3. Fetch soft-coded Glibc KGSL Turnip driver (libvulkan_freedreno.so)
+    print(f"[INFO] Downloading Glibc KGSL Turnip ({turnip_version}): {turnip_url}")
+    turnip_bytes = http_get_bytes(turnip_url)
+    turnip_sha256 = hashlib.sha256(turnip_bytes).hexdigest()
+    with tarfile.open(fileobj=io.BytesIO(turnip_bytes), mode="r:*") as tf:
+        for m in tf.getmembers():
+            rel = m.name.lstrip("./")
+            if not rel or ".." in rel.split("/"):
+                continue
+            if os.path.basename(rel) == "libvulkan_freedreno.so" and m.isfile():
+                dst = os.path.join(turnip_dir, "libvulkan_freedreno.so")
+                with tf.extractfile(m) as src_f, open(dst, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                os.chmod(dst, 0o755)
+                break
+    turnip_so_src = os.path.join(turnip_dir, "libvulkan_freedreno.so")
+    if not os.path.isfile(turnip_so_src):
+        raise RuntimeError("libvulkan_freedreno.so not found in Turnip tarball")
+    turnip_so_dst = os.path.join(lib_dir, "libvulkan_freedreno.so")
+    shutil.copy2(turnip_so_src, turnip_so_dst)
+    os.chmod(turnip_so_dst, 0o755)
+
+    # Generate standard Vulkan ICD JSON pointing to /usr/lib/mini-libs/libvulkan_freedreno.so
+    icd_json_path = os.path.join(icd_dir, "freedreno_icd.aarch64.json")
+    with open(icd_json_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "file_format_version": "1.0.0",
+                "ICD": {
+                    "library_path": "/usr/lib/mini-libs/libvulkan_freedreno.so",
+                    "api_version": "1.3.255",
+                },
+            },
+            f,
+            indent=4,
+        )
+        f.write("\n")
+
+    # 4. Seed initial SONAMEs required by Wine + X11 + Vulkan + Xvfb + Turnip, then run readelf -d closure
+    seed_sonames = [
         "ld-linux-aarch64.so.1",
         "libc.so.6",
         "libm.so.6",
@@ -262,86 +392,95 @@ try:
         "libnss_dns.so.2",
         "libgcc_s.so.1",
         "libstdc++.so.6",
+        "libfreetype.so.6",
+        "libvulkan.so.1",
+        "libX11.so.6",
+        "libX11-xcb.so.1",
+        "libXext.so.6",
+        "libXrender.so.1",
+        "libXrandr.so.2",
+        "libXfixes.so.3",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxshmfence.so.1",
+        "libdrm.so.2",
     ]
-    for soname in canonical_glibc_sonames:
-        real_src = soname_to_real.get(soname)
-        if not real_src:
+
+    queue = collections.deque(seed_sonames)
+    for dep in read_needed(xvfb_dst) + read_needed(turnip_so_dst):
+        queue.append(dep)
+
+    bundled_sonames: set[str] = {"libvulkan_freedreno.so"}
+    bundled_records = [
+        {
+            "soname": "libvulkan_freedreno.so",
+            "relativePath": "lib/libvulkan_freedreno.so",
+            "category": "turnip",
+            "sizeBytes": os.path.getsize(turnip_so_dst),
+            "sha256": sha256_file(turnip_so_dst),
+            "needed": read_needed(turnip_so_dst),
+        }
+    ]
+
+    extracted_map = collect_sonames_from_dir(deb_extract_dir)
+    unresolved = []
+
+    while queue:
+        soname = queue.popleft()
+        if soname in bundled_sonames:
             continue
-        dst_rel = os.path.join("lib", soname)
+        real_src = extracted_map.get(soname)
+        if not real_src:
+            pkg_guess = guess_pkg_for_soname(soname, pkg_index)
+            if pkg_guess:
+                fetch_and_extract_pkg(pkg_guess)
+                extracted_map = collect_sonames_from_dir(deb_extract_dir)
+                real_src = extracted_map.get(soname)
+        if not real_src:
+            unresolved.append(soname)
+            continue
+
+        dst_rel = f"lib/{soname}"
         dst_abs = os.path.join(stage_dir, dst_rel)
         shutil.copy2(real_src, dst_abs)
         os.chmod(dst_abs, 0o755)
-        visited.add(soname)
-        category = "linker" if soname == "ld-linux-aarch64.so.1" else "glibc"
+        bundled_sonames.add(soname)
+
+        needed = read_needed(dst_abs)
+        category = (
+            "linker"
+            if soname == "ld-linux-aarch64.so.1"
+            else "glibc"
+            if soname in ("libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2", "libutil.so.1", "libnss_files.so.2", "libnss_dns.so.2", "libgcc_s.so.1", "libstdc++.so.6")
+            else "graphics"
+        )
         bundled_records.append({
             "soname": soname,
-            "relativePath": dst_rel.replace(os.sep, "/"),
+            "relativePath": dst_rel,
             "category": category,
             "sizeBytes": os.path.getsize(dst_abs),
             "sha256": sha256_file(dst_abs),
-            "needed": read_needed(dst_abs),
+            "needed": needed,
         })
-
-    # Verify mandatory glibc linker & core libraries are present.
-    for mandatory in ("ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6", "libgcc_s.so.1", "libstdc++.so.6"):
-        if mandatory not in visited:
-            raise RuntimeError(f"Mandatory Debian bookworm arm64 library missing: {mandatory}")
-
-    # 2. Bundle Termux audio & core shared libraries + transitive dependencies
-    queue = collections.deque(AUDIO_SEEDS + CORE_SEEDS)
-    missing = []
-    while queue:
-        lookup_name, target_name, category = queue.popleft()
-        if target_name in visited or lookup_name in ANDROID_SYSTEM_LIBS or target_name in ANDROID_SYSTEM_LIBS:
-            continue
-        src = find_termux_lib(lookup_name)
-        if not src:
-            missing.append(lookup_name)
-            continue
-        real_src = os.path.realpath(src)
-        visited.add(target_name)
-
-        dst_rel = os.path.join("lib", target_name)
-        dst_abs = os.path.join(stage_dir, dst_rel)
-        shutil.copy2(real_src, dst_abs)
-        os.chmod(dst_abs, 0o755)
-
-        needed = read_needed(real_src)
-        bundled_records.append({
-            "soname": target_name,
-            "relativePath": dst_rel.replace(os.sep, "/"),
-            "category": category,
-            "sizeBytes": os.path.getsize(dst_abs),
-            "sha256": sha256_file(dst_abs),
-            "needed": [d for d in needed if d not in ANDROID_SYSTEM_LIBS],
-        })
-
-        if target_name == "libpulse.so.0":
-            alias = os.path.join(lib_dir, "libpulse.so")
-            if not os.path.exists(alias):
-                os.symlink("libpulse.so.0", alias)
-        elif target_name == "libasound.so.2":
-            alias = os.path.join(lib_dir, "libasound.so")
-            if not os.path.exists(alias):
-                os.symlink("libasound.so.2", alias)
-        elif target_name == "libz.so.1":
-            alias = os.path.join(lib_dir, "libz.so")
-            if not os.path.exists(alias):
-                os.symlink("libz.so.1", alias)
-        elif target_name.startswith("libpulsecommon-") and target_name.endswith(".so"):
-            pulse_alias = os.path.join(pulse_dir, target_name)
-            if not os.path.exists(pulse_alias):
-                os.symlink(f"../{target_name}", pulse_alias)
-
         for dep in needed:
-            if dep in ANDROID_SYSTEM_LIBS or dep in visited:
-                continue
-            queue.append((dep, dep, category))
+            if dep not in bundled_sonames:
+                queue.append(dep)
 
-    if missing:
-        raise RuntimeError(f"Missing required Termux shared libraries: {missing}")
+    if unresolved:
+        raise RuntimeError(f"Unresolved transitive shared library dependencies: {sorted(set(unresolved))}")
 
-    # Create deterministic mini-libs.tar.gz atomically.
+    # 5. Final strict readelf -d audit across bin/Xvfb and all lib/*.so*
+    audit_missing = []
+    for elf_path in [xvfb_dst] + [os.path.join(lib_dir, f) for f in sorted(os.listdir(lib_dir))]:
+        if not os.path.isfile(elf_path):
+            continue
+        for dep in read_needed(elf_path):
+            if dep not in bundled_sonames:
+                audit_missing.append((os.path.basename(elf_path), dep))
+    if audit_missing:
+        raise RuntimeError(f"readelf -d audit failed; missing deps: {audit_missing}")
+
+    # Create deterministic mini-libs.tar.gz atomically
     tmp_archive = archive_path + ".tmp"
     with tarfile.open(tmp_archive, "w:gz") as tar:
         for root, dirs, files in os.walk(stage_dir):
@@ -376,13 +515,12 @@ try:
         {"relativeSource": "lib/libstdc++.so.6", "guestTarget": "/lib/libstdc++.so.6", "category": "glibc"},
         {"relativeSource": "lib/libstdc++.so.6", "guestTarget": "/usr/lib/libstdc++.so.6", "category": "glibc"},
         {"relativeSource": "lib", "guestTarget": "/usr/lib/mini-libs", "category": "core"},
-        {"relativeSource": "lib/libpulse.so.0", "guestTarget": "/usr/lib/libpulse.so.0", "category": "audio"},
-        {"relativeSource": "lib/libasound.so.2", "guestTarget": "/usr/lib/libasound.so.2", "category": "audio"},
-        {"relativeSource": "lib/pulseaudio", "guestTarget": "/usr/lib/pulseaudio", "category": "audio"},
+        {"relativeSource": "bin/Xvfb", "guestTarget": "/usr/bin/Xvfb", "category": "x11"},
+        {"relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json", "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", "category": "vulkan"},
     ]
 
     manifest = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
         "downloadUrl": release_url,
         "mirrors": [
@@ -392,7 +530,17 @@ try:
         "archiveSha256": archive_sha256,
         "archiveSizeBytes": archive_size,
         "guestMiniLibsDir": "/usr/lib/mini-libs",
-        "debianSources": debian_sources,
+        "guestVkIcdPath": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+        "guestXvfbBinPath": "/usr/bin/Xvfb",
+        "debianSuite": debian_suite,
+        "turnipSource": {
+            "version": turnip_version,
+            "url": turnip_url,
+            "sha256": turnip_sha256,
+            "icdJsonPath": "share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "libraryPath": "/usr/lib/mini-libs/libvulkan_freedreno.so",
+        },
+        "debianSources": sorted(debian_sources, key=lambda s: s["package"]),
         "guestLibBindMappings": guest_bind_mappings,
         "libraries": sorted(bundled_records, key=lambda r: (r["category"], r["soname"])),
     }
@@ -404,8 +552,10 @@ try:
     os.replace(tmp_manifest, manifest_path)
 
     print(f"[OK] Built {archive_path} ({archive_size / 1024 / 1024:.2f} MB, bytes={archive_size}, sha256={archive_sha256})")
-    print(f"[OK] Wrote {manifest_path} ({len(bundled_records)} libraries)")
+    print(f"[OK] Wrote {manifest_path} ({len(bundled_records)} libraries + bin/Xvfb + freedreno_icd.aarch64.json)")
+    print("[OK] readelf -d transitive dependency audit: 0 missing shared libraries")
 finally:
     shutil.rmtree(stage_dir, ignore_errors=True)
     shutil.rmtree(deb_extract_dir, ignore_errors=True)
+    shutil.rmtree(turnip_dir, ignore_errors=True)
 PY

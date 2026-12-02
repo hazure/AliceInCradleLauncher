@@ -96,15 +96,15 @@ object RuntimeDepsManifestRepository {
     fun defaultMiniLibsSpec(): DependencyAssetSpec = DependencyAssetSpec(
         id = "mini-libs",
         displayName = "PRoot 运行时共享库 (mini-libs)",
-        version = "r8h3-hangover-11.16",
+        version = "r8h10-x11-turnip-trixie",
         archiveName = "mini-libs.tar.gz",
         primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
         mirrorUrls = listOf(
             "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
             "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz"
         ),
-        expectedSha256 = "4f3f28743c42999a20fce341296c73d3c8862a4d6d9f620f7cc9540c49e12442",
-        sizeBytes = 5110888L
+        expectedSha256 = "63b883cf898c190a92e6cc287f439c45777b7c7bfa9f6f0deb64752ec1463795",
+        sizeBytes = 10643377L
     )
 
     fun load(overrideFile: File?): RuntimeDepsManifest {

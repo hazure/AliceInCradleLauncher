@@ -137,7 +137,9 @@ object GamePathValidator {
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
         guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
         wineExtraArgs: List<String>? = null,
-        devShmDir: File = File("/dev/shm")
+        devShmDir: File = File("/dev/shm"),
+        x11TmpDir: File = prootTmpDir,
+        kgslDeviceFile: File = File("/dev/kgsl-3d0")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
         val trailingWineArgs = if (!wineExtraArgs.isNullOrEmpty()) {
@@ -157,7 +159,12 @@ object GamePathValidator {
             add("-r")
             add(guestLayout.guestRoot)
             add("-b")
-            add("${prootTmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            if (kgslDeviceFile.exists()) {
+                val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
+                add("-b")
+                add("$kgslPath:/dev/kgsl-3d0")
+            }
             add("-b")
             add("$wineBinCanonical:${guestLayout.guestWineBinPath}")
             val wine64 = File(File(wineLayout.runtimeRoot, "bin"), "wine64")
@@ -221,6 +228,64 @@ object GamePathValidator {
         }
     }
 
+    /**
+     * Constructs the `proot`-wrapped command for launching headless `Xvfb :0 -screen 0 1280x720x24`
+     * sharing `<cacheDir>/x11_tmp:/tmp` and Debian glibc mini-libs with the Wine guest.
+     */
+    fun buildProotXvfbArgv(
+        prootBinary: File,
+        x11TmpDir: File,
+        miniLibsDir: File,
+        miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+        screenSpec: String = "1280x720x24"
+    ): List<String> {
+        val canonicalMiniRoot = miniLibsDir.canonicalFile
+        val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
+        val boundGuestTargets = HashSet<String>()
+        val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + miniLibsBindMappings
+
+        return buildList {
+            add(prootBinary.canonicalFile.absolutePath)
+            add("-0")
+            add("--link2symlink")
+            add("-r")
+            add(guestLayout.guestRoot)
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            for (mapping in effectiveMappings) {
+                val relSource = mapping.relativeSource.trim().trimStart('/')
+                val guestTarget = mapping.guestTarget.trim()
+                if (relSource.isEmpty() || !guestTarget.startsWith("/") || guestTarget in boundGuestTargets) {
+                    continue
+                }
+                val hostCandidate = File(canonicalMiniRoot, relSource)
+                if (!hostCandidate.exists()) continue
+                val canonicalHost = hostCandidate.canonicalFile
+                if (canonicalHost.path != miniRootPrefix &&
+                    !canonicalHost.path.startsWith(miniRootPrefix + File.separatorChar)
+                ) {
+                    continue
+                }
+                add("-b")
+                add("${canonicalHost.absolutePath}:$guestTarget")
+                boundGuestTargets += guestTarget
+            }
+            add("-w")
+            add(guestLayout.guestTmpDir)
+            add(guestLayout.guestDynamicLinkerPath)
+            add("--library-path")
+            add(guestLayout.guestLinkerLibraryPath)
+            add(guestLayout.guestXvfbBinPath)
+            add(guestLayout.guestDisplay)
+            add("-screen")
+            add("0")
+            add(screenSpec)
+            add("-nolisten")
+            add("tcp")
+        }
+    }
+
     /** POSIX single-quote escaping for safe human-readable display or diagnostic shell logging. */
     fun escapeForShellArgument(arg: String): String {
         if (arg.isEmpty()) return "''"
@@ -273,6 +338,10 @@ class FexWineGameRuntimeBackend(
     },
     private val requireProotWrapper: Boolean = false,
     private val guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+    private val kgslDeviceFile: File = File("/dev/kgsl-3d0"),
+    private val manageXvfb: Boolean = true,
+    private val xvfbReadyTimeoutMs: Long = XVFB_READY_TIMEOUT_MS,
+    private val xvfbPollIntervalMs: Long = XVFB_POLL_INTERVAL_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GameRuntimeBackend {
 
@@ -281,6 +350,7 @@ class FexWineGameRuntimeBackend(
     override val priority: Int = BACKEND_PRIORITY
 
     private val activeProcess = AtomicReference<Process?>(null)
+    private val activeXvfbProcess = AtomicReference<Process?>(null)
     private val stopRequested = AtomicBoolean(false)
 
     override fun isAvailable(): Boolean =
@@ -293,8 +363,18 @@ class FexWineGameRuntimeBackend(
     override fun isRunning(): Boolean = activeProcess.get() != null
 
     override fun stop(): Boolean {
-        val proc = activeProcess.get() ?: return false
+        val proc = activeProcess.get()
+        val xvfb = activeXvfbProcess.getAndSet(null)
+        if (proc == null && xvfb == null) return false
         stopRequested.set(true)
+        if (xvfb != null) {
+            terminateProcessGracefully(xvfb)
+        }
+        if (proc == null) return true
+        return terminateProcessGracefully(proc)
+    }
+
+    private fun terminateProcessGracefully(proc: Process): Boolean {
         return try {
             proc.destroy()
             val exited = proc.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)
@@ -303,7 +383,7 @@ class FexWineGameRuntimeBackend(
             }
             true
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "Error stopping active game process", t)
+            AppLogger.w(TAG, "Error stopping managed process", t)
             proc.destroyForcibly()
             true
         }
@@ -444,8 +524,27 @@ class FexWineGameRuntimeBackend(
         )
         val effectiveGuestLayout = guestLayout.copy(
             guestMiniLibsDir = miniLibsManifest.guestMiniLibsDir,
+            guestVkIcdPath = miniLibsManifest.guestVkIcdPath,
+            guestXvfbBinPath = miniLibsManifest.guestXvfbBinPath,
             guestLibBindMappings = miniLibsManifest.guestLibBindMappings
         )
+        val x11TmpDir = if (useProot) {
+            try {
+                pathProvider.x11TmpDir
+            } catch (t: Throwable) {
+                val msg = "无法创建 X11 临时目录: ${t.message}"
+                AppLogger.e(TAG, msg, t)
+                request.onLog("[ERROR] $msg")
+                return@withContext RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = msg,
+                    isPlaceholder = false
+                )
+            }
+        } else {
+            null
+        }
         val miniLibsDir = ensureMiniLibsReady(
             manifest = miniLibsManifest,
             onLog = request.onLog
@@ -530,7 +629,9 @@ class FexWineGameRuntimeBackend(
                 miniLibsDir = miniLibsDir,
                 miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
                 guestLayout = effectiveGuestLayout,
-                wineExtraArgs = probeArgs
+                wineExtraArgs = probeArgs,
+                x11TmpDir = x11TmpDir!!,
+                kgslDeviceFile = kgslDeviceFile
             )
         } else if (probeArgs != null) {
             listOf(wineLayout.wineBinary.canonicalFile.absolutePath) + probeArgs
@@ -543,12 +644,58 @@ class FexWineGameRuntimeBackend(
         request.onLog("[LAUNCH] ${GamePathValidator.formatEscapedCommandForLog(command)}")
 
         var process: Process? = null
+        var xvfbProcess: Process? = null
+        var xvfbStderrThread: Thread? = null
         var stdoutThread: Thread? = null
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
 
         val launchEnv = builtEnv.env.filterKeys { it != "LD_PRELOAD" }
         try {
+            if (useProot && manageXvfb && x11TmpDir != null && miniLibsDir != null) {
+                cleanStaleX11LockFiles(x11TmpDir, request.onLog)
+                val xvfbHostBin = File(miniLibsDir, "bin/Xvfb")
+                if (xvfbHostBin.isFile) {
+                    val xvfbCmd = GamePathValidator.buildProotXvfbArgv(
+                        prootBinary = prootExecs.proot!!,
+                        x11TmpDir = x11TmpDir,
+                        miniLibsDir = miniLibsDir,
+                        miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
+                        guestLayout = effectiveGuestLayout
+                    )
+                    request.onLog("[X11] 启动独立 Xvfb: ${GamePathValidator.formatEscapedCommandForLog(xvfbCmd)}")
+                    val startedXvfb = processFactory(xvfbCmd, x11TmpDir, launchEnv)
+                    xvfbProcess = startedXvfb
+                    activeXvfbProcess.set(startedXvfb)
+                    xvfbStderrThread = Thread({
+                        try {
+                            BufferedReader(InputStreamReader(startedXvfb.errorStream, StandardCharsets.UTF_8)).use { reader ->
+                                var line = reader.readLine()
+                                while (line != null) {
+                                    request.onLog("[X11] $line")
+                                    line = reader.readLine()
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            AppLogger.w(TAG, "Error draining Xvfb stderr", t)
+                        }
+                    }, "aicl-xvfb-stderr").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    val socketReady = waitForX11SocketReady(
+                        x11TmpDir = x11TmpDir,
+                        xvfbProcess = startedXvfb,
+                        timeoutMs = xvfbReadyTimeoutMs,
+                        pollIntervalMs = xvfbPollIntervalMs
+                    )
+                    if (socketReady) {
+                        request.onLog("[X11] Xvfb ${effectiveGuestLayout.guestDisplay} 已就绪 (/tmp/.X11-unix/X0)")
+                    } else {
+                        request.onLog("[WARN] 等待 /tmp/.X11-unix/X0 超时 (${xvfbReadyTimeoutMs}ms)，继续尝试拉起 Wine")
+                    }
+                }
+            }
             process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
             if (!activeProcess.compareAndSet(null, proc)) {
@@ -654,6 +801,17 @@ class FexWineGameRuntimeBackend(
             )
         } finally {
             activeProcess.compareAndSet(process, null)
+            activeXvfbProcess.compareAndSet(xvfbProcess, null)
+            if (xvfbProcess != null) {
+                terminateProcessGracefully(xvfbProcess)
+                runCatching { xvfbProcess.inputStream.close() }
+                runCatching { xvfbProcess.errorStream.close() }
+                runCatching { xvfbProcess.outputStream.close() }
+                xvfbStderrThread?.join(500L)
+            }
+            if (x11TmpDir != null) {
+                cleanStaleX11LockFiles(x11TmpDir) {}
+            }
             try {
                 process?.inputStream?.close()
             } catch (t: Throwable) {
@@ -798,6 +956,49 @@ class FexWineGameRuntimeBackend(
         }
     }
 
+    private fun cleanStaleX11LockFiles(x11TmpDir: File, onLog: (String) -> Unit) {
+        val lockFile = File(x11TmpDir, ".X0-lock")
+        if (lockFile.exists() && lockFile.delete()) {
+            onLog("[X11] 已清理残留锁文件: ${lockFile.name}")
+        }
+        val unixSocket = File(File(x11TmpDir, ".X11-unix"), "X0")
+        if (unixSocket.exists()) {
+            unixSocket.delete()
+        }
+    }
+
+    private fun waitForX11SocketReady(
+        x11TmpDir: File,
+        xvfbProcess: Process,
+        timeoutMs: Long,
+        pollIntervalMs: Long
+    ): Boolean {
+        val socketFile = File(File(x11TmpDir, ".X11-unix"), "X0")
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(50L)
+        val step = pollIntervalMs.coerceAtLeast(10L)
+        while (System.currentTimeMillis() <= deadline) {
+            if (socketFile.exists()) {
+                return true
+            }
+            val exited = try {
+                xvfbProcess.exitValue()
+                true
+            } catch (_: IllegalThreadStateException) {
+                false
+            }
+            if (exited) {
+                return socketFile.exists()
+            }
+            try {
+                Thread.sleep(step)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return socketFile.exists()
+            }
+        }
+        return socketFile.exists()
+    }
+
     private fun cleanupStaleNoExecHack(miniLibsRoot: File, onLog: (String) -> Unit) {
         val staleCandidates = listOf(
             File(miniLibsRoot, "lib/libnoexec_hack.so"),
@@ -822,6 +1023,8 @@ class FexWineGameRuntimeBackend(
         private const val TAG = "AICL_FEX_WINE"
         private const val STOP_GRACE_MS = 2_000L
         private const val STREAM_JOIN_TIMEOUT_MS = 3_000L
+        private const val XVFB_READY_TIMEOUT_MS = 5_000L
+        private const val XVFB_POLL_INTERVAL_MS = 50L
 
         internal fun isCrashOrFatalStderrLine(line: String): Boolean {
             return line.contains("exception", ignoreCase = true) ||
