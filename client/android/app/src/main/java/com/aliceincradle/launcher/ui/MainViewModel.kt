@@ -70,6 +70,7 @@ import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
 import com.aliceincradle.launcher.runtime.SafeUninstallManager
 import com.aliceincradle.launcher.runtime.SafeUninstallResult
 import com.aliceincradle.launcher.runtime.SourceDownloadStrategy
+import com.aliceincradle.launcher.runtime.UnityPlayerLogScanner
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -80,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -161,6 +163,10 @@ enum class GameLaunchPhase {
 data class GameRuntimeUiState(
     val phase: GameLaunchPhase = GameLaunchPhase.IDLE,
     val isConsoleVisible: Boolean = false,
+    val isLogPanelExpanded: Boolean = true,
+    val displayKind: String? = null,
+    val framebufferPath: String? = null,
+    val isDisplayActive: Boolean = false,
     val backendName: String = "",
     val exitCode: Int? = null,
     val statusMessage: String? = null,
@@ -245,7 +251,8 @@ class MainViewModel @JvmOverloads constructor(
     private val runtimeProvisionerOverride: RuntimeAutoProvisioner? = null,
     private val modPatchRepositoryOverride: ModPatchRepository? = null,
     private val storagePathProviderOverride: CapabilityStoragePathProvider? = null,
-    private val settingsManagerOverride: SettingsManager? = null
+    private val settingsManagerOverride: SettingsManager? = null,
+    private val unityPlayerLogProbeDelayMs: Long = 10_000L
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -1821,6 +1828,16 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun toggleRuntimeLogPanel() {
+        _uiState.update { state ->
+            state.copy(
+                gameRuntime = state.gameRuntime.copy(
+                    isLogPanelExpanded = !state.gameRuntime.isLogPanelExpanded
+                )
+            )
+        }
+    }
+
     fun consumeRuntimeSnackbar() {
         _uiState.update { state ->
             state.copy(gameRuntime = state.gameRuntime.copy(snackbarMessage = null))
@@ -1947,6 +1964,8 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         gameLaunchJob = workerScope.launch {
+            var activeWinePrefixDir: File? = storagePathProviderOverride?.winePrefixDir ?: storagePaths?.winePrefixDir
+            var unityLogProbeJob: Job? = null
             try {
                 _uiState.update { state ->
                     state.copy(
@@ -1956,12 +1975,46 @@ class MainViewModel @JvmOverloads constructor(
                         )
                     )
                 }
+                unityLogProbeJob = launch {
+                    if (unityPlayerLogProbeDelayMs > 0L) {
+                        delay(unityPlayerLogProbeDelayMs)
+                    }
+                    val targetPrefix = activeWinePrefixDir
+                    val summary = UnityPlayerLogScanner.scanSummary(
+                        winePrefixDir = targetPrefix,
+                        maxLines = UnityPlayerLogScanner.DEFAULT_MAX_LINES
+                    )
+                    if (summary != null) {
+                        appendRuntimeLog(
+                            "[UNITY] 检测到 Unity Player.log (${summary.file.absolutePath})，前 ${summary.lines.size} 行摘要："
+                        )
+                        summary.lines.forEach { logLine ->
+                            appendRuntimeLog("[UNITY] $logLine")
+                        }
+                    } else {
+                        appendRuntimeLog("[UNITY] 启动 10 秒后未在 WINEPREFIX 下检测到非空 Player.log")
+                    }
+                }
                 val result = backend.launch(
                     RuntimeLaunchRequest(
                         gameRootDir = resolvedGameDir,
                         executableFile = resolvedExe,
                         envOverrides = envOverrides,
-                        onLog = { line -> appendRuntimeLog(line) }
+                        onLog = { line -> appendRuntimeLog(line) },
+                        onDisplayStateChanged = { descriptor ->
+                            if (descriptor.winePrefixDir != null) {
+                                activeWinePrefixDir = descriptor.winePrefixDir
+                            }
+                            _uiState.update { state ->
+                                state.copy(
+                                    gameRuntime = state.gameRuntime.copy(
+                                        displayKind = descriptor.kind,
+                                        framebufferPath = descriptor.framebufferFile?.absolutePath,
+                                        isDisplayActive = descriptor.isActive
+                                    )
+                                )
+                            }
+                        }
                     )
                 )
                 val finalPhase = if (result.success) GameLaunchPhase.EXITED else GameLaunchPhase.FAILED
@@ -2001,6 +2054,12 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
             } finally {
+                unityLogProbeJob?.cancel()
+                _uiState.update { state ->
+                    state.copy(
+                        gameRuntime = state.gameRuntime.copy(isDisplayActive = false)
+                    )
+                }
                 if (activeGameBackend === backend) {
                     activeGameBackend = null
                 }

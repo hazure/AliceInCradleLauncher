@@ -3,11 +3,23 @@ package com.aliceincradle.launcher.runtime
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+data class RuntimeDisplayDescriptor(
+    val kind: String,
+    val framebufferFile: File? = null,
+    val isActive: Boolean = false,
+    val winePrefixDir: File? = null
+) {
+    companion object {
+        const val KIND_XVFB_FBDIR = "xvfb_fbdir"
+    }
+}
+
 data class RuntimeLaunchRequest(
     val gameRootDir: File,
     val executableFile: File,
     val envOverrides: Map<String, String> = emptyMap(),
-    val onLog: (String) -> Unit = {}
+    val onLog: (String) -> Unit = {},
+    val onDisplayStateChanged: (RuntimeDisplayDescriptor) -> Unit = {}
 )
 
 data class RuntimeLaunchResult(
@@ -28,6 +40,7 @@ interface GameRuntimeBackend {
     suspend fun launch(request: RuntimeLaunchRequest): RuntimeLaunchResult
     fun stop(): Boolean = false
     fun isRunning(): Boolean = false
+    fun currentDisplayDescriptor(): RuntimeDisplayDescriptor? = null
 }
 
 object GameRuntimeBackendRegistry {

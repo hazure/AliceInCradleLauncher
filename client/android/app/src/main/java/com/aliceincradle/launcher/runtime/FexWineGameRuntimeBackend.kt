@@ -168,7 +168,7 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
             if (shmDir != null) {
                 add("-b")
-                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+                add("${shmDir.canonicalFile.absolutePath}:${guestLayout.guestShmDir}")
             }
             if (kgslDeviceFile.exists()) {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
@@ -278,7 +278,7 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
             if (shmDir != null) {
                 add("-b")
-                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+                add("${shmDir.canonicalFile.absolutePath}:${guestLayout.guestShmDir}")
             }
             for (mapping in effectiveMappings) {
                 val relSource = mapping.relativeSource.trim().trimStart('/')
@@ -308,6 +308,10 @@ object GamePathValidator {
             add("-screen")
             add("0")
             add(screenSpec)
+            if (shmDir != null) {
+                add("-fbdir")
+                add(guestLayout.guestShmDir)
+            }
             add("-xkbdir")
             add(guestLayout.guestXkbDir)
             add("-nolisten")
@@ -340,7 +344,7 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
             if (shmDir != null) {
                 add("-b")
-                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+                add("${shmDir.canonicalFile.absolutePath}:${guestLayout.guestShmDir}")
             }
             add("-b")
             add("$wineRootCanonical:${guestLayout.guestWineRootDir}")
@@ -415,7 +419,7 @@ object GamePathValidator {
             add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
             if (shmDir != null) {
                 add("-b")
-                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+                add("${shmDir.canonicalFile.absolutePath}:${guestLayout.guestShmDir}")
             }
             if (kgslDeviceFile.exists()) {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
@@ -564,6 +568,7 @@ class FexWineGameRuntimeBackend(
     private val activeProcess = AtomicReference<Process?>(null)
     private val activeXvfbProcess = AtomicReference<Process?>(null)
     private val activeWineserverProcess = AtomicReference<Process?>(null)
+    private val activeDisplayDescriptor = AtomicReference<RuntimeDisplayDescriptor?>(null)
     private val stopRequested = AtomicBoolean(false)
 
     override fun isAvailable(): Boolean =
@@ -575,10 +580,13 @@ class FexWineGameRuntimeBackend(
 
     override fun isRunning(): Boolean = activeProcess.get() != null
 
+    override fun currentDisplayDescriptor(): RuntimeDisplayDescriptor? = activeDisplayDescriptor.get()
+
     override fun stop(): Boolean {
         val proc = activeProcess.get()
         val wineserver = activeWineserverProcess.getAndSet(null)
         val xvfb = activeXvfbProcess.getAndSet(null)
+        activeDisplayDescriptor.set(null)
         if (proc == null && wineserver == null && xvfb == null) return false
         stopRequested.set(true)
         if (wineserver != null) {
@@ -900,6 +908,12 @@ class FexWineGameRuntimeBackend(
             }
             if (useProot && manageXvfb && x11TmpDir != null && miniLibsDir != null) {
                 cleanStaleX11LockFiles(x11TmpDir, request.onLog)
+                if (shmDir != null) {
+                    val staleFbFile = File(shmDir, effectiveGuestLayout.guestXvfbScreenFileName)
+                    if (staleFbFile.exists() && !staleFbFile.delete()) {
+                        AppLogger.w(TAG, "Unable to delete stale Xvfb framebuffer file: ${staleFbFile.absolutePath}")
+                    }
+                }
                 val xvfbHostBin = File(miniLibsDir, "bin/Xvfb")
                 if (xvfbHostBin.isFile) {
                     val xvfbCmd = GamePathValidator.buildProotXvfbArgv(
@@ -1188,6 +1202,16 @@ class FexWineGameRuntimeBackend(
 
             stdoutThread.start()
             stderrThread.start()
+            val fbFile = shmDir?.let { File(it, resolvedGuestLayout.guestXvfbScreenFileName) }
+            val activeDescriptor = RuntimeDisplayDescriptor(
+                kind = RuntimeDisplayDescriptor.KIND_XVFB_FBDIR,
+                framebufferFile = fbFile,
+                isActive = true,
+                winePrefixDir = winePrefixDir
+            )
+            activeDisplayDescriptor.set(activeDescriptor)
+            request.onDisplayStateChanged(activeDescriptor)
+            request.onLog("[X11] 共享内存直显帧缓冲路径: ${fbFile?.absolutePath ?: "<none>"}")
             request.onLog("[GAME] 主进程已拉起，正在捕获 stdout/stderr...")
 
             val exitCode = proc.waitFor()
@@ -1241,6 +1265,16 @@ class FexWineGameRuntimeBackend(
             activeProcess.compareAndSet(process, null)
             activeWineserverProcess.compareAndSet(wineserverProcess, null)
             activeXvfbProcess.compareAndSet(xvfbProcess, null)
+            val fbFile = shmDir?.let { File(it, resolvedGuestLayout.guestXvfbScreenFileName) }
+            activeDisplayDescriptor.set(null)
+            request.onDisplayStateChanged(
+                RuntimeDisplayDescriptor(
+                    kind = RuntimeDisplayDescriptor.KIND_XVFB_FBDIR,
+                    framebufferFile = fbFile,
+                    isActive = false,
+                    winePrefixDir = winePrefixDir
+                )
+            )
             if (useProot && process != null && x11TmpDir != null) {
                 shutdownWineserverViaProot(
                     prootBinary = prootExecs.proot!!,

@@ -237,6 +237,8 @@ data class ProotGuestLayoutConfig(
     val guestXvfbBinPath: String = DEFAULT_GUEST_XVFB_BIN_PATH,
     val guestXkbDir: String = DEFAULT_GUEST_XKB_DIR,
     val guestXkbVarDir: String = DEFAULT_GUEST_XKB_VAR_DIR,
+    val guestShmDir: String = DEFAULT_GUEST_SHM_DIR,
+    val guestXvfbScreenFileName: String = DEFAULT_XVFB_SCREEN_FILE_NAME,
     val guestDisplay: String = DEFAULT_GUEST_DISPLAY,
     val guestDynamicLinkerPath: String = DEFAULT_GUEST_DYNAMIC_LINKER_PATH,
     val guestLinkerLibraryPath: String = DEFAULT_GUEST_LINKER_LIBRARY_PATH,
@@ -250,6 +252,8 @@ data class ProotGuestLayoutConfig(
         const val DEFAULT_GUEST_XVFB_BIN_PATH = "/usr/bin/Xvfb"
         const val DEFAULT_GUEST_XKB_DIR = "/usr/share/X11/xkb"
         const val DEFAULT_GUEST_XKB_VAR_DIR = "/var/lib/xkb"
+        const val DEFAULT_GUEST_SHM_DIR = "/dev/shm"
+        const val DEFAULT_XVFB_SCREEN_FILE_NAME = "Xvfb_screen0"
         const val DEFAULT_GUEST_DISPLAY = ":0"
         const val DEFAULT_GUEST_DYNAMIC_LINKER_PATH = "/lib/ld-linux-aarch64.so.1"
         const val DEFAULT_GUEST_LINKER_LIBRARY_PATH = "/usr/lib:/usr/lib/mini-libs:/wine/lib"

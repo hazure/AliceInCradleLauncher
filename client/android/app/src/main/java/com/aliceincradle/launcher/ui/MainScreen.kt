@@ -2,9 +2,12 @@ package com.aliceincradle.launcher.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,13 +53,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.aliceincradle.launcher.R
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
@@ -64,6 +73,8 @@ import com.aliceincradle.launcher.capability.CaptureEngineProvider
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
 import com.aliceincradle.launcher.data.formatFileSize
+import com.aliceincradle.launcher.display.DisplayFrameSourceFactory
+import com.aliceincradle.launcher.display.GameDisplayRenderer
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.OverallEnvironmentState
@@ -433,6 +444,7 @@ fun MainScreen(viewModel: MainViewModel) {
         RuntimeLogConsoleDialog(
             state = uiState.gameRuntime,
             onStopGame = { viewModel.stopGame() },
+            onToggleLogPanel = { viewModel.toggleRuntimeLogPanel() },
             onClearLogs = { viewModel.clearRuntimeLogs() },
             onDismiss = { viewModel.dismissRuntimeConsole() }
         )
@@ -823,6 +835,7 @@ private fun EnvironmentAutoDownloadDialog(
 private fun RuntimeLogConsoleDialog(
     state: GameRuntimeUiState,
     onStopGame: () -> Unit,
+    onToggleLogPanel: () -> Unit,
     onClearLogs: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -830,10 +843,36 @@ private fun RuntimeLogConsoleDialog(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val isActive = state.phase == GameLaunchPhase.PREPARING || state.phase == GameLaunchPhase.RUNNING
+    var activeSurfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
+    var hasRenderedFrame by remember(state.framebufferPath, state.isDisplayActive) { mutableStateOf(false) }
 
     LaunchedEffect(state.logs.size) {
-        if (state.logs.isNotEmpty()) {
+        if (state.logs.isNotEmpty() && state.isLogPanelExpanded) {
             listState.animateScrollToItem(state.logs.lastIndex)
+        }
+    }
+
+    DisposableEffect(activeSurfaceHolder, state.displayKind, state.framebufferPath, state.isDisplayActive) {
+        val holder = activeSurfaceHolder
+        val source = if (holder != null) {
+            DisplayFrameSourceFactory.createFromPath(
+                displayKind = state.displayKind,
+                framebufferPath = state.framebufferPath,
+                isActive = state.isDisplayActive
+            )
+        } else {
+            null
+        }
+        val renderer = if (holder != null && source != null) {
+            GameDisplayRenderer(
+                frameSource = source,
+                onFirstFrameRendered = { hasRenderedFrame = true }
+            ).also { it.start(holder) }
+        } else {
+            null
+        }
+        onDispose {
+            renderer?.stop()
         }
     }
 
@@ -844,95 +883,213 @@ private fun RuntimeLogConsoleDialog(
         else -> ""
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.testTag("runtime_log_console"),
-        title = {
-            Text(text = "运行时日志$titleSuffix")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!state.statusMessage.isNullOrBlank()) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp)
+                .testTag("runtime_log_console"),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = state.statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.phase == GameLaunchPhase.FAILED) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        text = "游戏视窗$titleSuffix",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = onToggleLogPanel,
+                            modifier = Modifier.testTag("runtime_toggle_logs_button")
+                        ) {
+                            Text(if (state.isLogPanelExpanded) "折叠日志" else "展开日志")
+                        }
+                        if (isActive) {
+                            TextButton(
+                                onClick = onStopGame,
+                                modifier = Modifier.testTag("runtime_stop_button")
+                            ) {
+                                Text("停止")
+                            }
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("关闭")
+                        }
+                    }
                 }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.small,
+
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 320.dp)
+                        .weight(1f)
+                        .background(Color.Black, MaterialTheme.shapes.small)
                 ) {
-                    if (state.logs.isEmpty()) {
-                        Box(
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("runtime_game_surface"),
+                        factory = { viewContext ->
+                            SurfaceView(viewContext).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(surfaceHolder: SurfaceHolder) {
+                                        activeSurfaceHolder = surfaceHolder
+                                    }
+
+                                    override fun surfaceChanged(
+                                        surfaceHolder: SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        activeSurfaceHolder = surfaceHolder
+                                    }
+
+                                    override fun surfaceDestroyed(surfaceHolder: SurfaceHolder) {
+                                        if (activeSurfaceHolder === surfaceHolder) {
+                                            activeSurfaceHolder = null
+                                        }
+                                    }
+                                })
+                            }
+                        }
+                    )
+                    if (!hasRenderedFrame) {
+                        val hint = when {
+                            !state.isDisplayActive && !isActive -> "游戏画面未运行（可查看下方日志或关闭窗口）"
+                            state.framebufferPath.isNullOrBlank() -> "正在初始化 Xvfb 共享内存帧缓冲..."
+                            else -> "等待 Xvfb 画面输出..."
+                        }
+                        Text(
+                            text = hint,
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(12.dp)
+                        )
+                    }
+                }
+
+                if (state.isLogPanelExpanded) {
+                    if (!state.statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = state.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.phase == GameLaunchPhase.FAILED) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 240.dp)
+                    ) {
+                        if (state.logs.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "暂无日志输出",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                items(state.logs) { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(state.logs.joinToString("\n")))
+                                Toast.makeText(context, "已复制运行日志", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = state.logs.isNotEmpty()
+                        ) {
+                            Text("复制")
+                        }
+                        TextButton(
+                            onClick = onClearLogs,
+                            enabled = state.logs.isNotEmpty()
+                        ) {
+                            Text("清空")
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "暂无日志输出",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = state.logs.lastOrNull() ?: (state.statusMessage ?: "暂无日志输出"),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                    } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            items(state.logs) { line ->
-                                Text(
-                                    text = line,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                                )
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(state.logs.joinToString("\n")))
+                                    Toast.makeText(context, "已复制运行日志", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = state.logs.isNotEmpty()
+                            ) {
+                                Text("复制")
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (isActive) {
-                    TextButton(
-                        onClick = onStopGame,
-                        modifier = Modifier.testTag("runtime_stop_button")
-                    ) {
-                        Text("停止")
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(state.logs.joinToString("\n")))
-                        Toast.makeText(context, "已复制运行日志", Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = state.logs.isNotEmpty()
-                ) {
-                    Text("复制")
-                }
-                TextButton(
-                    onClick = onClearLogs,
-                    enabled = state.logs.isNotEmpty()
-                ) {
-                    Text("清空")
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("关闭")
-                }
-            }
         }
-    )
+    }
 }
 
 @Composable
