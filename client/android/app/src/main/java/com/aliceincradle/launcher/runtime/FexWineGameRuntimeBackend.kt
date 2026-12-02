@@ -1726,22 +1726,30 @@ class FexWineGameRuntimeBackend(
         const val MAX_WINESERVER_DIAG_LOG_LINES = 120
 
         val WINESERVER_DIAG_KEYWORDS: List<String> = listOf(
-            "winstation",
-            "desktop",
-            "WindowStations",
-            "Sessions",
-            "msg_queue",
+            "create_winstation",
+            "open_winstation",
+            "set_process_winstation",
+            "get_process_winstation",
+            "create_desktop",
+            "open_desktop",
+            "set_thread_desktop",
+            "get_thread_desktop",
+            "get_msg_queue",
             "create_window",
-            "INVALID_HANDLE",
-            "ACCESS_DENIED",
-            "OBJECT_NAME",
-            "OBJECT_PATH",
-            "NO_MEMORY",
-            "NOT_SUPPORTED"
+            "WindowStations"
         )
 
-        internal fun isTrackedWineserverDiagLine(line: String): Boolean =
-            WINESERVER_DIAG_KEYWORDS.any { keyword -> line.contains(keyword, ignoreCase = true) }
+        val WINESERVER_EXCLUDED_KEYWORDS: List<String> = listOf(
+            "new_process(",
+            "get_startup_info("
+        )
+
+        internal fun isTrackedWineserverDiagLine(line: String): Boolean {
+            if (WINESERVER_EXCLUDED_KEYWORDS.any { excluded -> line.contains(excluded, ignoreCase = true) }) {
+                return false
+            }
+            return WINESERVER_DIAG_KEYWORDS.any { keyword -> line.contains(keyword, ignoreCase = true) }
+        }
 
         internal fun isDesktopQueueSpamLine(line: String): Boolean =
             line.contains("get_server_queue_handle", ignoreCase = true) ||

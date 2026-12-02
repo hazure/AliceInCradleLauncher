@@ -348,15 +348,21 @@ class R8H2ProotWineWrapperTest {
                         }
                         val wsStderrPayload = buildString {
                             append("0020: *fd* created\n")
+                            append("0024: new_process( desktop=L\"WinSta0\\\\Default\" ) = 0\n")
+                            append("0024: get_startup_info( desktop=L\"WinSta0\\\\Default\" WindowStations ) = 0\n")
+                            append("0024: open_key() = OBJECT_NAME_NOT_FOUND\n")
+                            append("0024: close_handle() = INVALID_HANDLE\n")
                             val samples = listOf(
+                                "0024: create_winstation() = 0",
                                 "0024: open_winstation() = OBJECT_NAME_NOT_FOUND",
+                                "0024: set_process_winstation() = 0",
                                 "0024: create_desktop(name=L\"Default\") = ACCESS_DENIED",
                                 "0024: open_directory(L\"\\\\Sessions\\\\0\\\\WindowStations\") = OBJECT_PATH_NOT_FOUND",
                                 "0024: get_msg_queue() = INVALID_HANDLE",
                                 "0024: create_window() = NO_MEMORY",
-                                "0024: set_winstation() = NOT_SUPPORTED"
+                                "0024: set_thread_desktop() = NOT_SUPPORTED"
                             )
-                            repeat(22) { idx ->
+                            repeat(17) { idx ->
                                 for (s in samples) {
                                     append("$s #$idx\n")
                                 }
@@ -418,8 +424,12 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[SHM]") && it.contains("0777") })
             assertFalse("Non-matching wineserver stdout must NOT spam logs", capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
             assertFalse("Non-matching wineserver stderr must NOT spam logs", capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
+            assertFalse("new_process( must be excluded even with desktop/WinSta0", capturedLogs.any { it.contains("new_process(") })
+            assertFalse("get_startup_info( must be excluded even with WindowStations", capturedLogs.any { it.contains("get_startup_info(") })
+            assertFalse("Broad OBJECT_NAME noise without whitelist RPC must be excluded", capturedLogs.any { it.contains("open_key()") })
+            assertFalse("Broad INVALID_HANDLE noise without whitelist RPC must be excluded", capturedLogs.any { it.contains("close_handle()") })
             val trackedWsLines = capturedLogs.filter { it.startsWith("[WINESERVER] 0024:") }
-            assertEquals("Keyword-filtered wineserver debug lines must be capped at 120", 120, trackedWsLines.size)
+            assertEquals("Strict whitelist wineserver debug lines must be capped at 120", 120, trackedWsLines.size)
             assertTrue(capturedLogs.any { it.contains("[WARN] [WINESERVER]") && it.contains("120 条上限") })
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
             assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p -d1") })
