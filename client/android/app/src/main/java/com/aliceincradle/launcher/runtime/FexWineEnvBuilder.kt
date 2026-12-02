@@ -412,17 +412,18 @@ object FexWineEnvBuilder {
         } else {
             result.remove("LD_LIBRARY_PATH")
         }
-        val dllDirs = buildList {
-            if (useProot) {
-                add("${guestLayout.guestWineRootDir}/lib/wine")
-                add("${guestLayout.guestWineRootDir}/lib/wine/aarch64-windows")
+        if (useProot) {
+            result["WINEDLLPATH"] = "${guestLayout.guestWineRootDir}/lib/wine/aarch64-windows:${guestLayout.guestWineRootDir}/lib/wine"
+            result["WINEDATADIR"] = "${guestLayout.guestWineRootDir}/share/wine"
+        } else {
+            val dllDirs = buildList {
+                wineLayout.arm64ecFexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                wineLayout.wow64FexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                File(wineLayout.runtimeRoot, "lib/wine").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+            }.distinct()
+            if (dllDirs.isNotEmpty()) {
+                result["WINEDLLPATH"] = prependPathList(dllDirs.joinToString(File.pathSeparator), result["WINEDLLPATH"])
             }
-            wineLayout.arm64ecFexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            wineLayout.wow64FexDll?.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            File(wineLayout.runtimeRoot, "lib/wine").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-        }.distinct()
-        if (dllDirs.isNotEmpty()) {
-            result["WINEDLLPATH"] = prependPathList(dllDirs.joinToString(File.pathSeparator), result["WINEDLLPATH"])
         }
 
         // 3. Apply soft-coded extraEnv, live SettingsManager overrides, & caller overrides
@@ -458,6 +459,12 @@ object FexWineEnvBuilder {
         result.remove("LD_PRELOAD")
         if (useProot) {
             result.remove("LD_LIBRARY_PATH")
+            if (envOverrides["WINEDLLPATH"].isNullOrBlank()) {
+                result["WINEDLLPATH"] = "${guestLayout.guestWineRootDir}/lib/wine/aarch64-windows:${guestLayout.guestWineRootDir}/lib/wine"
+            }
+            if (envOverrides["WINEDATADIR"].isNullOrBlank()) {
+                result["WINEDATADIR"] = "${guestLayout.guestWineRootDir}/share/wine"
+            }
         }
 
         // 4. Strict FEX_ROOTFS existence & non-empty validation

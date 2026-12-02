@@ -13,6 +13,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -122,9 +124,26 @@ object GamePathValidator {
         wineExtraArgs: List<String>? = null,
         x11TmpDir: File = prootTmpDir,
         shmDir: File? = null,
-        kgslDeviceFile: File = File("/dev/kgsl-3d0")
+        kgslDeviceFile: File = File("/dev/kgsl-3d0"),
+        guestWorkDir: String? = null
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
+        val resolvedGuestWorkDir = if (!guestWorkDir.isNullOrBlank()) {
+            guestWorkDir
+        } else if (executableFile != null) {
+            val exeParent = executableFile.canonicalFile.parentFile
+            val relParent = exeParent
+                ?.relativeTo(canonicalGameRoot)?.path
+                ?.replace(File.separatorChar, '/')
+                ?.trim('/')
+            if (!relParent.isNullOrEmpty() && relParent != ".") {
+                "${guestLayout.guestGameDir.trimEnd('/')}/$relParent"
+            } else {
+                guestLayout.guestGameDir
+            }
+        } else {
+            guestLayout.guestGameDir
+        }
         val trailingWineArgs = if (!wineExtraArgs.isNullOrEmpty()) {
             wineExtraArgs
         } else {
@@ -206,7 +225,7 @@ object GamePathValidator {
             add("-b")
             add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
             add("-w")
-            add(guestLayout.guestGameDir)
+            add(resolvedGuestWorkDir)
             add("/bin/sh")
             add("-c")
             add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineBinPath} \"\$@\"")
@@ -998,9 +1017,9 @@ class FexWineGameRuntimeBackend(
                     )
                 }
             }
-            // Step 4: If uninitialized, run wineboot -u with DISPLAY=:0 after Xvfb & wineserver are ready
+            // Step 4: If uninitialized, run wineboot -u in /root/.wine with WINEDLLOVERRIDES=mscoree,mshtml=d; fail fast on non-zero exit
             if (useProot && manageWinebootInit && probeArgs == null && prootTmpDir != null && x11TmpDir != null) {
-                runFirstTimeWinebootIfNeeded(
+                val winebootErr = runFirstTimeWinebootIfNeeded(
                     prootBinary = prootExecs.proot!!,
                     wineLayout = wineLayout,
                     winePrefixDir = winePrefixDir,
@@ -1013,6 +1032,17 @@ class FexWineGameRuntimeBackend(
                     launchEnv = launchEnv,
                     onLog = request.onLog
                 )
+                if (winebootErr != null) {
+                    AppLogger.e(TAG, winebootErr)
+                    request.onLog("[ERROR] $winebootErr")
+                    return@withContext RuntimeLaunchResult(
+                        success = false,
+                        backendId = backendId,
+                        message = winebootErr,
+                        isPlaceholder = false,
+                        errorCode = ERROR_CODE_WINEBOOT_FAILED
+                    )
+                }
             }
             // Step 5: Mount DXVK d3d11.dll/dxgi.dll directly into unified winePrefixDir/drive_c/windows/system32/
             try {
@@ -1249,13 +1279,13 @@ class FexWineGameRuntimeBackend(
         guestLayout: ProotGuestLayoutConfig,
         launchEnv: Map<String, String>,
         onLog: (String) -> Unit
-    ) {
+    ): String? {
         val initMarker = File(winePrefixDir, WINEPREFIX_INIT_MARKER_NAME)
         if (initMarker.isFile) {
             onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -u")
-            return
+            return null
         }
-        // NOTE: Residual winePrefixDir cleanup & skeleton creation MUST already have happened BEFORE wineserver started.
+        // NOTE: Residual winePrefixDir cleanup & dosdevices symlink creation MUST already have happened BEFORE wineserver started.
         val winebootCmd = GamePathValidator.buildProotWrappedArgv(
             prootBinary = prootBinary,
             wineLayout = wineLayout,
@@ -1269,15 +1299,20 @@ class FexWineGameRuntimeBackend(
             wineExtraArgs = listOf("wineboot", "-u"),
             x11TmpDir = x11TmpDir,
             shmDir = shmDir,
-            kgslDeviceFile = kgslDeviceFile
+            kgslDeviceFile = kgslDeviceFile,
+            guestWorkDir = guestLayout.guestWinePrefixDir
         )
-        val bootDisplay = launchEnv["DISPLAY"] ?: guestLayout.guestDisplay
-        onLog("[WINEBOOT] 首次初始化 WINEPREFIX (DISPLAY=$bootDisplay, timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
+        val winebootEnv = LinkedHashMap(launchEnv).apply {
+            put("WINEDLLOVERRIDES", WINEBOOT_DLL_OVERRIDES)
+        }
+        val bootDisplay = winebootEnv["DISPLAY"] ?: guestLayout.guestDisplay
+        onLog("[WINEBOOT] 首次初始化 WINEPREFIX (cwd=${guestLayout.guestWinePrefixDir}, DISPLAY=$bootDisplay, WINEDLLOVERRIDES=$WINEBOOT_DLL_OVERRIDES, timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
         var bootProc: Process? = null
         var bootOutThread: Thread? = null
         var bootErrThread: Thread? = null
+        val bootErrLines = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
-            bootProc = processFactory(winebootCmd, gameRootDir, launchEnv)
+            bootProc = processFactory(winebootCmd, winePrefixDir, winebootEnv)
             val proc = bootProc
             bootOutThread = Thread({
                 try {
@@ -1300,6 +1335,9 @@ class FexWineGameRuntimeBackend(
                     BufferedReader(InputStreamReader(proc.errorStream, StandardCharsets.UTF_8)).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
+                            synchronized(bootErrLines) {
+                                if (bootErrLines.size < 20) bootErrLines.add(line)
+                            }
                             onLog("[WINEBOOT][ERR] $line")
                             line = reader.readLine()
                         }
@@ -1314,8 +1352,7 @@ class FexWineGameRuntimeBackend(
             val finished = proc.waitFor(winebootTimeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 terminateProcessGracefully(proc)
-                onLog("[WARN] wineboot -u 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
-                return
+                return "WINEPREFIX 初始化失败: wineboot -u 超时 (${winebootTimeoutMs}ms)"
             }
             bootOutThread.join(500L)
             bootErrThread.join(500L)
@@ -1324,15 +1361,22 @@ class FexWineGameRuntimeBackend(
             if (exitCode == 0 && system32Ready) {
                 initMarker.writeText("initialized_at=${System.currentTimeMillis()}\n", StandardCharsets.UTF_8)
                 onLog("[WINEBOOT] WINEPREFIX 初始化完成 (C:\\windows\\system32 已就绪)，已写入标记 ${initMarker.name}")
-            } else if (exitCode == 0) {
-                onLog("[WARN] wineboot -u 退出码为 0 但未检测到 C:\\windows\\system32，暂不写入 ${initMarker.name}")
+                return null
+            }
+            val diag = synchronized(bootErrLines) { bootErrLines.joinToString(" | ").trim() }
+            return if (exitCode != 0) {
+                if (diag.isNotEmpty()) {
+                    "WINEPREFIX 初始化失败: wineboot -u 退出码=$exitCode ($diag)"
+                } else {
+                    "WINEPREFIX 初始化失败: wineboot -u 退出码=$exitCode"
+                }
             } else {
-                onLog("[WARN] wineboot -u 退出异常 (exitCode=$exitCode)，暂不写入 ${initMarker.name}，继续尝试拉起目标程序")
+                "WINEPREFIX 初始化失败: wineboot -u 返回 0 但未检测到 C:\\windows\\system32"
             }
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "wineboot -u failed; continuing launch", t)
-            onLog("[WARN] wineboot -u 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
+            AppLogger.e(TAG, "wineboot -u failed", t)
             bootProc?.let(::terminateProcessGracefully)
+            return "WINEPREFIX 初始化失败: wineboot -u 执行异常 (${t.message ?: t.javaClass.simpleName})"
         } finally {
             runCatching { bootProc?.inputStream?.close() }
             runCatching { bootProc?.errorStream?.close() }
@@ -1359,9 +1403,20 @@ class FexWineGameRuntimeBackend(
     private fun prepareFreshWinePrefixDir(targetPrefixDir: File, onLog: (String) -> Unit) {
         var removedCount = 0
         if (targetPrefixDir.exists()) {
+            // Unlink any existing dosdevices symlinks (especially z: -> /) before recursive cleanup
+            val existingDosdevices = File(targetPrefixDir, "dosdevices")
+            if (existingDosdevices.isDirectory) {
+                existingDosdevices.listFiles().orEmpty().forEach { entry ->
+                    if (Files.isSymbolicLink(entry.toPath())) {
+                        Files.deleteIfExists(entry.toPath())
+                    }
+                }
+            }
             val children = targetPrefixDir.listFiles().orEmpty()
             for (child in children) {
-                if (child.deleteRecursively()) {
+                if (Files.isSymbolicLink(child.toPath())) {
+                    if (Files.deleteIfExists(child.toPath())) removedCount++
+                } else if (child.deleteRecursively()) {
                     removedCount++
                 }
             }
@@ -1372,9 +1427,24 @@ class FexWineGameRuntimeBackend(
         val dosdevicesDir = File(targetPrefixDir, "dosdevices")
         system32Dir.mkdirs()
         dosdevicesDir.mkdirs()
+        createSymlinkSafe(File(dosdevicesDir, "c:"), "../drive_c")
+        createSymlinkSafe(File(dosdevicesDir, "z:"), "/")
         onLog(
-            "[WINEPREFIX] 已重建干净 WINEPREFIX (cleaned=$removedCount) 并预创建 drive_c/windows/system32 与 dosdevices: ${targetPrefixDir.absolutePath}"
+            "[WINEPREFIX] 已重建干净 WINEPREFIX (cleaned=$removedCount) 并创建 drive_c/windows/system32、dosdevices/c: -> ../drive_c、dosdevices/z: -> /: ${targetPrefixDir.absolutePath}"
         )
+    }
+
+    private fun createSymlinkSafe(linkFile: File, targetPath: String) {
+        val linkPath = linkFile.toPath()
+        runCatching { Files.deleteIfExists(linkPath) }
+        try {
+            Os.symlink(targetPath, linkFile.absolutePath)
+        } catch (osErr: Throwable) {
+            AppLogger.w(TAG, "Os.symlink unavailable for ${linkFile.absolutePath}; falling back to java.nio.file.Files.createSymbolicLink", osErr)
+        }
+        if (!Files.isSymbolicLink(linkPath)) {
+            Files.createSymbolicLink(linkPath, Paths.get(targetPath))
+        }
     }
 
     private fun ensureMiniLibsReady(
@@ -1616,6 +1686,8 @@ class FexWineGameRuntimeBackend(
         const val ERROR_CODE_WX_EACCES = "WINE_WX_EACCES"
         const val ERROR_CODE_XVFB_START_FAILED = "XVFB_START_FAILED"
         const val ERROR_CODE_WINESERVER_START_FAILED = "WINESERVER_START_FAILED"
+        const val ERROR_CODE_WINEBOOT_FAILED = "WINEBOOT_INIT_FAILED"
+        const val WINEBOOT_DLL_OVERRIDES = "mscoree,mshtml=d"
         const val XVFB_START_FAILED_MESSAGE = "Display server (Xvfb) failed to start"
         const val WINESERVER_START_FAILED_MESSAGE = "Wine server (wineserver) failed to start"
         const val WX_EACCES_USER_MESSAGE = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"

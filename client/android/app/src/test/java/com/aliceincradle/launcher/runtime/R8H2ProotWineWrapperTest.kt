@@ -139,6 +139,9 @@ class R8H2ProotWineWrapperTest {
             )
             assertEquals("--", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/子目录 Game/stub.exe", capturedCmd.last())
+            val workDirIdx = capturedCmd.indexOf("-w")
+            assertTrue(workDirIdx >= 0)
+            assertEquals("Game proot -w must point to executable parent dir", "/game/子目录 Game", capturedCmd[workDirIdx + 1])
 
             // Verify proot guest-view environment variables (host LD_LIBRARY_PATH & LD_PRELOAD must be absent)
             assertEquals(paths.prootTmpDir.canonicalPath, capturedEnv["PROOT_TMP_DIR"])
@@ -147,6 +150,10 @@ class R8H2ProotWineWrapperTest {
             assertEquals("/root/.wine", capturedEnv["WINEPREFIX"])
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
             assertEquals("/wine/bin/wineserver", capturedEnv["WINESERVER"])
+            assertEquals("/wine/lib/wine/aarch64-windows:/wine/lib/wine", capturedEnv["WINEDLLPATH"])
+            assertEquals("/wine/share/wine", capturedEnv["WINEDATADIR"])
+            assertEquals("/wine/lib/wine/aarch64-windows:/wine/lib/wine", capturedEnv["WINEDLLPATH"])
+            assertEquals("/wine/share/wine", capturedEnv["WINEDATADIR"])
             assertFalse("Host LD_PRELOAD must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_PRELOAD"))
             assertFalse("Host LD_LIBRARY_PATH must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_LIBRARY_PATH"))
             assertFalse("BOOTCLASSPATH must be stripped for proot", capturedEnv.containsKey("BOOTCLASSPATH"))
@@ -302,6 +309,12 @@ class R8H2ProotWineWrapperTest {
                         assertFalse("Residual winePrefixDir must be cleaned BEFORE Xvfb/wineserver start", staleHalfInitFile.exists())
                         assertTrue("drive_c/windows/system32 must be pre-created BEFORE wineserver starts", File(unifiedPrefixDir, "drive_c/windows/system32").isDirectory)
                         assertTrue("dosdevices must be pre-created BEFORE wineserver starts", File(unifiedPrefixDir, "dosdevices").isDirectory)
+                        val cLink = File(unifiedPrefixDir, "dosdevices/c:").toPath()
+                        val zLink = File(unifiedPrefixDir, "dosdevices/z:").toPath()
+                        assertTrue("dosdevices/c: must be a real symbolic link", Files.isSymbolicLink(cLink))
+                        assertTrue("dosdevices/z: must be a real symbolic link", Files.isSymbolicLink(zLink))
+                        assertEquals("../drive_c", Files.readSymbolicLink(cLink).toString())
+                        assertEquals("/", Files.readSymbolicLink(zLink).toString())
                         assertFalse("Stale .X0-lock must be deleted before Xvfb starts", staleX0Lock.exists())
                         assertFalse("Stale .wine-0 dir must be deleted before launch", staleWine0Dir.exists())
                         File(paths.x11TmpDir, ".X11-unix/X0").apply {
@@ -394,7 +407,13 @@ class R8H2ProotWineWrapperTest {
             assertFalse("Foreground wineserver must NOT pass -d1 spam flag", capturedWineserverDebugCmd.any { it.contains("-d1") })
             assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
             assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
+            val wbWorkDirIdx = capturedWinebootCmd.indexOf("-w")
+            assertTrue(wbWorkDirIdx >= 0)
+            assertEquals("wineboot -u must use /root/.wine as working directory", "/root/.wine", capturedWinebootCmd[wbWorkDirIdx + 1])
             assertEquals("wineboot -u must carry DISPLAY=:0", ":0", capturedWinebootEnv["DISPLAY"])
+            assertEquals("wineboot -u must inject WINEDLLOVERRIDES=mscoree,mshtml=d", "mscoree,mshtml=d", capturedWinebootEnv["WINEDLLOVERRIDES"])
+            assertEquals("/wine/lib/wine/aarch64-windows:/wine/lib/wine", capturedWinebootEnv["WINEDLLPATH"])
+            assertEquals("/wine/share/wine", capturedWinebootEnv["WINEDATADIR"])
             val expectedInitMarker = File(unifiedPrefixDir, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME)
             assertTrue("wineboot -u must write .initialized marker after C:\\windows\\system32 is generated", expectedInitMarker.isFile)
             assertTrue("DXVK d3d11.dll must be mounted into unified winePrefixDir after wineboot -u succeeds", File(unifiedPrefixDir, "drive_c/windows/system32/d3d11.dll").isFile)
@@ -467,6 +486,8 @@ class R8H2ProotWineWrapperTest {
             assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
             assertEquals("/wine/bin/wineserver", capturedEnv["WINESERVER"])
+            assertEquals("/wine/lib/wine/aarch64-windows:/wine/lib/wine", capturedEnv["WINEDLLPATH"])
+            assertEquals("/wine/share/wine", capturedEnv["WINEDATADIR"])
             assertFalse("Host LD_LIBRARY_PATH must be absent when proot is enabled", capturedEnv.containsKey("LD_LIBRARY_PATH"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
@@ -663,6 +684,35 @@ class R8H2ProotWineWrapperTest {
             assertFalse("Wine must NEVER be launched when wineserver times out", wineInvokedOnHungWineserver)
             assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_WINESERVER_START_FAILED, hungWsRes.errorCode)
             assertTrue(hungWsRes.message.contains("Wine server (wineserver) failed to start"))
+
+            // Verify R8H18 fail-fast: non-zero wineboot -u exit aborts launch and NEVER launches target game
+            File(unifiedPrefixDir, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME).delete()
+            var gameInvokedOnWinebootFail = false
+            val failedWinebootBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                manageXvfb = false,
+                manageForegroundWineserver = false,
+                winebootTimeoutMs = 1_000L,
+                processFactory = { cmd, _, _ ->
+                    if (cmd.contains("wineboot") && cmd.contains("-u")) {
+                        MockProotProcess(
+                            stdout = "",
+                            stderr = "wineboot: failed to update prefix\n",
+                            code = 1
+                        )
+                    } else {
+                        gameInvokedOnWinebootFail = true
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    }
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val failedWbRes = failedWinebootBackend.launch(RuntimeLaunchRequest(gameDir, stubExe))
+            assertFalse("Launch must abort when wineboot -u returns non-zero", failedWbRes.success)
+            assertFalse("Target game must NEVER launch when wineboot -u fails", gameInvokedOnWinebootFail)
+            assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_WINEBOOT_FAILED, failedWbRes.errorCode)
+            assertTrue(failedWbRes.message.contains("退出码=1"))
 
             // Verify Wine cmd probe mode launches /usr/bin/wine cmd even without an exe target
             val probeLogs = mutableListOf<String>()
