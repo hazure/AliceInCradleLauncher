@@ -49,7 +49,7 @@ data class FexWineRuntimeConfig(
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
         const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+server,+msg"
         const val DEFAULT_DXVK_HUD = "fps"
         const val DEFAULT_WINE_DLL_OVERRIDES = "d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d"
         val DEFAULT_DXVK_DLLS = listOf("d3d11.dll", "dxgi.dll")

@@ -76,6 +76,7 @@ class R8H2ProotWineWrapperTest {
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
                 baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so", "LD_LIBRARY_PATH" to "/stale/host/lib") },
+                manageForegroundWineserver = false,
                 processFactory = { cmd, _, env ->
                     if (!cmd.any { it.contains("wineserver -k") }) {
                         capturedCmd = cmd
@@ -226,10 +227,22 @@ class R8H2ProotWineWrapperTest {
 
             var capturedCmd: List<String> = emptyList()
             var capturedXvfbCmd: List<String> = emptyList()
+            var capturedWineserverDebugCmd: List<String> = emptyList()
             var capturedWineserverKillCmd: List<String> = emptyList()
             var capturedEnv: Map<String, String> = emptyMap()
             var xvfbDestroyed = false
-            val capturedLogs = mutableListOf<String>()
+            var wineserverDestroyed = false
+            val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+            val highFreqTraceLines = buildString {
+                repeat(35) { idx ->
+                    append("0024:trace:server:get_window_tree req=$idx\n")
+                    append("0024:trace:msg:dispatch_message msg=$idx\n")
+                }
+                append("wine: Unhandled Exception 0xc0000005 at 0x00007ff0\n")
+                append("segfault in unityplayer.dll\n")
+                append("0024:err:module:import_dll Library bar.dll not found\n")
+            }
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
@@ -237,6 +250,8 @@ class R8H2ProotWineWrapperTest {
                 kgslDeviceFile = fakeKgsl,
                 xvfbReadyTimeoutMs = 1_000L,
                 xvfbPollIntervalMs = 15L,
+                wineserverReadyTimeoutMs = 1_000L,
+                wineserverPollIntervalMs = 15L,
                 processFactory = { cmd, _, env ->
                     if (cmd.any { it.contains("wineserver -k") }) {
                         capturedWineserverKillCmd = cmd
@@ -264,12 +279,33 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { xvfbDestroyed = true }
                         }
+                    } else if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                        capturedWineserverDebugCmd = cmd
+                        // Simulate wineserver creating /tmp/.wine-0/server-1234/socket
+                        File(paths.x11TmpDir, ".wine-0/server-1234/socket").apply {
+                            parentFile?.mkdirs()
+                            writeText("wineserver-socket")
+                        }
+                        object : Process() {
+                            private val out = ByteArrayInputStream("wineserver: starting\n".toByteArray(StandardCharsets.UTF_8))
+                            private val err = ByteArrayInputStream("0020: *fd* created\n".toByteArray(StandardCharsets.UTF_8))
+                            override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+                            override fun getInputStream(): InputStream = out
+                            override fun getErrorStream(): InputStream = err
+                            override fun waitFor(): Int = 0
+                            override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = true
+                            override fun exitValue(): Int {
+                                if (!wineserverDestroyed) throw IllegalThreadStateException("still running")
+                                return 0
+                            }
+                            override fun destroy() { wineserverDestroyed = true }
+                        }
                     } else {
                         capturedCmd = cmd
                         capturedEnv = env
                         MockProotProcess(
                             stdout = "ok\n",
-                            stderr = "wine: Unhandled Exception 0xc0000005 at 0x00007ff0\nsegfault in unityplayer.dll\n",
+                            stderr = highFreqTraceLines,
                             code = 0
                         )
                     }
@@ -280,6 +316,18 @@ class R8H2ProotWineWrapperTest {
             val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
             assertTrue(result.success)
             assertTrue("Xvfb process must be started and destroyed on Wine exit", xvfbDestroyed)
+            assertTrue("Foreground wineserver must be started and destroyed on Wine exit", wineserverDestroyed)
+            assertTrue(paths.shmDir.isDirectory)
+            assertTrue(capturedLogs.any { it.contains("[SHM]") && it.contains("0777") })
+            assertTrue(capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
+            assertTrue(capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
+            assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
+            assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p -d1") })
+            assertTrue(capturedWineserverDebugCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
+            assertTrue(capturedWineserverDebugCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
+            assertTrue(capturedWineserverDebugCmd.contains("${fakeKgsl.canonicalPath}:/dev/kgsl-3d0"))
+            assertTrue(capturedWineserverDebugCmd.contains("${paths.wineRuntimeDir.canonicalPath}:/wine"))
+            assertTrue(capturedWineserverDebugCmd.contains("${miniLibDir.canonicalPath}:/usr/lib/mini-libs"))
             assertTrue("wineserver -k cleanup must run via proot on teardown", capturedWineserverKillCmd.any { it.contains("/wine/bin/wineserver -k") })
             assertFalse("Cleanup must NEVER invoke killall", capturedWineserverKillCmd.any { it.contains("killall") })
             assertTrue(capturedWineserverKillCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
@@ -299,7 +347,7 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all", capturedEnv["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,+server,+msg", capturedEnv["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
@@ -334,8 +382,12 @@ class R8H2ProotWineWrapperTest {
             )
             assertEquals("--", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/stub.exe", capturedCmd.last())
+            val traceLoggedCount = capturedLogs.count { it.contains("trace:server:") || it.contains("trace:msg:") }
+            assertEquals("High-frequency trace:server/trace:msg must be capped at 60 lines", 60, traceLoggedCount)
+            assertTrue(capturedLogs.any { it.contains("[WARN]") && it.contains("已超过 60 行") })
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] wine: Unhandled Exception 0xc0000005 at 0x00007ff0" })
             assertTrue(capturedLogs.any { it == "[ERR][CRASH] segfault in unityplayer.dll" })
+            assertTrue(capturedLogs.any { it == "[ERR] 0024:err:module:import_dll Library bar.dll not found" })
 
             // Verify KGSL mount is omitted when /dev/kgsl-3d0 does not exist
             val noKgslArgv = GamePathValidator.buildProotWrappedArgv(
@@ -425,6 +477,74 @@ class R8H2ProotWineWrapperTest {
             assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_XVFB_START_FAILED, hungRes.errorCode)
             assertTrue(hungRes.message.contains("Display server (Xvfb) failed to start"))
 
+            // Verify R8H13 fail-fast: dead wineserver aborts immediately with real stderr and NEVER launches Wine
+            var wineInvokedOnDeadWineserver = false
+            val deadWineserverBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                manageXvfb = false,
+                wineserverReadyTimeoutMs = 500L,
+                wineserverPollIntervalMs = 10L,
+                processFactory = { cmd, _, _ ->
+                    if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                        MockProotProcess(
+                            stdout = "",
+                            stderr = "wineserver: /dev/shm Permission denied\n",
+                            code = 1
+                        )
+                    } else {
+                        wineInvokedOnDeadWineserver = true
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    }
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val deadWsRes = deadWineserverBackend.launch(RuntimeLaunchRequest(gameDir, stubExe))
+            assertFalse("Launch must fail fast when wineserver dies", deadWsRes.success)
+            assertFalse("Wine must NEVER be launched when wineserver fails to start", wineInvokedOnDeadWineserver)
+            assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_WINESERVER_START_FAILED, deadWsRes.errorCode)
+            assertTrue(deadWsRes.message.contains("Wine server (wineserver) failed to start"))
+            assertTrue(deadWsRes.message.contains("Permission denied"))
+
+            // Verify R8H13 timeout: hung wineserver without .wine-0/server-*/socket is destroyed and Wine is NOT launched
+            var hungWineserverDestroyed = false
+            var wineInvokedOnHungWineserver = false
+            val hungWineserverBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                manageXvfb = false,
+                wineserverReadyTimeoutMs = 80L,
+                wineserverPollIntervalMs = 15L,
+                processFactory = { cmd, _, _ ->
+                    if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                        object : Process() {
+                            private val out = ByteArrayInputStream(ByteArray(0))
+                            private val err = ByteArrayInputStream("wineserver hung\n".toByteArray(StandardCharsets.UTF_8))
+                            override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+                            override fun getInputStream(): InputStream = out
+                            override fun getErrorStream(): InputStream = err
+                            override fun waitFor(): Int = 0
+                            override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = true
+                            override fun exitValue(): Int {
+                                if (!hungWineserverDestroyed) throw IllegalThreadStateException("still alive")
+                                return 1
+                            }
+                            override fun destroy() { hungWineserverDestroyed = true }
+                        }
+                    } else {
+                        wineInvokedOnHungWineserver = true
+                        MockProotProcess(stdout = "", stderr = "", code = 0)
+                    }
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val hungWsRes = hungWineserverBackend.launch(RuntimeLaunchRequest(gameDir, stubExe))
+            assertFalse(hungWsRes.success)
+            assertTrue("Hung wineserver process must be destroyed on timeout", hungWineserverDestroyed)
+            assertFalse("Wine must NEVER be launched when wineserver times out", wineInvokedOnHungWineserver)
+            assertEquals(FexWineGameRuntimeBackend.ERROR_CODE_WINESERVER_START_FAILED, hungWsRes.errorCode)
+            assertTrue(hungWsRes.message.contains("Wine server (wineserver) failed to start"))
+
             // Verify Wine cmd probe mode launches /usr/bin/wine cmd even without an exe target
             val probeLogs = mutableListOf<String>()
             var probeCmd: List<String> = emptyList()
@@ -432,6 +552,7 @@ class R8H2ProotWineWrapperTest {
                 pathProvider = paths,
                 baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
                 manageXvfb = false,
+                manageForegroundWineserver = false,
                 processFactory = { cmd, _, _ ->
                     if (!cmd.any { it.contains("wineserver -k") }) {
                         probeCmd = cmd
@@ -535,6 +656,7 @@ class R8H2ProotWineWrapperTest {
             val eaccesBackend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
                 baseEnvProvider = { emptyMap() },
+                manageForegroundWineserver = false,
                 processFactory = { _, _, _ ->
                     throw IOException("Cannot run program \"libproot.so\": error=13, Permission denied")
                 },
@@ -546,10 +668,11 @@ class R8H2ProotWineWrapperTest {
             assertEquals("当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行", eaccesRes.message)
 
             // Case 3: libproot.so runs but returns non-zero with Permission denied stderr -> friendly fallback + stderr retained
-            val capturedLogs = mutableListOf<String>()
+            val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
             val stderrBlockedBackend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
                 baseEnvProvider = { emptyMap() },
+                manageForegroundWineserver = false,
                 processFactory = { _, _, _ ->
                     MockProotProcess(
                         stdout = "",

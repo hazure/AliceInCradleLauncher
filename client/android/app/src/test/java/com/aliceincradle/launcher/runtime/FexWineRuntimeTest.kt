@@ -289,7 +289,7 @@ class FexWineRuntimeTest {
 
         var capturedCmd: List<String> = emptyList()
         var capturedEnv: Map<String, String> = emptyMap()
-        val capturedLogs = mutableListOf<String>()
+        val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
 
         val backend = FexWineGameRuntimeBackend(
             pathProvider = paths,

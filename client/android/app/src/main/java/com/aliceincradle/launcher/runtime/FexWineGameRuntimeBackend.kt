@@ -1,5 +1,6 @@
 package com.aliceincradle.launcher.runtime
 
+import android.system.Os
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.GameRuntimeProvider
 import com.aliceincradle.launcher.capability.ProotExecutables
@@ -14,6 +15,7 @@ import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -372,6 +374,107 @@ object GamePathValidator {
         }
     }
 
+    /**
+     * Constructs the `proot`-wrapped foreground debug `wineserver -f -p -d1` command
+     * reusing the exact same bind mount table as Wine (`/tmp`, `/var/lib/xkb`, `/dev/shm`,
+     * `/dev/kgsl-3d0`, `/wine`, `mini-libs`, `/root/.wine`, `/game`).
+     */
+    fun buildProotWineserverDebugArgv(
+        prootBinary: File,
+        wineLayout: WineRuntimeLayout,
+        gameRootDir: File,
+        prootTmpDir: File,
+        x11TmpDir: File,
+        shmDir: File?,
+        miniLibsDir: File?,
+        miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+        devShmDir: File = File("/dev/shm"),
+        kgslDeviceFile: File = File("/dev/kgsl-3d0")
+    ): List<String> {
+        val canonicalGameRoot = gameRootDir.canonicalFile
+        val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
+        val wineBinCanonical = wineLayout.wineBinary.canonicalFile.absolutePath
+        val prootWinePrefixHost = resolveProotWinePrefixHostDir(prootTmpDir, devShmDir = devShmDir)
+
+        return buildList {
+            add(prootBinary.canonicalFile.absolutePath)
+            add("-0")
+            add("--link2symlink")
+            add("-r")
+            add(guestLayout.guestRoot)
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestTmpDir}")
+            add("-b")
+            add("${x11TmpDir.canonicalFile.absolutePath}:${guestLayout.guestXkbVarDir}")
+            if (shmDir != null) {
+                add("-b")
+                add("${shmDir.canonicalFile.absolutePath}:/dev/shm")
+            }
+            if (kgslDeviceFile.exists()) {
+                val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
+                add("-b")
+                add("$kgslPath:/dev/kgsl-3d0")
+            }
+            add("-b")
+            add("$wineBinCanonical:${guestLayout.guestWineBinPath}")
+            val wine64 = File(File(wineLayout.runtimeRoot, "bin"), "wine64")
+            if (wine64.isFile && wine64.canonicalFile.absolutePath != wineBinCanonical) {
+                add("-b")
+                add("${wine64.canonicalFile.absolutePath}:${guestLayout.guestWine64BinPath}")
+            }
+            wineLayout.wineserverBinary?.takeIf { it.isFile }?.let { srv ->
+                add("-b")
+                add("${srv.canonicalFile.absolutePath}:${guestLayout.guestWineserverBinPath}")
+            }
+            add("-b")
+            add("$wineRootCanonical:${guestLayout.guestWineRootDir}")
+            val wineShareDir = listOf(
+                File(wineLayout.runtimeRoot, "share/wine"),
+                File(wineLayout.runtimeRoot, "usr/share/wine")
+            ).firstOrNull { it.isDirectory }
+            if (wineShareDir != null) {
+                add("-b")
+                add("${wineShareDir.canonicalFile.absolutePath}:${guestLayout.guestWineShareDir}")
+            }
+            if (miniLibsDir != null && miniLibsDir.isDirectory) {
+                val canonicalMiniRoot = miniLibsDir.canonicalFile
+                val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
+                val boundGuestTargets = HashSet<String>()
+                val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS +
+                    miniLibsBindMappings +
+                    ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
+                for (mapping in effectiveMappings) {
+                    val relSource = mapping.relativeSource.trim().trimStart('/')
+                    val guestTarget = mapping.guestTarget.trim()
+                    if (relSource.isEmpty() || !guestTarget.startsWith("/") || guestTarget in boundGuestTargets) {
+                        continue
+                    }
+                    val hostCandidate = File(canonicalMiniRoot, relSource)
+                    if (!hostCandidate.exists()) continue
+                    val canonicalHost = hostCandidate.canonicalFile
+                    if (canonicalHost.path != miniRootPrefix &&
+                        !canonicalHost.path.startsWith(miniRootPrefix + File.separatorChar)
+                    ) {
+                        continue
+                    }
+                    add("-b")
+                    add("${canonicalHost.absolutePath}:$guestTarget")
+                    boundGuestTargets += guestTarget
+                }
+            }
+            add("-b")
+            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("-b")
+            add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
+            add("-w")
+            add(guestLayout.guestGameDir)
+            add("/bin/sh")
+            add("-c")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -f -p -d1")
+        }
+    }
+
     /** POSIX single-quote escaping for safe human-readable display or diagnostic shell logging. */
     fun escapeForShellArgument(arg: String): String {
         if (arg.isEmpty()) return "''"
@@ -428,6 +531,9 @@ class FexWineGameRuntimeBackend(
     private val manageXvfb: Boolean = true,
     private val xvfbReadyTimeoutMs: Long = XVFB_READY_TIMEOUT_MS,
     private val xvfbPollIntervalMs: Long = XVFB_POLL_INTERVAL_MS,
+    private val manageForegroundWineserver: Boolean = true,
+    private val wineserverReadyTimeoutMs: Long = WINESERVER_READY_TIMEOUT_MS,
+    private val wineserverPollIntervalMs: Long = WINESERVER_POLL_INTERVAL_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GameRuntimeBackend {
 
@@ -437,6 +543,7 @@ class FexWineGameRuntimeBackend(
 
     private val activeProcess = AtomicReference<Process?>(null)
     private val activeXvfbProcess = AtomicReference<Process?>(null)
+    private val activeWineserverProcess = AtomicReference<Process?>(null)
     private val stopRequested = AtomicBoolean(false)
 
     override fun isAvailable(): Boolean =
@@ -450,9 +557,13 @@ class FexWineGameRuntimeBackend(
 
     override fun stop(): Boolean {
         val proc = activeProcess.get()
+        val wineserver = activeWineserverProcess.getAndSet(null)
         val xvfb = activeXvfbProcess.getAndSet(null)
-        if (proc == null && xvfb == null) return false
+        if (proc == null && wineserver == null && xvfb == null) return false
         stopRequested.set(true)
+        if (wineserver != null) {
+            terminateProcessGracefully(wineserver)
+        }
         if (xvfb != null) {
             terminateProcessGracefully(xvfb)
         }
@@ -752,14 +863,21 @@ class FexWineGameRuntimeBackend(
         var process: Process? = null
         var xvfbProcess: Process? = null
         var xvfbStderrThread: Thread? = null
+        var wineserverProcess: Process? = null
+        var wineserverStdoutThread: Thread? = null
+        var wineserverStderrThread: Thread? = null
         var stdoutThread: Thread? = null
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
+        val traceServerMsgCount = AtomicInteger(0)
 
         val launchEnv = builtEnv.env.filterKeys { key ->
             key != "LD_PRELOAD" && !(useProot && key == "LD_LIBRARY_PATH")
         }
         try {
+            if (useProot && shmDir != null) {
+                ensureShmDir0777(shmDir, request.onLog)
+            }
             if (useProot && x11TmpDir != null) {
                 cleanStaleWineServerLockDirs(x11TmpDir, request.onLog)
             }
@@ -832,6 +950,95 @@ class FexWineGameRuntimeBackend(
                     }
                 }
             }
+            if (useProot && manageForegroundWineserver && x11TmpDir != null && prootTmpDir != null) {
+                val wineserverCmd = GamePathValidator.buildProotWineserverDebugArgv(
+                    prootBinary = prootExecs.proot!!,
+                    wineLayout = wineLayout,
+                    gameRootDir = resolvedPaths.gameRootDir,
+                    prootTmpDir = prootTmpDir,
+                    x11TmpDir = x11TmpDir,
+                    shmDir = shmDir,
+                    miniLibsDir = miniLibsDir,
+                    miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
+                    guestLayout = effectiveGuestLayout,
+                    kgslDeviceFile = kgslDeviceFile
+                )
+                request.onLog("[WINESERVER] 启动前台调试服务: ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
+                val startedWineserver = processFactory(wineserverCmd, x11TmpDir, launchEnv)
+                wineserverProcess = startedWineserver
+                activeWineserverProcess.set(startedWineserver)
+                val wineserverDiagLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+                wineserverStdoutThread = Thread({
+                    try {
+                        BufferedReader(InputStreamReader(startedWineserver.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                            var line = reader.readLine()
+                            while (line != null) {
+                                if (wineserverDiagLines.size < 40) {
+                                    wineserverDiagLines.add(line)
+                                }
+                                request.onLog("[WINESERVER] $line")
+                                line = reader.readLine()
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        AppLogger.w(TAG, "Error draining wineserver stdout", t)
+                    }
+                }, "aicl-wineserver-stdout").apply {
+                    isDaemon = true
+                    start()
+                }
+                wineserverStderrThread = Thread({
+                    try {
+                        BufferedReader(InputStreamReader(startedWineserver.errorStream, StandardCharsets.UTF_8)).use { reader ->
+                            var line = reader.readLine()
+                            while (line != null) {
+                                if (wineserverDiagLines.size < 40) {
+                                    wineserverDiagLines.add(line)
+                                }
+                                request.onLog("[WINESERVER] $line")
+                                line = reader.readLine()
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        AppLogger.w(TAG, "Error draining wineserver stderr", t)
+                    }
+                }, "aicl-wineserver-stderr").apply {
+                    isDaemon = true
+                    start()
+                }
+                val wsSocket = waitForWineserverSocketReady(
+                    x11TmpDir = x11TmpDir,
+                    wineserverProcess = startedWineserver,
+                    timeoutMs = wineserverReadyTimeoutMs,
+                    pollIntervalMs = wineserverPollIntervalMs
+                )
+                if (wsSocket != null) {
+                    request.onLog("[WINESERVER] 服务 Socket 已就绪: ${wsSocket.absolutePath}")
+                } else {
+                    terminateProcessGracefully(startedWineserver)
+                    activeWineserverProcess.compareAndSet(startedWineserver, null)
+                    wineserverProcess = null
+                    wineserverStdoutThread.join(300L)
+                    wineserverStderrThread.join(300L)
+                    val diagSnippet = synchronized(wineserverDiagLines) {
+                        wineserverDiagLines.joinToString(" | ").trim()
+                    }
+                    val failMsg = if (diagSnippet.isNotEmpty()) {
+                        "$WINESERVER_START_FAILED_MESSAGE: $diagSnippet"
+                    } else {
+                        WINESERVER_START_FAILED_MESSAGE
+                    }
+                    AppLogger.e(TAG, failMsg)
+                    request.onLog("[ERROR] $failMsg")
+                    return@withContext RuntimeLaunchResult(
+                        success = false,
+                        backendId = backendId,
+                        message = failMsg,
+                        isPlaceholder = false,
+                        errorCode = ERROR_CODE_WINESERVER_START_FAILED
+                    )
+                }
+            }
             process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
             if (!activeProcess.compareAndSet(null, proc)) {
@@ -873,6 +1080,13 @@ class FexWineGameRuntimeBackend(
                             if (isCrashOrFatalStderrLine(line)) {
                                 AppLogger.e(TAG, "[STDERR_CRASH] $line")
                                 request.onLog("[ERR][CRASH] $line")
+                            } else if (isHighFreqServerOrMsgTrace(line)) {
+                                val count = traceServerMsgCount.incrementAndGet()
+                                if (count <= MAX_TRACE_SERVER_MSG_LINES) {
+                                    request.onLog("[ERR] $line")
+                                } else if (count == MAX_TRACE_SERVER_MSG_LINES + 1) {
+                                    request.onLog("[WARN] trace:server/trace:msg 高频日志已超过 $MAX_TRACE_SERVER_MSG_LINES 行，后续同类 trace 已限流（完整保留 err: 与 [WINESERVER] 输出）")
+                                }
                             } else {
                                 request.onLog("[ERR] $line")
                             }
@@ -937,6 +1151,7 @@ class FexWineGameRuntimeBackend(
             )
         } finally {
             activeProcess.compareAndSet(process, null)
+            activeWineserverProcess.compareAndSet(wineserverProcess, null)
             activeXvfbProcess.compareAndSet(xvfbProcess, null)
             if (useProot && process != null && prootTmpDir != null && x11TmpDir != null) {
                 shutdownWineserverViaProot(
@@ -950,6 +1165,14 @@ class FexWineGameRuntimeBackend(
                     launchEnv = launchEnv,
                     onLog = request.onLog
                 )
+            }
+            if (wineserverProcess != null) {
+                terminateProcessGracefully(wineserverProcess)
+                runCatching { wineserverProcess.inputStream.close() }
+                runCatching { wineserverProcess.errorStream.close() }
+                runCatching { wineserverProcess.outputStream.close() }
+                wineserverStdoutThread?.join(500L)
+                wineserverStderrThread?.join(500L)
             }
             if (xvfbProcess != null) {
                 terminateProcessGracefully(xvfbProcess)
@@ -1108,6 +1331,58 @@ class FexWineGameRuntimeBackend(
         }
     }
 
+    internal fun ensureShmDir0777(shmDir: File, onLog: (String) -> Unit) {
+        if (!shmDir.exists() && !shmDir.mkdirs()) {
+            AppLogger.w(TAG, "Unable to create shm directory: ${shmDir.absolutePath}")
+            return
+        }
+        val canonicalPath = shmDir.canonicalFile.absolutePath
+        try {
+            Os.chmod(canonicalPath, 0x1ff)
+        } catch (t: Throwable) {
+            // Safe fallback on JVM/Robolectric unit test environments without Android bionic Os.chmod.
+            AppLogger.d(TAG, "Os.chmod fallback for shmDir ($canonicalPath): ${t.message}")
+            shmDir.setReadable(true, false)
+            shmDir.setWritable(true, false)
+            shmDir.setExecutable(true, false)
+        }
+        onLog("[SHM] 共享内存目录已就绪 (0777): $canonicalPath")
+    }
+
+    internal fun findWineserverSocket(x11TmpDir: File): File? {
+        val wine0Dir = File(x11TmpDir, ".wine-0")
+        if (!wine0Dir.isDirectory) return null
+        val serverDirs = wine0Dir.listFiles { f -> f.isDirectory && f.name.startsWith("server-") } ?: return null
+        for (dir in serverDirs) {
+            val sock = File(dir, "socket")
+            if (sock.exists()) return sock
+        }
+        return null
+    }
+
+    private fun waitForWineserverSocketReady(
+        x11TmpDir: File,
+        wineserverProcess: Process,
+        timeoutMs: Long,
+        pollIntervalMs: Long
+    ): File? {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(50L)
+        val step = pollIntervalMs.coerceAtLeast(10L)
+        while (System.currentTimeMillis() <= deadline) {
+            findWineserverSocket(x11TmpDir)?.let { return it }
+            if (!wineserverProcess.isAlive) {
+                return findWineserverSocket(x11TmpDir)
+            }
+            try {
+                Thread.sleep(step)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return findWineserverSocket(x11TmpDir)
+            }
+        }
+        return findWineserverSocket(x11TmpDir)
+    }
+
     private fun cleanStaleWineServerLockDirs(x11TmpDir: File, onLog: (String) -> Unit) {
         val entries = x11TmpDir.listFiles() ?: return
         for (entry in entries) {
@@ -1222,7 +1497,9 @@ class FexWineGameRuntimeBackend(
         const val WINE_PROBE_NOTEPAD = "notepad"
         const val ERROR_CODE_WX_EACCES = "WINE_WX_EACCES"
         const val ERROR_CODE_XVFB_START_FAILED = "XVFB_START_FAILED"
+        const val ERROR_CODE_WINESERVER_START_FAILED = "WINESERVER_START_FAILED"
         const val XVFB_START_FAILED_MESSAGE = "Display server (Xvfb) failed to start"
+        const val WINESERVER_START_FAILED_MESSAGE = "Wine server (wineserver) failed to start"
         const val WX_EACCES_USER_MESSAGE = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"
         private const val MINI_LIBS_MARKER_FILE = ".mini-libs.sha256"
         private const val TAG = "AICL_FEX_WINE"
@@ -1231,6 +1508,15 @@ class FexWineGameRuntimeBackend(
         private const val STREAM_JOIN_TIMEOUT_MS = 3_000L
         private const val XVFB_READY_TIMEOUT_MS = 5_000L
         private const val XVFB_POLL_INTERVAL_MS = 50L
+        private const val WINESERVER_READY_TIMEOUT_MS = 5_000L
+        private const val WINESERVER_POLL_INTERVAL_MS = 50L
+        const val MAX_TRACE_SERVER_MSG_LINES = 60
+
+        internal fun isHighFreqServerOrMsgTrace(line: String): Boolean {
+            if (line.contains(":err:", ignoreCase = true)) return false
+            return line.contains("trace:server", ignoreCase = true) ||
+                line.contains("trace:msg", ignoreCase = true)
+        }
 
         internal fun isCrashOrFatalStderrLine(line: String): Boolean {
             return line.contains("exception", ignoreCase = true) ||
