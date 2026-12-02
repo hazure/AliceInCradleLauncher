@@ -37,7 +37,9 @@ data class RuntimeDepsManifest(
     val aicp: DependencyAssetSpec,
     val wine: DependencyAssetSpec,
     val dxvk: DependencyAssetSpec,
-    val miniLibs: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultMiniLibsSpec()
+    val miniLibs: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultMiniLibsSpec(),
+    val bionicWine: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultBionicWineSpec(),
+    val dacLayer: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultDacLayerSpec()
 )
 
 /**
@@ -90,7 +92,9 @@ object RuntimeDepsManifestRepository {
             sizeBytes = 18662088L,
             extractAllowList = listOf("d3d11.dll", "dxgi.dll")
         ),
-        miniLibs = defaultMiniLibsSpec()
+        miniLibs = defaultMiniLibsSpec(),
+        bionicWine = defaultBionicWineSpec(),
+        dacLayer = defaultDacLayerSpec()
     )
 
     fun defaultMiniLibsSpec(): DependencyAssetSpec = DependencyAssetSpec(
@@ -105,6 +109,34 @@ object RuntimeDepsManifestRepository {
         ),
         expectedSha256 = "de81afbdff502ee89568370aa7e35a849455b154a9151e4f4e82a38d78eff41f",
         sizeBytes = 67379128L
+    )
+
+    fun defaultBionicWineSpec(): DependencyAssetSpec = DependencyAssetSpec(
+        id = "bionic_wine",
+        displayName = "Bionic ARM64EC Wine 运行时 (Proton 11.0-3)",
+        version = "proton-11.0-3-20261201",
+        archiveName = "wine-bionic-arm64.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz",
+        mirrorUrls = listOf(
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz"
+        ),
+        expectedSha256 = "db9d130823ef90a9764d8feac7916ad5f12a496839dc637ff463e274f5868f2a",
+        sizeBytes = 158349057L
+    )
+
+    fun defaultDacLayerSpec(): DependencyAssetSpec = DependencyAssetSpec(
+        id = "dac_layer",
+        displayName = "Bionic 原生 DAC Vulkan Layer (NDK r27c)",
+        version = "r14-b4-ndk-r27c-api28",
+        archiveName = "aicl-dac-arm64.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz",
+        mirrorUrls = listOf(
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz"
+        ),
+        expectedSha256 = "b3b7e3483fbbc29849bf7182d314fb2da1c1bbc50f5fda15ef7c9405b056ee46",
+        sizeBytes = 9775L
     )
 
     fun load(overrideFile: File?): RuntimeDepsManifest {
@@ -136,7 +168,9 @@ object RuntimeDepsManifestRepository {
                 aicp = mergeSpec(byId["aicp"], fallback.aicp),
                 wine = mergeSpec(byId["wine"], fallback.wine),
                 dxvk = mergeSpec(byId["dxvk"], fallback.dxvk),
-                miniLibs = mergeSpec(byId["mini-libs"], fallback.miniLibs)
+                miniLibs = mergeSpec(byId["mini-libs"], fallback.miniLibs),
+                bionicWine = mergeSpec(byId["bionic_wine"], fallback.bionicWine),
+                dacLayer = mergeSpec(byId["dac_layer"], fallback.dacLayer)
             )
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Failed parsing deps manifest JSON; using defaults", t)
