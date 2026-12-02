@@ -243,9 +243,14 @@ class R8H2ProotWineWrapperTest {
             val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
             val stubExe = File(gameDir, "stub.exe").apply { writeText("MZ") }
 
-            // Seed a stale half-initialized file in prootWinePrefixHost and a DXVK DLL in host winePrefixDir
+            // Seed a stale half-initialized file in prootWinePrefixHost and DXVK DLLs in host winePrefixDir
             val prootPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).apply { mkdirs() }
             val staleHalfInitFile = File(prootPrefixHost, "stale_half_init.reg").apply { writeText("corrupt") }
+            val wineserverOpenStateMarker = File(prootPrefixHost, ".wineserver_open_state")
+            File(paths.winePrefixDir, "drive_c/windows/system32/d3d11.dll").apply {
+                parentFile?.mkdirs()
+                writeText("dxvk-d3d11-payload")
+            }
             File(paths.winePrefixDir, "drive_c/windows/system32/dxgi.dll").apply {
                 parentFile?.mkdirs()
                 writeText("dxvk-dxgi-payload")
@@ -261,6 +266,7 @@ class R8H2ProotWineWrapperTest {
             var capturedEnv: Map<String, String> = emptyMap()
             var xvfbDestroyed = false
             var wineserverDestroyed = false
+            val executionOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
             val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
 
             val highFreqTraceLines = buildString {
@@ -291,11 +297,14 @@ class R8H2ProotWineWrapperTest {
                 winebootTimeoutMs = 2_000L,
                 processFactory = { cmd, _, env ->
                     if (cmd.any { it.contains("wineserver -k") }) {
+                        executionOrder += "wineserver_kill"
                         capturedWineserverKillCmd = cmd
                         MockProotProcess(stdout = "", stderr = "", code = 0)
                     } else if (cmd.any { it.contains("exec /usr/bin/Xvfb") }) {
+                        executionOrder += "xvfb"
                         capturedXvfbCmd = cmd
-                        // Simulate Xvfb creating /tmp/.X11-unix/X0 after stale .X0-lock & .wine-0 cleanup
+                        // Verify stale .wine, .X0-lock & .wine-0 were ALL cleaned BEFORE Xvfb & wineserver start
+                        assertFalse("Residual .wine must be cleaned BEFORE Xvfb/wineserver start", staleHalfInitFile.exists())
                         assertFalse("Stale .X0-lock must be deleted before Xvfb starts", staleX0Lock.exists())
                         assertFalse("Stale .wine-0 dir must be deleted before launch", staleWine0Dir.exists())
                         File(paths.x11TmpDir, ".X11-unix/X0").apply {
@@ -317,7 +326,11 @@ class R8H2ProotWineWrapperTest {
                             override fun destroy() { xvfbDestroyed = true }
                         }
                     } else if (cmd.any { it.contains("wineserver -f -p") }) {
+                        executionOrder += "wineserver"
                         capturedWineserverDebugCmd = cmd
+                        assertFalse("Residual .wine must already be cleaned BEFORE wineserver starts", staleHalfInitFile.exists())
+                        // Simulate wineserver holding open state inside .wine
+                        wineserverOpenStateMarker.writeText("open-fd")
                         // Simulate wineserver creating /tmp/.wine-0/server-1234/socket
                         File(paths.x11TmpDir, ".wine-0/server-1234/socket").apply {
                             parentFile?.mkdirs()
@@ -337,17 +350,25 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { wineserverDestroyed = true }
                         }
-                    } else if (cmd.contains("wineboot") && cmd.contains("-i")) {
+                    } else if (cmd.contains("wineboot") && cmd.contains("-u")) {
+                        executionOrder += "wineboot"
                         capturedWinebootCmd = cmd
                         capturedWinebootEnv = env
                         winebootInvocations++
-                        assertFalse("Half-initialized residual file must be cleaned before wineboot -i", staleHalfInitFile.exists())
+                        assertTrue("NEVER delete .wine after wineserver has started", wineserverOpenStateMarker.isFile)
+                        // Simulate wineboot -u creating C:\windows\system32
+                        File(prootPrefixHost, "drive_c/windows/system32").mkdirs()
                         MockProotProcess(
-                            stdout = "wineboot -i ok\n",
+                            stdout = "wineboot -u ok\n",
                             stderr = "",
                             code = 0
                         )
                     } else {
+                        executionOrder += "wine"
+                        // Verify .initialized and DXVK DLLs are ready BEFORE game launches
+                        assertTrue(File(prootPrefixHost, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME).isFile)
+                        assertTrue(File(prootPrefixHost, "drive_c/windows/system32/d3d11.dll").isFile)
+                        assertTrue(File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
                         capturedCmd = cmd
                         capturedEnv = env
                         MockProotProcess(
@@ -362,6 +383,10 @@ class R8H2ProotWineWrapperTest {
 
             val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
             assertTrue(result.success)
+            assertEquals(
+                listOf("xvfb", "wineserver", "wineboot", "wine", "wineserver_kill"),
+                executionOrder
+            )
             assertTrue("Xvfb process must be started and destroyed on Wine exit", xvfbDestroyed)
             assertTrue("Foreground wineserver must be started and destroyed on Wine exit", wineserverDestroyed)
             assertTrue(paths.shmDir.isDirectory)
@@ -371,18 +396,21 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
             assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p") })
             assertFalse("Foreground wineserver must NOT pass -d1 spam flag", capturedWineserverDebugCmd.any { it.contains("-d1") })
-            assertEquals("First launch must run headless wineboot -i once", 1, winebootInvocations)
-            assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-i"))
-            assertEquals("wineboot -i must run with explicit empty DISPLAY=\"\"", "", capturedWinebootEnv["DISPLAY"])
+            assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
+            assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
+            assertEquals("wineboot -u must carry DISPLAY=:0", ":0", capturedWinebootEnv["DISPLAY"])
             val expectedInitMarker = File(prootPrefixHost, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME)
-            assertTrue("wineboot -i must write .initialized marker on exitCode=0", expectedInitMarker.isFile)
-            assertTrue("DXVK dxgi.dll must be synced after wineboot -i succeeds", File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
+            assertTrue("wineboot -u must write .initialized marker after C:\\windows\\system32 is generated", expectedInitMarker.isFile)
+            assertTrue("DXVK d3d11.dll must be synced after wineboot -u succeeds", File(prootPrefixHost, "drive_c/windows/system32/d3d11.dll").isFile)
+            assertTrue("DXVK dxgi.dll must be synced after wineboot -u succeeds", File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
             assertTrue(capturedLogs.any { it.contains("[WINEBOOT] WINEPREFIX 初始化完成") })
-            // Second launch must skip wineboot -i because .initialized marker exists
+            // Second launch must skip wineboot -u because .initialized marker exists
+            executionOrder.clear()
             val secondLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
             val secondRes = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { secondLogs += it }))
             assertTrue(secondRes.success)
-            assertEquals("Second launch must skip wineboot -i when .initialized exists", 1, winebootInvocations)
+            assertEquals(listOf("xvfb", "wineserver", "wine", "wineserver_kill"), executionOrder)
+            assertEquals("Second launch must skip wineboot -u when .initialized exists", 1, winebootInvocations)
             assertTrue(secondLogs.any { it.contains("[WINEBOOT] 检测到已完成初始化标记") })
             assertTrue(capturedWineserverDebugCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedWineserverDebugCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))

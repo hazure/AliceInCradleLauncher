@@ -832,21 +832,15 @@ class FexWineGameRuntimeBackend(
         }
 
         val prootWinePrefixHost = if (useProot) {
-            GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!).also { targetPrefix ->
-                val willRunFreshWineboot = manageWinebootInit &&
-                    probeArgs == null &&
-                    !File(targetPrefix, WINEPREFIX_INIT_MARKER_NAME).isFile
-                if (!willRunFreshWineboot) {
-                    syncHostWinePrefixIfPresent(
-                        sourceWinePrefixDir = winePrefixDir,
-                        targetWinePrefixDir = targetPrefix,
-                        onLog = request.onLog
-                    )
-                }
-            }
+            GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!)
         } else {
             null
         }
+        val needsPrefixInit = useProot &&
+            manageWinebootInit &&
+            probeArgs == null &&
+            prootWinePrefixHost != null &&
+            !File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME).isFile
         val command = if (useProot) {
             GamePathValidator.buildProotWrappedArgv(
                 prootBinary = prootExecs.proot!!,
@@ -894,6 +888,10 @@ class FexWineGameRuntimeBackend(
         try {
             if (useProot && shmDir != null) {
                 ensureShmDir0777(shmDir, request.onLog)
+            }
+            // Step 1 (STRICT ORDER): Before Xvfb/wineserver ever start, clean residual .wine (if uninitialized) and .wine-0
+            if (needsPrefixInit && prootWinePrefixHost != null) {
+                cleanResidualWinePrefixDir(prootWinePrefixHost, request.onLog)
             }
             if (useProot && x11TmpDir != null) {
                 cleanStaleWineServerLockDirs(x11TmpDir, request.onLog)
@@ -1057,6 +1055,7 @@ class FexWineGameRuntimeBackend(
                     )
                 }
             }
+            // Step 4: If uninitialized, run wineboot -u with DISPLAY=:0 after Xvfb & wineserver are ready
             if (useProot && manageWinebootInit && probeArgs == null && prootWinePrefixHost != null && prootTmpDir != null && x11TmpDir != null) {
                 runFirstTimeWinebootIfNeeded(
                     prootBinary = prootExecs.proot!!,
@@ -1073,6 +1072,15 @@ class FexWineGameRuntimeBackend(
                     onLog = request.onLog
                 )
             }
+            // Step 5: Sync DXVK d3d11.dll/dxgi.dll into current .wine/drive_c/windows/system32/ right before launching game
+            if (useProot && prootWinePrefixHost != null) {
+                syncHostWinePrefixIfPresent(
+                    sourceWinePrefixDir = winePrefixDir,
+                    targetWinePrefixDir = prootWinePrefixHost,
+                    onLog = request.onLog
+                )
+            }
+            // Step 6: Launch target game
             process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
             if (!activeProcess.compareAndSet(null, proc)) {
@@ -1288,11 +1296,10 @@ class FexWineGameRuntimeBackend(
     ) {
         val initMarker = File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME)
         if (initMarker.isFile) {
-            onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -i")
+            onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -u")
             return
         }
-        // Clean any residual half-initialized .wine directory before headless wineboot -i
-        cleanResidualWinePrefixDir(prootWinePrefixHost, onLog)
+        // NOTE: Residual .wine cleanup MUST already have happened BEFORE wineserver started (never delete .wine while wineserver runs).
         val winebootCmd = GamePathValidator.buildProotWrappedArgv(
             prootBinary = prootBinary,
             wineLayout = wineLayout,
@@ -1303,21 +1310,18 @@ class FexWineGameRuntimeBackend(
             miniLibsDir = miniLibsDir,
             miniLibsBindMappings = guestLayout.guestLibBindMappings,
             guestLayout = guestLayout,
-            wineExtraArgs = listOf("wineboot", "-i"),
+            wineExtraArgs = listOf("wineboot", "-u"),
             x11TmpDir = x11TmpDir,
             shmDir = shmDir,
             kgslDeviceFile = kgslDeviceFile
         )
-        // Explicitly clear DISPLAY="" so wineboot -i runs in headless mode without spawning explorer.exe desktop storms
-        val headlessBootEnv = LinkedHashMap(launchEnv).apply {
-            put("DISPLAY", "")
-        }
-        onLog("[WINEBOOT] 首次无头初始化 WINEPREFIX (DISPLAY=\"\", timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
+        val bootDisplay = launchEnv["DISPLAY"] ?: guestLayout.guestDisplay
+        onLog("[WINEBOOT] 首次初始化 WINEPREFIX (DISPLAY=$bootDisplay, timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
         var bootProc: Process? = null
         var bootOutThread: Thread? = null
         var bootErrThread: Thread? = null
         try {
-            bootProc = processFactory(winebootCmd, gameRootDir, headlessBootEnv)
+            bootProc = processFactory(winebootCmd, gameRootDir, launchEnv)
             val proc = bootProc
             bootOutThread = Thread({
                 try {
@@ -1354,31 +1358,25 @@ class FexWineGameRuntimeBackend(
             val finished = proc.waitFor(winebootTimeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 terminateProcessGracefully(proc)
-                onLog("[WARN] wineboot -i 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
-                syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
+                onLog("[WARN] wineboot -u 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
                 return
             }
             bootOutThread.join(500L)
             bootErrThread.join(500L)
             val exitCode = proc.exitValue()
-            if (exitCode == 0) {
-                prootWinePrefixHost.mkdirs()
-                syncHostWinePrefixIfPresent(
-                    sourceWinePrefixDir = winePrefixDir,
-                    targetWinePrefixDir = prootWinePrefixHost,
-                    onLog = onLog
-                )
+            val system32Ready = hasGeneratedSystem32Dir(prootWinePrefixHost)
+            if (exitCode == 0 && system32Ready) {
                 initMarker.writeText("initialized_at=${System.currentTimeMillis()}\n", StandardCharsets.UTF_8)
-                onLog("[WINEBOOT] WINEPREFIX 初始化完成，已同步 DXVK 并写入标记 ${initMarker.name}")
+                onLog("[WINEBOOT] WINEPREFIX 初始化完成 (C:\\windows\\system32 已就绪)，已写入标记 ${initMarker.name}")
+            } else if (exitCode == 0) {
+                onLog("[WARN] wineboot -u 退出码为 0 但未检测到 C:\\windows\\system32，暂不写入 ${initMarker.name}")
             } else {
-                onLog("[WARN] wineboot -i 退出异常 (exitCode=$exitCode)，继续尝试拉起目标程序")
-                syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
+                onLog("[WARN] wineboot -u 退出异常 (exitCode=$exitCode)，暂不写入 ${initMarker.name}，继续尝试拉起目标程序")
             }
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "wineboot -i failed; continuing launch", t)
-            onLog("[WARN] wineboot -i 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
+            AppLogger.w(TAG, "wineboot -u failed; continuing launch", t)
+            onLog("[WARN] wineboot -u 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
             bootProc?.let(::terminateProcessGracefully)
-            syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
         } finally {
             runCatching { bootProc?.inputStream?.close() }
             runCatching { bootProc?.errorStream?.close() }
@@ -1386,6 +1384,20 @@ class FexWineGameRuntimeBackend(
             bootOutThread?.join(300L)
             bootErrThread?.join(300L)
         }
+    }
+
+    private fun hasGeneratedSystem32Dir(prefixDir: File): Boolean {
+        val driveC = findChildCaseInsensitive(prefixDir, "drive_c") ?: return false
+        val windows = findChildCaseInsensitive(driveC, "windows") ?: return false
+        val system32 = findChildCaseInsensitive(windows, "system32") ?: return false
+        return system32.isDirectory
+    }
+
+    private fun findChildCaseInsensitive(parent: File, targetName: String): File? {
+        if (!parent.isDirectory) return null
+        val direct = File(parent, targetName)
+        if (direct.exists()) return direct
+        return parent.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
     }
 
     private fun cleanResidualWinePrefixDir(targetPrefixDir: File, onLog: (String) -> Unit) {
