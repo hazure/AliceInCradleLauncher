@@ -86,7 +86,7 @@ data class AppSettingsSnapshot(
         // Include core protected runtime variables as read-only reference rows.
         combined["WINEPREFIX"] = EnvVarEntry("WINEPREFIX", "/root/.wine", isProtected = true)
         combined["WINELOADER"] = EnvVarEntry("WINELOADER", "/wine/bin/wine", isProtected = true)
-        combined["PATH"] = EnvVarEntry("PATH", "/usr/bin:/wine/bin:/bin:/system/bin", isProtected = true)
+        combined["PATH"] = EnvVarEntry("PATH", "/wine/bin:/usr/bin:/bin", isProtected = true)
         for ((k, v) in effective) {
             combined[k] = EnvVarEntry(
                 key = k,
@@ -282,15 +282,20 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
 
     private fun parseEnvMap(rawJson: String): Map<String, String> {
         val obj = JSONObject(rawJson)
-        val result = LinkedHashMap<String, String>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (k.isNotBlank()) {
-                result[k] = obj.optString(k, "")
+            val result = LinkedHashMap<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k.isNotBlank()) {
+                    val rawVal = obj.optString(k, "")
+                    result[k] = if (k == "WINEDEBUG" && FexWineRuntimeConfig.isLegacyDefaultWineDebug(rawVal)) {
+                        FexWineRuntimeConfig.DEFAULT_WINE_DEBUG
+                    } else {
+                        rawVal
+                    }
+                }
             }
-        }
-        return result
+            return result
     }
 
     companion object {

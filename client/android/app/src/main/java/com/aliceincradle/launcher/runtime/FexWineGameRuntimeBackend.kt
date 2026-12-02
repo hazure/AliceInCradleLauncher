@@ -305,6 +305,7 @@ object GamePathValidator {
             add(guestLayout.guestXkbDir)
             add("-nolisten")
             add("tcp")
+            add("-ac")
         }
     }
 
@@ -832,11 +833,16 @@ class FexWineGameRuntimeBackend(
 
         val prootWinePrefixHost = if (useProot) {
             GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!).also { targetPrefix ->
-                syncHostWinePrefixIfPresent(
-                    sourceWinePrefixDir = winePrefixDir,
-                    targetWinePrefixDir = targetPrefix,
-                    onLog = request.onLog
-                )
+                val willRunFreshWineboot = manageWinebootInit &&
+                    probeArgs == null &&
+                    !File(targetPrefix, WINEPREFIX_INIT_MARKER_NAME).isFile
+                if (!willRunFreshWineboot) {
+                    syncHostWinePrefixIfPresent(
+                        sourceWinePrefixDir = winePrefixDir,
+                        targetWinePrefixDir = targetPrefix,
+                        onLog = request.onLog
+                    )
+                }
             }
         } else {
             null
@@ -878,6 +884,9 @@ class FexWineGameRuntimeBackend(
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
         val traceServerMsgCount = AtomicInteger(0)
+        val desktopQueueSpamCount = AtomicInteger(0)
+        val priorityDiagCount = AtomicInteger(0)
+        val loadDllOverflowNotified = AtomicBoolean(false)
 
         val launchEnv = builtEnv.env.filterKeys { key ->
             key != "LD_PRELOAD" && !(useProot && key == "LD_LIBRARY_PATH")
@@ -1102,9 +1111,27 @@ class FexWineGameRuntimeBackend(
                             ) {
                                 stderrPermissionDenied.set(true)
                             }
-                            if (isCrashOrFatalStderrLine(line)) {
+                            if (isDesktopQueueSpamLine(line)) {
+                                val spamCount = desktopQueueSpamCount.incrementAndGet()
+                                if (spamCount <= MAX_DESKTOP_QUEUE_SPAM_LINES) {
+                                    request.onLog("[ERR] $line")
+                                } else if (spamCount == MAX_DESKTOP_QUEUE_SPAM_LINES + 1) {
+                                    request.onLog("[WARN] get_server_queue_handle/get_desktop_window 重复刷屏已超过 $MAX_DESKTOP_QUEUE_SPAM_LINES 条，后续同类日志已去重限流防淹没")
+                                }
+                            } else if (isCrashOrFatalStderrLine(line)) {
                                 AppLogger.e(TAG, "[STDERR_CRASH] $line")
                                 request.onLog("[ERR][CRASH] $line")
+                            } else if (isPriorityX11OrLoadDllLine(line)) {
+                                val pCount = priorityDiagCount.incrementAndGet()
+                                val isNoisyLoadDllTrace = line.contains("trace:loaddll", ignoreCase = true) &&
+                                    !line.contains("x11drv", ignoreCase = true) &&
+                                    !line.contains("nodrv", ignoreCase = true) &&
+                                    !line.contains("failed", ignoreCase = true)
+                                if (pCount <= MAX_PRIORITY_DIAG_LINES || !isNoisyLoadDllTrace) {
+                                    request.onLog("[ERR] $line")
+                                } else if (loadDllOverflowNotified.compareAndSet(false, true)) {
+                                    request.onLog("[WARN] x11drv/loaddll/nodrv/failed 优先诊断日志已保留前 $MAX_PRIORITY_DIAG_LINES 行，后续常规 trace:loaddll 已限流")
+                                }
                             } else if (isHighFreqServerOrMsgTrace(line)) {
                                 val count = traceServerMsgCount.incrementAndGet()
                                 if (count <= MAX_TRACE_SERVER_MSG_LINES) {
@@ -1261,9 +1288,11 @@ class FexWineGameRuntimeBackend(
     ) {
         val initMarker = File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME)
         if (initMarker.isFile) {
-            onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -u")
+            onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -i")
             return
         }
+        // Clean any residual half-initialized .wine directory before headless wineboot -i
+        cleanResidualWinePrefixDir(prootWinePrefixHost, onLog)
         val winebootCmd = GamePathValidator.buildProotWrappedArgv(
             prootBinary = prootBinary,
             wineLayout = wineLayout,
@@ -1274,17 +1303,21 @@ class FexWineGameRuntimeBackend(
             miniLibsDir = miniLibsDir,
             miniLibsBindMappings = guestLayout.guestLibBindMappings,
             guestLayout = guestLayout,
-            wineExtraArgs = listOf("wineboot", "-u"),
+            wineExtraArgs = listOf("wineboot", "-i"),
             x11TmpDir = x11TmpDir,
             shmDir = shmDir,
             kgslDeviceFile = kgslDeviceFile
         )
-        onLog("[WINEBOOT] 首次初始化 WINEPREFIX (timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
+        // Explicitly clear DISPLAY="" so wineboot -i runs in headless mode without spawning explorer.exe desktop storms
+        val headlessBootEnv = LinkedHashMap(launchEnv).apply {
+            put("DISPLAY", "")
+        }
+        onLog("[WINEBOOT] 首次无头初始化 WINEPREFIX (DISPLAY=\"\", timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
         var bootProc: Process? = null
         var bootOutThread: Thread? = null
         var bootErrThread: Thread? = null
         try {
-            bootProc = processFactory(winebootCmd, gameRootDir, launchEnv)
+            bootProc = processFactory(winebootCmd, gameRootDir, headlessBootEnv)
             val proc = bootProc
             bootOutThread = Thread({
                 try {
@@ -1321,7 +1354,8 @@ class FexWineGameRuntimeBackend(
             val finished = proc.waitFor(winebootTimeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 terminateProcessGracefully(proc)
-                onLog("[WARN] wineboot -u 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
+                onLog("[WARN] wineboot -i 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
+                syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
                 return
             }
             bootOutThread.join(500L)
@@ -1329,21 +1363,46 @@ class FexWineGameRuntimeBackend(
             val exitCode = proc.exitValue()
             if (exitCode == 0) {
                 prootWinePrefixHost.mkdirs()
+                syncHostWinePrefixIfPresent(
+                    sourceWinePrefixDir = winePrefixDir,
+                    targetWinePrefixDir = prootWinePrefixHost,
+                    onLog = onLog
+                )
                 initMarker.writeText("initialized_at=${System.currentTimeMillis()}\n", StandardCharsets.UTF_8)
-                onLog("[WINEBOOT] WINEPREFIX 初始化完成，已写入标记 ${initMarker.name}")
+                onLog("[WINEBOOT] WINEPREFIX 初始化完成，已同步 DXVK 并写入标记 ${initMarker.name}")
             } else {
-                onLog("[WARN] wineboot -u 退出异常 (exitCode=$exitCode)，继续尝试拉起目标程序")
+                onLog("[WARN] wineboot -i 退出异常 (exitCode=$exitCode)，继续尝试拉起目标程序")
+                syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
             }
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "wineboot -u failed; continuing launch", t)
-            onLog("[WARN] wineboot -u 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
+            AppLogger.w(TAG, "wineboot -i failed; continuing launch", t)
+            onLog("[WARN] wineboot -i 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
             bootProc?.let(::terminateProcessGracefully)
+            syncHostWinePrefixIfPresent(winePrefixDir, prootWinePrefixHost, onLog)
         } finally {
             runCatching { bootProc?.inputStream?.close() }
             runCatching { bootProc?.errorStream?.close() }
             runCatching { bootProc?.outputStream?.close() }
             bootOutThread?.join(300L)
             bootErrThread?.join(300L)
+        }
+    }
+
+    private fun cleanResidualWinePrefixDir(targetPrefixDir: File, onLog: (String) -> Unit) {
+        if (!targetPrefixDir.exists()) {
+            targetPrefixDir.mkdirs()
+            return
+        }
+        val children = targetPrefixDir.listFiles().orEmpty()
+        if (children.isEmpty()) return
+        var removedCount = 0
+        for (child in children) {
+            if (child.deleteRecursively()) {
+                removedCount++
+            }
+        }
+        if (removedCount > 0) {
+            onLog("[WINEBOOT] 已清理半初始化残留 .wine 目录 ($removedCount 项): ${targetPrefixDir.absolutePath}")
         }
     }
 
@@ -1655,6 +1714,18 @@ class FexWineGameRuntimeBackend(
         const val WINEBOOT_INIT_TIMEOUT_MS = 30_000L
         const val WINEPREFIX_INIT_MARKER_NAME = ".initialized"
         const val MAX_TRACE_SERVER_MSG_LINES = 60
+        const val MAX_PRIORITY_DIAG_LINES = 50
+        const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
+
+        internal fun isDesktopQueueSpamLine(line: String): Boolean =
+            line.contains("get_server_queue_handle", ignoreCase = true) ||
+                line.contains("get_desktop_window", ignoreCase = true)
+
+        internal fun isPriorityX11OrLoadDllLine(line: String): Boolean =
+            line.contains("x11drv", ignoreCase = true) ||
+                line.contains("loaddll", ignoreCase = true) ||
+                line.contains("nodrv", ignoreCase = true) ||
+                line.contains("failed", ignoreCase = true)
 
         internal fun isHighFreqServerOrMsgTrace(line: String): Boolean {
             if (line.contains(":err:", ignoreCase = true)) return false

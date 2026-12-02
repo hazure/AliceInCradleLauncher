@@ -49,7 +49,17 @@ data class FexWineRuntimeConfig(
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
         const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+x11drv"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+x11drv,+loaddll"
+        val LEGACY_DEFAULT_WINE_DEBUG_VALUES: Set<String> = setOf(
+            "err+all,fixme-all",
+            "err+all,fixme-all,+server,+msg",
+            "err+all,fixme-all,+x11drv"
+        )
+
+        fun isLegacyDefaultWineDebug(raw: String?): Boolean {
+            val trimmed = raw?.trim().orEmpty()
+            return trimmed.isEmpty() || trimmed in LEGACY_DEFAULT_WINE_DEBUG_VALUES
+        }
         const val DEFAULT_DXVK_HUD = "fps"
         const val DEFAULT_WINE_DLL_OVERRIDES = "d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d"
         val DEFAULT_DXVK_DLLS = listOf("d3d11.dll", "dxgi.dll")
@@ -417,6 +427,7 @@ object FexWineEnvBuilder {
         // 3. Apply soft-coded extraEnv, live SettingsManager overrides, & caller overrides
         for ((k, v) in config.extraEnv) {
             if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD") {
+                if (k == "WINEDEBUG" && FexWineRuntimeConfig.isLegacyDefaultWineDebug(v)) continue
                 result[k] = v
             }
         }
@@ -425,6 +436,7 @@ object FexWineEnvBuilder {
             val effectiveSettingsEnv = liveSettings.toEffectiveEnvMap()
             for ((k, v) in effectiveSettingsEnv) {
                 if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD" && k !in SettingsManager.PROTECTED_ENV_KEYS) {
+                    if (k == "WINEDEBUG" && FexWineRuntimeConfig.isLegacyDefaultWineDebug(v)) continue
                     result[k] = v
                 }
             }
@@ -437,6 +449,10 @@ object FexWineEnvBuilder {
                 if (useProot && k == "LD_LIBRARY_PATH") continue
                 result[k] = v
             }
+        }
+        val explicitCallerWineDebug = envOverrides["WINEDEBUG"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitCallerWineDebug == null && FexWineRuntimeConfig.isLegacyDefaultWineDebug(result["WINEDEBUG"])) {
+            result["WINEDEBUG"] = FexWineRuntimeConfig.DEFAULT_WINE_DEBUG
         }
         result.remove("LD_PRELOAD")
         if (useProot) {

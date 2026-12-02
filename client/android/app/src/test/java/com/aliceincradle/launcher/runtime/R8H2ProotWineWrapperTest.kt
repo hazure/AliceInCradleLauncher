@@ -243,10 +243,19 @@ class R8H2ProotWineWrapperTest {
             val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
             val stubExe = File(gameDir, "stub.exe").apply { writeText("MZ") }
 
+            // Seed a stale half-initialized file in prootWinePrefixHost and a DXVK DLL in host winePrefixDir
+            val prootPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).apply { mkdirs() }
+            val staleHalfInitFile = File(prootPrefixHost, "stale_half_init.reg").apply { writeText("corrupt") }
+            File(paths.winePrefixDir, "drive_c/windows/system32/dxgi.dll").apply {
+                parentFile?.mkdirs()
+                writeText("dxvk-dxgi-payload")
+            }
+
             var capturedCmd: List<String> = emptyList()
             var capturedXvfbCmd: List<String> = emptyList()
             var capturedWineserverDebugCmd: List<String> = emptyList()
             var capturedWinebootCmd: List<String> = emptyList()
+            var capturedWinebootEnv: Map<String, String> = emptyMap()
             var winebootInvocations = 0
             var capturedWineserverKillCmd: List<String> = emptyList()
             var capturedEnv: Map<String, String> = emptyMap()
@@ -255,6 +264,13 @@ class R8H2ProotWineWrapperTest {
             val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
 
             val highFreqTraceLines = buildString {
+                repeat(12) { idx ->
+                    append("0024:err:win:get_server_queue_handle failed idx=$idx\n")
+                    append("0024:err:win:get_desktop_window failed idx=$idx\n")
+                }
+                append("0024:trace:x11drv:init_display connecting DISPLAY=:0\n")
+                append("0024:trace:loaddll:build_module Loaded L\"winex11.drv\"\n")
+                append("0024:err:nodrv:create_window nodrv fallback failed\n")
                 repeat(35) { idx ->
                     append("0024:trace:server:get_window_tree req=$idx\n")
                     append("0024:trace:msg:dispatch_message msg=$idx\n")
@@ -321,12 +337,14 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { wineserverDestroyed = true }
                         }
-                    } else if (cmd.contains("wineboot") && cmd.contains("-u")) {
+                    } else if (cmd.contains("wineboot") && cmd.contains("-i")) {
                         capturedWinebootCmd = cmd
+                        capturedWinebootEnv = env
                         winebootInvocations++
+                        assertFalse("Half-initialized residual file must be cleaned before wineboot -i", staleHalfInitFile.exists())
                         MockProotProcess(
-                            stdout = "wineboot ok\n",
-                            stderr = "0024:trace:x11drv:init_display DISPLAY=:0\n",
+                            stdout = "wineboot -i ok\n",
+                            stderr = "",
                             code = 0
                         )
                     } else {
@@ -353,19 +371,18 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
             assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p") })
             assertFalse("Foreground wineserver must NOT pass -d1 spam flag", capturedWineserverDebugCmd.any { it.contains("-d1") })
-            assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
-            assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
-            val expectedInitMarker = File(
-                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir),
-                FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME
-            )
-            assertTrue("wineboot -u must write .initialized marker on exitCode=0", expectedInitMarker.isFile)
+            assertEquals("First launch must run headless wineboot -i once", 1, winebootInvocations)
+            assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-i"))
+            assertEquals("wineboot -i must run with explicit empty DISPLAY=\"\"", "", capturedWinebootEnv["DISPLAY"])
+            val expectedInitMarker = File(prootPrefixHost, FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME)
+            assertTrue("wineboot -i must write .initialized marker on exitCode=0", expectedInitMarker.isFile)
+            assertTrue("DXVK dxgi.dll must be synced after wineboot -i succeeds", File(prootPrefixHost, "drive_c/windows/system32/dxgi.dll").isFile)
             assertTrue(capturedLogs.any { it.contains("[WINEBOOT] WINEPREFIX 初始化完成") })
-            // Second launch must skip wineboot -u because .initialized marker exists
+            // Second launch must skip wineboot -i because .initialized marker exists
             val secondLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
             val secondRes = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { secondLogs += it }))
             assertTrue(secondRes.success)
-            assertEquals("Second launch must skip wineboot -u when .initialized exists", 1, winebootInvocations)
+            assertEquals("Second launch must skip wineboot -i when .initialized exists", 1, winebootInvocations)
             assertTrue(secondLogs.any { it.contains("[WINEBOOT] 检测到已完成初始化标记") })
             assertTrue(capturedWineserverDebugCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedWineserverDebugCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
@@ -381,6 +398,7 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("1280x720x24"))
             assertTrue(capturedXvfbCmd.contains("-xkbdir"))
             assertTrue(capturedXvfbCmd.contains("/usr/share/X11/xkb"))
+            assertTrue(capturedXvfbCmd.contains("-ac"))
             assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedXvfbCmd.contains("${paths.x11TmpDir.canonicalPath}:/var/lib/xkb"))
             assertTrue(capturedXvfbCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
@@ -388,10 +406,33 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
-            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
+            assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all,+x11drv,+loaddll") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all,+x11drv", capturedEnv["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,+x11drv,+loaddll", capturedEnv["WINEDEBUG"])
+            // Verify stale legacy WINEDEBUG from SettingsManager cannot override R8H15 default
+            val staleSettingsMgr = com.aliceincradle.launcher.data.SettingsManager(prefs = null).apply {
+                putEnvVar("WINEDEBUG", "err+all,fixme-all")
+            }
+            val builtWithStaleSettings = FexWineEnvBuilder.build(
+                wineLayout = WineRuntimeLayout(
+                    runtimeRoot = paths.wineRuntimeDir,
+                    wineBinary = File(paths.wineRuntimeDir, "bin/wine"),
+                    wineserverBinary = null,
+                    libDir = File(paths.wineRuntimeDir, "lib"),
+                    arm64ecFexDll = null,
+                    wow64FexDll = null,
+                    versionLabel = "test",
+                    reusedExisting = true
+                ),
+                depsDir = paths.depsDir,
+                depsFexDir = paths.depsFexDir,
+                winePrefixDir = paths.winePrefixDir,
+                gameRootDir = gameDir,
+                baseEnv = emptyMap(),
+                settingsManager = staleSettingsMgr
+            )
+            assertEquals("err+all,fixme-all,+x11drv,+loaddll", builtWithStaleSettings.env["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
@@ -426,6 +467,12 @@ class R8H2ProotWineWrapperTest {
             )
             assertEquals("--", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/stub.exe", capturedCmd.last())
+            val desktopSpamCount = capturedLogs.count { it.contains("get_server_queue_handle") || it.contains("get_desktop_window") }
+            assertEquals("get_server_queue_handle/get_desktop_window spam must be capped at 10 lines + 1 warn", 11, desktopSpamCount)
+            assertTrue(capturedLogs.any { it.contains("[WARN]") && it.contains("已超过 10 条") })
+            assertTrue(capturedLogs.any { it == "[ERR] 0024:trace:x11drv:init_display connecting DISPLAY=:0" })
+            assertTrue(capturedLogs.any { it == "[ERR] 0024:trace:loaddll:build_module Loaded L\"winex11.drv\"" })
+            assertTrue(capturedLogs.any { it == "[ERR] 0024:err:nodrv:create_window nodrv fallback failed" })
             val traceLoggedCount = capturedLogs.count { it.contains("trace:server:") || it.contains("trace:msg:") }
             assertEquals("High-frequency trace:server/trace:msg must be capped at 60 lines", 60, traceLoggedCount)
             assertTrue(capturedLogs.any { it.contains("[WARN]") && it.contains("已超过 60 行") })
