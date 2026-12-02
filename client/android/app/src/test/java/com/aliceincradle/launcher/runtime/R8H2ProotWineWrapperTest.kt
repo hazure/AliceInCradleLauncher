@@ -243,6 +243,10 @@ class R8H2ProotWineWrapperTest {
                 parentFile?.mkdirs()
                 writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/mini-libs/libvulkan_freedreno.so","api_version":"1.3.255"}}""")
             }
+            val lvpIcdJson = File(paths.miniLibsDir, "share/vulkan/icd.d/lvp_icd.aarch64.json").apply {
+                parentFile?.mkdirs()
+                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/mini-libs/libvulkan_lvp.so","api_version":"1.3.255"}}""")
+            }
             // Seed a stale libnoexec_hack.so, stale .X0-lock, & stale .wine-0 dir -> must be auto-cleaned at launch
             val staleNoExec = File(miniLibDir, "libnoexec_hack.so").apply { writeText("stale-hack") }
             val staleX0Lock = File(paths.x11TmpDir, ".X0-lock").apply { writeText("99999\n") }
@@ -469,6 +473,9 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedXvfbCmd.contains("${xkbcompBin.canonicalPath}:/usr/bin/xkbcomp"))
             assertTrue(capturedXvfbCmd.contains("${shBin.canonicalPath}:/bin/sh"))
             assertTrue(capturedLogs.any { it.contains("已就绪 (/tmp/.X11-unix/X0)") })
+            assertTrue(capturedLogs.any { it.contains("[VULKAN]") && it.contains("Turnip KGSL") })
+            assertTrue(capturedLogs.any { it.contains("[GAME] 启动目标游戏进程: exe=stub.exe") })
+            assertTrue(capturedLogs.any { it.contains("[GAME] 主进程已拉起，正在捕获 stdout/stderr") })
             assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("WINEDEBUG=err+all,fixme-all") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
@@ -567,6 +574,39 @@ class R8H2ProotWineWrapperTest {
                 kgslDeviceFile = File(root, "nonexistent_kgsl")
             )
             assertFalse("Missing /dev/kgsl-3d0 must not be bind-mounted", noKgslArgv.any { it.contains("kgsl-3d0") })
+
+            // Verify R8H28 non-KGSL fallback: selects Mesa Lavapipe ICD + conditionally mounts /dev/ion and /dev/dma_heap
+            val fakeIon = File(root, "dev_ion").apply { writeText("ion") }
+            val fakeDmaHeap = File(root, "dev_dma_heap").apply { mkdirs() }
+            var lvpCapturedCmd: List<String> = emptyList()
+            var lvpCapturedEnv: Map<String, String> = emptyMap()
+            val lvpLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val lvpBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                kgslDeviceFile = File(root, "nonexistent_kgsl"),
+                ionDeviceFile = fakeIon,
+                dmaHeapDir = fakeDmaHeap,
+                manageXvfb = false,
+                manageForegroundWineserver = false,
+                manageWinebootInit = false,
+                processFactory = { cmd, _, env ->
+                    if (!cmd.any { it.contains("wineserver -k") }) {
+                        lvpCapturedCmd = cmd
+                        lvpCapturedEnv = env
+                    }
+                    MockProotProcess(stdout = "game started\n", stderr = "", code = 0)
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val lvpRes = lvpBackend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { lvpLogs += it }))
+            assertTrue(lvpRes.success)
+            assertEquals("/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", lvpCapturedEnv["VK_ICD_FILENAMES"])
+            assertTrue(lvpCapturedCmd.contains("${lvpIcdJson.canonicalPath}:/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"))
+            assertTrue(lvpCapturedCmd.contains("${fakeIon.canonicalPath}:/dev/ion"))
+            assertTrue(lvpCapturedCmd.contains("${fakeDmaHeap.canonicalPath}:/dev/dma_heap"))
+            assertFalse(lvpCapturedCmd.any { it.contains("kgsl-3d0") })
+            assertTrue(lvpLogs.any { it.contains("[VULKAN]") && it.contains("Lavapipe") })
 
             // Verify R8H11 fail-fast: dead Xvfb aborts immediately with real stderr and NEVER launches Wine
             var wineInvokedOnDeadXvfb = false

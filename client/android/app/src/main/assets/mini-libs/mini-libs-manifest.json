@@ -1,14 +1,14 @@
 {
   "schemaVersion": 3,
-  "miniLibsVersion": "r8h27-fontconfig-egl-trixie",
+  "miniLibsVersion": "r8h28-turnip-lvp-vulkan-trixie",
   "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
   "downloadUrl": "https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
   "mirrors": [
     "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
     "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz"
   ],
-  "archiveSha256": "c35583338d10ab96362428509abf210ea0d8f5ad6a7192995bd4ffe40e60b87f",
-  "archiveSizeBytes": 14323529,
+  "archiveSha256": "de81afbdff502ee89568370aa7e35a849455b154a9151e4f4e82a38d78eff41f",
+  "archiveSizeBytes": 67379128,
   "guestMiniLibsDir": "/usr/lib/mini-libs",
   "guestVkIcdPath": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
   "guestXvfbBinPath": "/usr/bin/Xvfb",
@@ -37,6 +37,11 @@
       "sha256": "a8caceeddd3a407888234ef488e0a773299e05fac703c8695166a0a9bc86587f"
     },
     {
+      "package": "libbsd0",
+      "version": "0.12.2-2",
+      "sha256": "6827c1b3ad8dcbf3478803f9150359433e3376a3bde01c4503888a22eb3924e3"
+    },
+    {
       "package": "libbz2-1.0",
       "version": "1.0.8-6",
       "sha256": "3537fe4fc577a60c8a9568873cd577db7ebc135eb8bb1825f18caf8972d9d2f2"
@@ -60,6 +65,11 @@
       "package": "libdrm2",
       "version": "2.4.124-2",
       "sha256": "b535506630bb6a9a616bc07caf3b29915f980d8c3437852fb96ea64fb1a8a3f8"
+    },
+    {
+      "package": "libedit2",
+      "version": "3.1-20250104-1",
+      "sha256": "496c31df89fac9cb7e98102fcc21daf887376dcd9914f6322c86dd5bd4360ff1"
     },
     {
       "package": "libegl1",
@@ -132,9 +142,19 @@
       "sha256": "d2e5cef812f15db1eeb35f0a193158ee102a9e94284036c0e293521f2761d2d7"
     },
     {
+      "package": "libllvm19",
+      "version": "1:19.1.7-3+b1",
+      "sha256": "8a48e1a49f7fcc3be74e697767d72902f4b03041401d1529bcfad1849df39148"
+    },
+    {
       "package": "liblzma5",
       "version": "5.8.1-1+deb13u2",
       "sha256": "88f3aa499dc30edf01b9209ab40f11e37edfbecef971f84f4721de1874ed4827"
+    },
+    {
+      "package": "libmd0",
+      "version": "1.1.0-2+b1",
+      "sha256": "772e86842fd3fa1816a0cfee4833a73996aaa550461491543b886b9c8f999052"
     },
     {
       "package": "libnettle8t64",
@@ -180,6 +200,11 @@
       "package": "libtasn1-6",
       "version": "4.20.0-2+deb13u1",
       "sha256": "e421da949cd26245f24c594265d6a01900b5e060e80793f68b977f7bfaa009ef"
+    },
+    {
+      "package": "libtinfo6",
+      "version": "6.5+20250216-2",
+      "sha256": "2a747f7fff3c2347c357387a7133df997410f07ba1b1df1a1461a97bd7fbc2fc"
     },
     {
       "package": "libunistring5",
@@ -237,6 +262,11 @@
       "sha256": "e9e871dc5d2f9265eb5d3028f0d0545cb6f8b748a68997b4c43f5a9416c7ead7"
     },
     {
+      "package": "libxcb-sync1",
+      "version": "1.17.0-2+b1",
+      "sha256": "eb428ac77daac9e5eea8a4e9ba48d1d78cc8ca400e415c8e4628cc729c6f4749"
+    },
+    {
       "package": "libxcb-xfixes0",
       "version": "1.17.0-2+b1",
       "sha256": "19cdb8502827bc010993e69eaba09c670024976f7edd35b2b504bd646b141b0a"
@@ -272,6 +302,11 @@
       "sha256": "b63a122db743b338f65c9d50a15185aa1595f74cdcd42d70e61b48dcf6fd10ce"
     },
     {
+      "package": "libxml2",
+      "version": "2.12.7+dfsg+really2.9.14-2.1+deb13u3",
+      "sha256": "a66b9c960acef8ed9653223cbd00b155a92ebb758ea13a788c41609246c23bc7"
+    },
+    {
       "package": "libxrandr2",
       "version": "2:1.5.4-1+b3",
       "sha256": "607a23d6d2cb920e000b24870531a86821cf4e141a4eb0bf38212b47b892d597"
@@ -287,9 +322,19 @@
       "sha256": "34b494c83cebcf138d1f87c2cbdd5ee8efe9da2befbd69c2a025b0e214c64d2d"
     },
     {
+      "package": "libz3-4",
+      "version": "4.13.3-1",
+      "sha256": "29a7b924a5a38c9ac4e2a64aa11586a9c54f26b579b18e4f75adf8f7c1106e45"
+    },
+    {
       "package": "libzstd1",
       "version": "1.5.7+dfsg-1",
       "sha256": "924540bd59fdbfa77a0604360efdaca54411a43daf11c7e002a3c64791b67448"
+    },
+    {
+      "package": "mesa-vulkan-drivers",
+      "version": "25.0.7-2+deb13u1",
+      "sha256": "b73e1b64f26d55c981339533f3eb64397fda4a8e86dd5593ed15e1c48711141d"
     },
     {
       "package": "x11-xkb-utils",
@@ -436,6 +481,11 @@
     {
       "relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json",
       "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+      "category": "vulkan"
+    },
+    {
+      "relativeSource": "share/vulkan/icd.d/lvp_icd.aarch64.json",
+      "guestTarget": "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
       "category": "vulkan"
     }
   ],
@@ -604,6 +654,26 @@
       ]
     },
     {
+      "soname": "libLLVM.so.19.1",
+      "relativePath": "lib/libLLVM.so.19.1",
+      "category": "graphics",
+      "sizeBytes": 123242120,
+      "sha256": "deedb2db087ef76313adb278f2f720ee8ddd163ec0ba2e06ab4f69227534664f",
+      "needed": [
+        "libffi.so.8",
+        "libedit.so.2",
+        "libm.so.6",
+        "libz3.so.4",
+        "libz.so.1",
+        "libzstd.so.1",
+        "libxml2.so.2",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libX11-xcb.so.1",
       "relativePath": "lib/libX11-xcb.so.1",
       "category": "graphics",
@@ -746,6 +816,18 @@
       ]
     },
     {
+      "soname": "libbsd.so.0",
+      "relativePath": "lib/libbsd.so.0",
+      "category": "graphics",
+      "sizeBytes": 134032,
+      "sha256": "9b1bb9f8b294e61b41312193ccb77176f4068215ed27e8039fbc592fa179798c",
+      "needed": [
+        "libmd.so.0",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libbz2.so.1.0",
       "relativePath": "lib/libbz2.so.1.0",
       "category": "graphics",
@@ -785,6 +867,19 @@
       "sizeBytes": 133976,
       "sha256": "537fa6aaa3f5f9337739aa8719a9aa30b3bd0424524e54c862d732ffe3e24803",
       "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libedit.so.2",
+      "relativePath": "lib/libedit.so.2",
+      "category": "graphics",
+      "sizeBytes": 265896,
+      "sha256": "56c942f60e73457d043be43dea3513fdaf47c8933c9bd04e238c4f22e13c230a",
+      "needed": [
+        "libtinfo.so.6",
+        "libbsd.so.0",
         "libc.so.6",
         "ld-linux-aarch64.so.1"
       ]
@@ -917,6 +1012,17 @@
       ]
     },
     {
+      "soname": "libmd.so.0",
+      "relativePath": "lib/libmd.so.0",
+      "category": "graphics",
+      "sizeBytes": 67664,
+      "sha256": "f38fb5100db99d717c0d09b093e2207ce7bc826abea6b05d1342b80865a449f2",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libnettle.so.8",
       "relativePath": "lib/libnettle.so.8",
       "category": "graphics",
@@ -1012,6 +1118,17 @@
       ]
     },
     {
+      "soname": "libtinfo.so.6",
+      "relativePath": "lib/libtinfo.so.6",
+      "category": "graphics",
+      "sizeBytes": 265504,
+      "sha256": "57cda9469aa613f8ab25b21af56867d5a01d19c0a91fda6965aa6501ea98cfcf",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libunistring.so.5",
       "relativePath": "lib/libunistring.so.5",
       "category": "graphics",
@@ -1040,6 +1157,35 @@
       "sizeBytes": 592496,
       "sha256": "22b6ce3145007566e3e47ce1f379135ba9b83e734cba2edc2d0c3e1b28ffeea7",
       "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libvulkan_lvp.so",
+      "relativePath": "lib/libvulkan_lvp.so",
+      "category": "graphics",
+      "sizeBytes": 10375464,
+      "sha256": "c358e5a70683135b4ac224acdf4fa30ffd4115ce9469f4084c6ba35c744eb4ad",
+      "needed": [
+        "libLLVM.so.19.1",
+        "libz.so.1",
+        "libzstd.so.1",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libxcb.so.1",
+        "libxcb-randr.so.0",
+        "libX11-xcb.so.1",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-xfixes.so.0",
+        "libxcb-sync.so.1",
+        "libxcb-shm.so.0",
+        "libxshmfence.so.1",
+        "libwayland-client.so.0",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
         "libc.so.6",
         "ld-linux-aarch64.so.1"
       ]
@@ -1105,6 +1251,18 @@
       ]
     },
     {
+      "soname": "libxcb-sync.so.1",
+      "relativePath": "lib/libxcb-sync.so.1",
+      "category": "graphics",
+      "sizeBytes": 67728,
+      "sha256": "a85a58cebf2fe248ef49991d2302d34f8aa4b3cb96f4eee2afb630159a734561",
+      "needed": [
+        "libxcb.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libxcb-xfixes.so.0",
       "relativePath": "lib/libxcb-xfixes.so.0",
       "category": "graphics",
@@ -1142,6 +1300,20 @@
       ]
     },
     {
+      "soname": "libxml2.so.2",
+      "relativePath": "lib/libxml2.so.2",
+      "category": "graphics",
+      "sizeBytes": 1774360,
+      "sha256": "1729c2e360adc7a56b1358758234bca7395c2b990bb8cf5acb4218d06839602d",
+      "needed": [
+        "libz.so.1",
+        "liblzma.so.5",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
       "soname": "libxshmfence.so.1",
       "relativePath": "lib/libxshmfence.so.1",
       "category": "graphics",
@@ -1159,6 +1331,20 @@
       "sizeBytes": 133600,
       "sha256": "ac4b7f163145ca73ddba8e657cc35c5b5380ce01f75cbf3b65f8deeebd9c1e72",
       "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libz3.so.4",
+      "relativePath": "lib/libz3.so.4",
+      "category": "graphics",
+      "sizeBytes": 26875248,
+      "sha256": "cb5320742a56e44ed0d86e14acc4b44a8862ca2a9a1af894dc0ad1862ff7fb6e",
+      "needed": [
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
         "libc.so.6",
         "ld-linux-aarch64.so.1"
       ]

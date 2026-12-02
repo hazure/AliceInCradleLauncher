@@ -145,7 +145,7 @@ data class ProotBindMapping(
 
 data class MiniLibsManifest(
     val schemaVersion: Int = 3,
-    val miniLibsVersion: String = "r8h27-fontconfig-egl-trixie",
+    val miniLibsVersion: String = "r8h28-turnip-lvp-vulkan-trixie",
     val archiveAssetPath: String = StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH,
     val archiveSha256: String = "",
     val guestMiniLibsDir: String = ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR,
@@ -195,9 +195,9 @@ data class MiniLibsManifest(
             }
             MiniLibsManifest(
                 schemaVersion = root.optInt("schemaVersion", 3),
-                miniLibsVersion = root.optString("miniLibsVersion", "r8h27-fontconfig-egl-trixie")
+                miniLibsVersion = root.optString("miniLibsVersion", "r8h28-turnip-lvp-vulkan-trixie")
                     .trim()
-                    .ifEmpty { "r8h27-fontconfig-egl-trixie" },
+                    .ifEmpty { "r8h28-turnip-lvp-vulkan-trixie" },
                 archiveAssetPath = root.optString("archiveAssetPath", StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH)
                     .trim()
                     .ifEmpty { StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH },
@@ -246,6 +246,7 @@ data class ProotGuestLayoutConfig(
     companion object {
         const val DEFAULT_GUEST_MINI_LIBS_DIR = "/usr/lib/mini-libs"
         const val DEFAULT_GUEST_VK_ICD_PATH = "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        const val DEFAULT_GUEST_LVP_VK_ICD_PATH = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
         const val DEFAULT_GUEST_XVFB_BIN_PATH = "/usr/bin/Xvfb"
         const val DEFAULT_GUEST_XKB_DIR = "/usr/share/X11/xkb"
         const val DEFAULT_GUEST_XKB_VAR_DIR = "/var/lib/xkb"
@@ -284,6 +285,11 @@ data class ProotGuestLayoutConfig(
             ProotBindMapping(
                 relativeSource = "share/vulkan/icd.d/freedreno_icd.aarch64.json",
                 guestTarget = DEFAULT_GUEST_VK_ICD_PATH,
+                category = "vulkan"
+            ),
+            ProotBindMapping(
+                relativeSource = "share/vulkan/icd.d/lvp_icd.aarch64.json",
+                guestTarget = DEFAULT_GUEST_LVP_VK_ICD_PATH,
                 category = "vulkan"
             )
         )

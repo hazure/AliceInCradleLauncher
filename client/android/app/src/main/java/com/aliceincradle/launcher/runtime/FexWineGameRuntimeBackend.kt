@@ -125,7 +125,9 @@ object GamePathValidator {
         x11TmpDir: File = prootTmpDir,
         shmDir: File? = null,
         kgslDeviceFile: File = File("/dev/kgsl-3d0"),
-        guestWorkDir: String? = null
+        guestWorkDir: String? = null,
+        ionDeviceFile: File = File("/dev/ion"),
+        dmaHeapDir: File = File("/dev/dma_heap")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
         val resolvedGuestWorkDir = if (!guestWorkDir.isNullOrBlank()) {
@@ -172,6 +174,16 @@ object GamePathValidator {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
                 add("-b")
                 add("$kgslPath:/dev/kgsl-3d0")
+            }
+            if (ionDeviceFile.exists()) {
+                val ionPath = ionDeviceFile.canonicalFile.absolutePath
+                add("-b")
+                add("$ionPath:/dev/ion")
+            }
+            if (dmaHeapDir.exists()) {
+                val dmaHeapPath = dmaHeapDir.canonicalFile.absolutePath
+                add("-b")
+                add("$dmaHeapPath:/dev/dma_heap")
             }
             add("-b")
             add("$wineBinCanonical:${guestLayout.guestWineBinPath}")
@@ -383,7 +395,9 @@ object GamePathValidator {
         miniLibsDir: File?,
         miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
         guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
-        kgslDeviceFile: File = File("/dev/kgsl-3d0")
+        kgslDeviceFile: File = File("/dev/kgsl-3d0"),
+        ionDeviceFile: File = File("/dev/ion"),
+        dmaHeapDir: File = File("/dev/dma_heap")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
         val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
@@ -407,6 +421,16 @@ object GamePathValidator {
                 val kgslPath = kgslDeviceFile.canonicalFile.absolutePath
                 add("-b")
                 add("$kgslPath:/dev/kgsl-3d0")
+            }
+            if (ionDeviceFile.exists()) {
+                val ionPath = ionDeviceFile.canonicalFile.absolutePath
+                add("-b")
+                add("$ionPath:/dev/ion")
+            }
+            if (dmaHeapDir.exists()) {
+                val dmaHeapPath = dmaHeapDir.canonicalFile.absolutePath
+                add("-b")
+                add("$dmaHeapPath:/dev/dma_heap")
             }
             add("-b")
             add("$wineBinCanonical:${guestLayout.guestWineBinPath}")
@@ -520,6 +544,8 @@ class FexWineGameRuntimeBackend(
     private val requireProotWrapper: Boolean = false,
     private val guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
     private val kgslDeviceFile: File = File("/dev/kgsl-3d0"),
+    private val ionDeviceFile: File = File("/dev/ion"),
+    private val dmaHeapDir: File = File("/dev/dma_heap"),
     private val manageXvfb: Boolean = true,
     private val xvfbReadyTimeoutMs: Long = XVFB_READY_TIMEOUT_MS,
     private val xvfbPollIntervalMs: Long = XVFB_POLL_INTERVAL_MS,
@@ -757,6 +783,18 @@ class FexWineGameRuntimeBackend(
             manifest = miniLibsManifest,
             onLog = request.onLog
         )
+        val hasKgsl = kgslDeviceFile.exists()
+        val hasLvpIcd = miniLibsDir != null && File(miniLibsDir, "share/vulkan/icd.d/lvp_icd.aarch64.json").isFile
+        val resolvedGuestLayout = if (hasKgsl) {
+            request.onLog("[VULKAN] 检测到 ${kgslDeviceFile.path}，使用 Turnip KGSL Vulkan ICD (${effectiveGuestLayout.guestVkIcdPath})")
+            effectiveGuestLayout
+        } else if (hasLvpIcd) {
+            request.onLog("[VULKAN] 未检测到 ${kgslDeviceFile.path}，自动切换至 Mesa Lavapipe Vulkan ICD (${ProotGuestLayoutConfig.DEFAULT_GUEST_LVP_VK_ICD_PATH})")
+            effectiveGuestLayout.copy(guestVkIcdPath = ProotGuestLayoutConfig.DEFAULT_GUEST_LVP_VK_ICD_PATH)
+        } else {
+            request.onLog("[VULKAN] 未检测到 ${kgslDeviceFile.path} 且未找到 Lavapipe ICD，保留默认 ${effectiveGuestLayout.guestVkIcdPath}")
+            effectiveGuestLayout
+        }
 
         val builtEnv = try {
             FexWineEnvBuilder.build(
@@ -771,7 +809,7 @@ class FexWineGameRuntimeBackend(
                 prootExecutables = prootExecs.takeIf { useProot },
                 prootTmpDir = prootTmpDir,
                 miniLibsDir = miniLibsDir,
-                guestLayout = effectiveGuestLayout
+                guestLayout = resolvedGuestLayout
             )
         } catch (t: Throwable) {
             val msg = t.message ?: "环境变量构建失败"
@@ -812,12 +850,14 @@ class FexWineGameRuntimeBackend(
                 executableFile = if (probeArgs != null) null else resolvedPaths.executableFile,
                 prootTmpDir = prootTmpDir!!,
                 miniLibsDir = miniLibsDir,
-                miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
-                guestLayout = effectiveGuestLayout,
+                miniLibsBindMappings = resolvedGuestLayout.guestLibBindMappings,
+                guestLayout = resolvedGuestLayout,
                 wineExtraArgs = probeArgs,
                 x11TmpDir = x11TmpDir!!,
                 shmDir = shmDir,
-                kgslDeviceFile = kgslDeviceFile
+                kgslDeviceFile = kgslDeviceFile,
+                ionDeviceFile = ionDeviceFile,
+                dmaHeapDir = dmaHeapDir
             )
         } else if (probeArgs != null) {
             listOf(wineLayout.wineBinary.canonicalFile.absolutePath) + probeArgs
@@ -1067,6 +1107,7 @@ class FexWineGameRuntimeBackend(
                 )
             }
             // Step 6: Launch target game
+            request.onLog("[GAME] 启动目标游戏进程: exe=${resolvedPaths.executableFile.name}, vkIcd=${launchEnv["VK_ICD_FILENAMES"] ?: "<none>"}")
             process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
             if (!activeProcess.compareAndSet(null, proc)) {
@@ -1147,6 +1188,7 @@ class FexWineGameRuntimeBackend(
 
             stdoutThread.start()
             stderrThread.start()
+            request.onLog("[GAME] 主进程已拉起，正在捕获 stdout/stderr...")
 
             val exitCode = proc.waitFor()
             stdoutThread.join(STREAM_JOIN_TIMEOUT_MS)

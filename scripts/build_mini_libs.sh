@@ -63,6 +63,9 @@ SEED_PACKAGES = [
     "libgnutls30",
     "libfontconfig1",
     "libegl1",
+    "mesa-vulkan-drivers",
+    "libllvm19",
+    "libxcb-sync1",
     # Direct Turnip KGSL runtime deps (resolved cleanly alongside readelf closure)
     "libwayland-client0",
     "libx11-xcb1",
@@ -137,6 +140,15 @@ SONAME_PKG_HINTS = {
     "libxkbfile.so.1": "libxkbfile1",
     "libfontconfig.so.1": "libfontconfig1",
     "libEGL.so.1": "libegl1",
+    "libvulkan_lvp.so": "mesa-vulkan-drivers",
+    "libxcb-sync.so.1": "libxcb-sync1",
+    "libLLVM.so.19.1": "libllvm19",
+    "libedit.so.2": "libedit2",
+    "libtinfo.so.6": "libtinfo6",
+    "libxml2.so.2": "libxml2",
+    "libz3.so.4": "libz3-4",
+    "libicuuc.so.76": "libicu76",
+    "libicudata.so.76": "libicu76",
 }
 
 def sha256_file(path: str) -> str:
@@ -406,7 +418,9 @@ try:
     shutil.copy2(turnip_so_src, turnip_so_dst)
     os.chmod(turnip_so_dst, 0o755)
 
-    # Generate standard Vulkan ICD JSON pointing to /usr/lib/mini-libs/libvulkan_freedreno.so
+    # Generate standard Vulkan ICD JSONs:
+    #   1) Turnip KGSL (Qualcomm Adreno) -> /usr/lib/mini-libs/libvulkan_freedreno.so
+    #   2) Mesa Lavapipe (universal CPU/Mali fallback) -> /usr/lib/mini-libs/libvulkan_lvp.so
     icd_json_path = os.path.join(icd_dir, "freedreno_icd.aarch64.json")
     with open(icd_json_path, "w", encoding="utf-8") as f:
         json.dump(
@@ -414,6 +428,21 @@ try:
                 "file_format_version": "1.0.0",
                 "ICD": {
                     "library_path": "/usr/lib/mini-libs/libvulkan_freedreno.so",
+                    "api_version": "1.3.255",
+                },
+            },
+            f,
+            indent=4,
+        )
+        f.write("\n")
+
+    lvp_icd_json_path = os.path.join(icd_dir, "lvp_icd.aarch64.json")
+    with open(lvp_icd_json_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "file_format_version": "1.0.0",
+                "ICD": {
+                    "library_path": "/usr/lib/mini-libs/libvulkan_lvp.so",
                     "api_version": "1.3.255",
                 },
             },
@@ -451,6 +480,7 @@ try:
         "libgnutls.so.30",
         "libfontconfig.so.1",
         "libEGL.so.1",
+        "libvulkan_lvp.so",
     ]
 
     queue = collections.deque(seed_sonames)
@@ -582,11 +612,12 @@ try:
         {"relativeSource": "share/X11", "guestTarget": "/usr/share/X11", "category": "x11"},
         {"relativeSource": "etc/fonts/fonts.conf", "guestTarget": "/etc/fonts/fonts.conf", "category": "fonts"},
         {"relativeSource": "share/vulkan/icd.d/freedreno_icd.aarch64.json", "guestTarget": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", "category": "vulkan"},
+        {"relativeSource": "share/vulkan/icd.d/lvp_icd.aarch64.json", "guestTarget": "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", "category": "vulkan"},
     ]
 
     manifest = {
         "schemaVersion": 3,
-        "miniLibsVersion": "r8h27-fontconfig-egl-trixie",
+        "miniLibsVersion": "r8h28-turnip-lvp-vulkan-trixie",
         "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
         "downloadUrl": release_url,
         "mirrors": [
