@@ -31,6 +31,7 @@ class DacDisplayFrameSource(
     private val started = AtomicBoolean(false)
     private val lock = Any()
     private val latestSnapshot = AtomicReference<FrameSnapshot?>(null)
+    private val frameAvailableListener = AtomicReference<(() -> Unit)?>(null)
     private var currentInfo: DisplayFrameInfo? = null
     private var directReadBuffer: ByteBuffer? = null
     private var stats = DacDisplayStats()
@@ -46,6 +47,14 @@ class DacDisplayFrameSource(
     )
 
     override fun isAvailable(): Boolean = displaySocketPath.isNotBlank()
+
+    override fun setFrameAvailableListener(listener: (() -> Unit)?) {
+        frameAvailableListener.set(listener)
+    }
+
+    private fun notifyFrameAvailable() {
+        frameAvailableListener.get()?.invoke()
+    }
 
     fun currentStats(): DacDisplayStats = synchronized(lock) { stats }
 
@@ -75,6 +84,7 @@ class DacDisplayFrameSource(
         if (ahbPresenter != null && ahbPresenter.presentAhbFd(fd, w, h, message.format)) {
             DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
             updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h) }
+            notifyFrameAvailable()
             return true
         }
 
@@ -150,6 +160,7 @@ class DacDisplayFrameSource(
                 }
                 latestSnapshot.set(FrameSnapshot(info = info, pixelsArgb = decoded))
                 updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h, lastError = null) }
+                notifyFrameAvailable()
                 true
             }
         } catch (t: Throwable) {
@@ -196,6 +207,11 @@ class DacDisplayFrameSource(
                 lastError = if (msg.type == DacDisplayControlMessage.TYPE_ERROR) msg.message else prev.lastError
             )
         }
+        if (msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENTED ||
+            msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENT
+        ) {
+            notifyFrameAvailable()
+        }
     }
 
     private fun ensureStarted() {
@@ -213,6 +229,7 @@ class DacDisplayFrameSource(
     }
 
     override fun close() {
+        frameAvailableListener.set(null)
         latestSnapshot.set(null)
         socketClient.close()
     }

@@ -88,6 +88,10 @@ class StoragePathProvider(
     val dacLayerDir: File get() = File(depsDir, DAC_LAYER_DIR)
     val dacLayerLibraryFile: File get() = File(dacLayerDir, DAC_LAYER_LIB_NAME)
     val dacLayerManifestFile: File get() = File(dacLayerDir, DAC_LAYER_MANIFEST_NAME)
+    val nativeDacLayerLibraryFile: File?
+        get() = nativeLibraryDirProvider()
+            ?.let { File(it, VK_LAYER_DAC_NATIVE_LIB_NAME) }
+            ?.takeIf { it.isFile }
     val depsFexDir: File get() = File(depsDir, FEX_DIR)
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
     val runtimeRootDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), RUNTIME_DIR), "Runtime")
@@ -99,7 +103,8 @@ class StoragePathProvider(
     val dacInputSocketFile: File get() = File(dacSocketDir, DAC_INPUT_SOCKET_NAME)
 
     fun hasValidDacLayer(): Boolean =
-        dacLayerDir.isDirectory && dacLayerLibraryFile.isFile && dacLayerManifestFile.isFile
+        (dacLayerDir.isDirectory && dacLayerLibraryFile.isFile && dacLayerManifestFile.isFile) ||
+            (nativeDacLayerLibraryFile != null)
 
     fun dacDisplaySocketFile(sessionId: String): File {
         val shortId = sanitizePathSegment(sessionId, "def").takeLast(8)
@@ -301,6 +306,7 @@ class StoragePathProvider(
         const val BIONIC_WINE_DIR = "bionic_wine"
         const val DAC_LAYER_DIR = "dac_layer"
         const val DAC_LAYER_LIB_NAME = "libaicl_dac.so"
+        const val VK_LAYER_DAC_NATIVE_LIB_NAME = "libVkLayer_aicl_dac.so"
         const val DAC_LAYER_MANIFEST_NAME = "VkLayer_aicl_dac.json"
         const val DAC_SOCK_DIR = "dac"
         const val DAC_DISPLAY_SOCKET_NAME = "display.sock"

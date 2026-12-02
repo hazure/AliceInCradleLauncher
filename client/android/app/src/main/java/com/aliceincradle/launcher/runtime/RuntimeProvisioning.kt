@@ -1,5 +1,6 @@
 package com.aliceincradle.launcher.runtime
 
+import android.os.StatFs
 import com.aliceincradle.launcher.capability.AicpAssetDeployer
 import com.aliceincradle.launcher.capability.AicpBuildMode
 import com.aliceincradle.launcher.capability.AicpDeployStatus
@@ -10,6 +11,11 @@ import com.aliceincradle.launcher.capability.RuntimeProvisionerProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Properties
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -387,6 +393,130 @@ class RuntimeAutoProvisioner(
 
     companion object {
         private const val TAG = "AICL_PROVISIONER"
+        const val READY_MARKER_NAME = ".ready"
+        const val DEFAULT_MIN_FREE_BYTES = 256L * 1024L * 1024L
+
+        fun queryAvailableSpaceBytes(targetDir: File): Long {
+            val probeDir = generateSequence(targetDir) { it.parentFile }.firstOrNull { it.exists() } ?: targetDir
+            val statFsBytes = runCatching { StatFs(probeDir.absolutePath).availableBytes }.getOrNull()
+            if (statFsBytes != null && statFsBytes >= 0L) {
+                return statFsBytes
+            }
+            return probeDir.usableSpace
+        }
+
+        /**
+         * Pre-flight free-space guard before downloading/extracting large runtime archives
+         * (`bionic_wine`, `dac_layer`, `wine`, `dxvk`).
+         */
+        @Throws(IOException::class)
+        fun requireAvailableSpace(
+            targetDir: File,
+            requiredBytes: Long,
+            spaceProvider: (File) -> Long = ::queryAvailableSpaceBytes
+        ) {
+            if (requiredBytes <= 0L) return
+            val available = spaceProvider(targetDir)
+            if (available < requiredBytes) {
+                throw IOException(
+                    "存储空间不足: 需要 ${requiredBytes / (1024L * 1024L)} MB，可用 ${available / (1024L * 1024L)} MB (${targetDir.absolutePath})"
+                )
+            }
+        }
+
+        /**
+         * Ensures `0755` (`rwxr-xr-x`) permissions on `bin/` executables and `.so` libraries
+         * inside provisioned runtime overlays (`bionic_wine`, `dac_layer`).
+         */
+        fun ensureRuntimeExecutablePermissions(rootDir: File): Int {
+            if (!rootDir.isDirectory) return 0
+            var updated = 0
+            rootDir.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val inBinDir = file.parentFile?.name.equals("bin", ignoreCase = true)
+                val isSharedLib = file.name.endsWith(".so", ignoreCase = true) ||
+                    file.name.contains(".so.", ignoreCase = true)
+                if (inBinDir || isSharedLib) {
+                    val okR = file.setReadable(true, false)
+                    val okW = file.setWritable(true, true)
+                    val okX = file.setExecutable(true, false)
+                    if (okR && okW && okX) {
+                        updated++
+                    }
+                }
+            }
+            return updated
+        }
+
+        /**
+         * Writes `.ready.tmp` and atomically replaces `.ready` so partial extractions never appear ready.
+         */
+        @Throws(IOException::class)
+        fun writeAtomicReadyMarker(
+            targetDir: File,
+            version: String,
+            component: String
+        ): File {
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw IOException("无法创建就绪标记目录: ${targetDir.absolutePath}")
+            }
+            val tmpFile = File(targetDir, "$READY_MARKER_NAME.tmp")
+            val finalFile = File(targetDir, READY_MARKER_NAME)
+            val content = buildString {
+                append("component=").append(component.trim()).append('\n')
+                append("version=").append(version.trim()).append('\n')
+                append("readyAtMs=").append(System.currentTimeMillis()).append('\n')
+            }
+            tmpFile.writeText(content, StandardCharsets.UTF_8)
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    finalFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: Throwable) {
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.delete()
+                    throw IOException("原子写入就绪标记失败: ${finalFile.absolutePath}")
+                }
+            }
+            return finalFile
+        }
+
+        fun isReadyMarkerValid(targetDir: File, expectedVersion: String? = null): Boolean {
+            val marker = File(targetDir, READY_MARKER_NAME)
+            if (!marker.isFile) return false
+            val props = Properties()
+            return try {
+                marker.inputStream().use { props.load(it) }
+                val version = props.getProperty("version")?.trim().orEmpty()
+                if (version.isEmpty()) return false
+                expectedVersion.isNullOrBlank() || version == expectedVersion.trim()
+            } catch (t: Throwable) {
+                AppLogger.w(TAG, "Failed reading ready marker ${marker.absolutePath}", t)
+                false
+            }
+        }
+
+        /**
+         * Finalizes a staged `bionic_wine` or `dac_layer` directory: checks free space,
+         * enforces `0755` permissions on binaries and `.so` libraries, and writes an atomic `.ready` marker.
+         */
+        @Throws(IOException::class)
+        fun finalizeOverlayProvisioning(
+            targetDir: File,
+            component: String,
+            version: String,
+            requiredFreeBytes: Long = 0L,
+            spaceProvider: (File) -> Long = ::queryAvailableSpaceBytes
+        ): File {
+            if (requiredFreeBytes > 0L) {
+                requireAvailableSpace(targetDir, requiredFreeBytes, spaceProvider)
+            }
+            ensureRuntimeExecutablePermissions(targetDir)
+            return writeAtomicReadyMarker(targetDir, version, component)
+        }
     }
 }
 

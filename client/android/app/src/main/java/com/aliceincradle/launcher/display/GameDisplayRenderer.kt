@@ -20,11 +20,21 @@ class GameDisplayRenderer(
     private val onViewportUpdated: (DisplayViewportRect) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
+    private val framePending = AtomicBoolean(false)
+    private val frameSignalLock = Object()
     private var renderThread: Thread? = null
+
+    fun notifyFrameAvailable() {
+        framePending.set(true)
+        synchronized(frameSignalLock) {
+            frameSignalLock.notifyAll()
+        }
+    }
 
     fun start(holder: SurfaceHolder) {
         if (!running.compareAndSet(false, true)) return
         val intervalMs = (1000L / targetFps.coerceAtLeast(1)).coerceAtLeast(1L)
+        frameSource.setFrameAvailableListener { notifyFrameAvailable() }
         renderThread = Thread({
             var pixelBuffer = IntArray(0)
             var bitmap: Bitmap? = null
@@ -89,9 +99,13 @@ class GameDisplayRenderer(
                         }
                     }
                     val elapsedMs = System.currentTimeMillis() - frameStartMs
-                    val sleepMs = intervalMs - elapsedMs
-                    if (sleepMs > 0L) {
-                        Thread.sleep(sleepMs)
+                    val waitMs = intervalMs - elapsedMs
+                    if (waitMs > 0L && !framePending.getAndSet(false)) {
+                        synchronized(frameSignalLock) {
+                            if (running.get() && !framePending.getAndSet(false)) {
+                                frameSignalLock.wait(waitMs)
+                            }
+                        }
                     }
                 }
             } catch (_: InterruptedException) {
@@ -99,6 +113,7 @@ class GameDisplayRenderer(
             } catch (t: Throwable) {
                 AppLogger.w(TAG, "GameDisplayRenderer loop terminated with error", t)
             } finally {
+                frameSource.setFrameAvailableListener(null)
                 bitmap?.recycle()
                 runCatching { frameSource.close() }.onFailure { t ->
                     AppLogger.w(TAG, "Failed closing DisplayFrameSource", t)
@@ -112,6 +127,10 @@ class GameDisplayRenderer(
 
     fun stop() {
         running.set(false)
+        frameSource.setFrameAvailableListener(null)
+        synchronized(frameSignalLock) {
+            frameSignalLock.notifyAll()
+        }
         val thread = renderThread
         renderThread = null
         if (thread != null) {

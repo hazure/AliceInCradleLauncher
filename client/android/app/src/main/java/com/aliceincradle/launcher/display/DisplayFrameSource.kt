@@ -22,6 +22,12 @@ interface DisplayFrameSource : Closeable {
     fun isAvailable(): Boolean
     fun readHeader(): DisplayFrameInfo?
     fun readFrameArgb(destArgb: IntArray): DisplayFrameInfo?
+
+    /**
+     * Optional event-driven hook invoked whenever a new frame is ready (e.g. DAC `frame_presented`).
+     * Polling sources (such as Xvfb) can leave this as a no-op.
+     */
+    fun setFrameAvailableListener(listener: (() -> Unit)?) = Unit
 }
 
 typealias DisplayFrameSourceCreator = (RuntimeDisplayDescriptor, (DacDisplayStats) -> Unit) -> DisplayFrameSource?
