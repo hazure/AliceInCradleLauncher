@@ -10,12 +10,18 @@ import com.aliceincradle.launcher.capability.AicpEngineProvider
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.GameRuntimeProvider
+import com.aliceincradle.launcher.capability.RuntimeDepsManifestRepository
 import com.aliceincradle.launcher.capability.RuntimeProvisionerProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
 import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AppLanguage
+import com.aliceincradle.launcher.data.AppSettingsSnapshot
 import com.aliceincradle.launcher.data.AppUpdateChecker
+import com.aliceincradle.launcher.data.EnvVarValidationResult
+import com.aliceincradle.launcher.data.SettingsManager
+import com.aliceincradle.launcher.data.ThemeMode
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogChannel
 import com.aliceincradle.launcher.data.CatalogOriginType
@@ -43,6 +49,9 @@ import com.aliceincradle.launcher.runtime.AicpEnvelopeParser
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
+import com.aliceincradle.launcher.runtime.EnvironmentManager
+import com.aliceincradle.launcher.runtime.EnvironmentResetResult
+import com.aliceincradle.launcher.runtime.FexWineGameRuntimeBackend
 import com.aliceincradle.launcher.runtime.ComponentReadinessSnapshot
 import com.aliceincradle.launcher.runtime.ComponentReadinessState
 import com.aliceincradle.launcher.runtime.EnvironmentReadinessReport
@@ -80,10 +89,27 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-enum class MainTab(val label: String) {
-    HOME("主页"),
-    DOWNLOAD("下载"),
-    MORE("更多")
+object AiclRoutes {
+    const val HOME = "home"
+    const val DOWNLOAD = "download"
+    const val LOG = "log"
+    const val MORE = "more"
+    const val ENV_CONFIG = "env_config"
+    const val SETTINGS = "settings"
+    const val ABOUT = "about"
+}
+
+enum class MainTab(val label: String, val route: String) {
+    HOME("主页", AiclRoutes.HOME),
+    DOWNLOAD("下载", AiclRoutes.DOWNLOAD),
+    LOG("日志", AiclRoutes.LOG),
+    MORE("更多", AiclRoutes.MORE)
+}
+
+enum class SecondaryRoute(val route: String) {
+    ENV_CONFIG(AiclRoutes.ENV_CONFIG),
+    SETTINGS(AiclRoutes.SETTINGS),
+    ABOUT(AiclRoutes.ABOUT)
 }
 
 enum class MoreDestination {
@@ -91,6 +117,21 @@ enum class MoreDestination {
     SETTINGS,
     ABOUT
 }
+
+data class VersionOverviewState(
+    val gameVersion: String = "未安装",
+    val wineVersion: String = "hangover-11.16",
+    val dxvkVersion: String = "v3.2",
+    val fexVersion: String = "ARM64EC / FEX-2611.1",
+    val modFrameworkVersion: String = "AICP",
+    val localAicpVersion: String = "1.0.0a",
+    val cloudAicpVersion: String = "1.0.0a",
+    val hasAicpUpdate: Boolean = false,
+    val aicpChangelog: String = "",
+    val isChecking: Boolean = false,
+    val checkProgressPercent: Int = 100,
+    val checkStageLabel: String = ""
+)
 
 enum class AicpPatchPhase {
     IDLE,
@@ -161,6 +202,8 @@ data class EnvironmentProvisionUiState(
         ComponentReadinessSnapshot(RuntimeComponentId.DXVK, ComponentReadinessState.UNINITIALIZED, "未初始化")
     ),
     val isProvisioning: Boolean = false,
+    val isResetting: Boolean = false,
+    val showResetConfirmDialog: Boolean = false,
     val currentStageLabel: String = "",
     val progressPercent: Int = 0,
     val errorMessage: String? = null,
@@ -173,12 +216,15 @@ data class EnvironmentProvisionUiState(
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
+    val secondaryRoute: SecondaryRoute? = null,
     val downloadPage: DownloadPageState = DownloadPageState(),
     val aboutPage: AboutPageState = AboutPageState(),
     val aicpPatch: AicpPatchUiState = AicpPatchUiState(),
     val gameRuntime: GameRuntimeUiState = GameRuntimeUiState(),
     val environmentProvision: EnvironmentProvisionUiState = EnvironmentProvisionUiState(),
-    val modRegistry: ModRegistryUiState = ModRegistryUiState()
+    val modRegistry: ModRegistryUiState = ModRegistryUiState(),
+    val versionOverview: VersionOverviewState = VersionOverviewState(),
+    val cacheSizeBytes: Long = 0L
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -197,7 +243,9 @@ class MainViewModel @JvmOverloads constructor(
     private val aicpClientOverride: AICPClient? = null,
     private val gameRuntimeBackendOverride: GameRuntimeBackend? = null,
     private val runtimeProvisionerOverride: RuntimeAutoProvisioner? = null,
-    private val modPatchRepositoryOverride: ModPatchRepository? = null
+    private val modPatchRepositoryOverride: ModPatchRepository? = null,
+    private val storagePathProviderOverride: CapabilityStoragePathProvider? = null,
+    private val settingsManagerOverride: SettingsManager? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -288,11 +336,24 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private var activeSettingsManager: SettingsManager = settingsManagerOverride ?: SettingsManager()
+    private val _settings = MutableStateFlow(activeSettingsManager.current)
+    val settings: StateFlow<AppSettingsSnapshot> = _settings.asStateFlow()
+
     fun attachContext(appContext: Context) {
         this.appContext = appContext.applicationContext
+        if (settingsManagerOverride == null) {
+            activeSettingsManager = SettingsManager(this.appContext!!)
+            SettingsManager.globalInstance = activeSettingsManager
+            _settings.value = activeSettingsManager.current
+        } else {
+            SettingsManager.globalInstance = activeSettingsManager
+        }
         initializeAboutConfigAndChannel(context = this.appContext)
         refreshEnvironmentReadiness()
         refreshLocalModManifests()
+        refreshVersionOverview()
+        refreshCacheSize()
         if (hasLoadedContext) return
         hasLoadedContext = true
         if (autoFetchCatalog) {
@@ -1947,6 +2008,17 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun runWineProbe(mode: String = FexWineGameRuntimeBackend.WINE_PROBE_CMD) {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+        val probeDir = storagePaths?.gamesDir
+        launchGame(
+            gameDirOverride = probeDir,
+            executableOverride = null,
+            envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to mode)
+        )
+    }
+
     private fun appendRuntimeLog(line: String) {
         _uiState.update { state ->
             state.copy(
@@ -2043,6 +2115,112 @@ class MainViewModel @JvmOverloads constructor(
                     snackbarToken = state.environmentProvision.snackbarToken + 1L
                 )
             )
+        }
+    }
+
+    fun requestResetEnvironment() {
+        val env = _uiState.value.environmentProvision
+        if (env.isProvisioning || env.isResetting) return
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    showResetConfirmDialog = true
+                )
+            )
+        }
+    }
+
+    fun dismissResetEnvironmentDialog() {
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    showResetConfirmDialog = false
+                )
+            )
+        }
+    }
+
+    fun resetEnvironment() {
+        val env = _uiState.value.environmentProvision
+        if (env.isResetting) return
+        provisionJob?.cancel()
+        provisionJob = null
+        if (_uiState.value.gameRuntime.phase == GameLaunchPhase.RUNNING ||
+            _uiState.value.gameRuntime.phase == GameLaunchPhase.PREPARING
+        ) {
+            stopGame()
+        }
+
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+        if (storagePaths == null) {
+            val msg = "无法重置运行环境：存储路径未初始化"
+            _uiState.update { state ->
+                state.copy(
+                    environmentProvision = state.environmentProvision.copy(
+                        showResetConfirmDialog = false,
+                        isResetting = false,
+                        errorMessage = msg,
+                        snackbarMessage = msg,
+                        snackbarToken = state.environmentProvision.snackbarToken + 1L
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    showResetConfirmDialog = false,
+                    isProvisioning = false,
+                    isResetting = true,
+                    currentStageLabel = "正在清理运行环境目录...",
+                    progressPercent = 0,
+                    errorMessage = null
+                )
+            )
+        }
+
+        workerScope.launch {
+            val result = try {
+                EnvironmentManager.resetEnvironment(
+                    pathProvider = storagePaths,
+                    ioDispatcher = ioDispatcher
+                )
+            } catch (t: Throwable) {
+                AppLogger.e("AICL_VM", "Unexpected error resetting runtime environment", t)
+                EnvironmentResetResult(
+                    success = false,
+                    clearedDirectories = emptyList(),
+                    failedDirectories = listOf("runtime"),
+                    message = "重置运行环境异常：${t.message ?: t.javaClass.simpleName}"
+                )
+            }
+
+            val resetComponents = listOf(
+                ComponentReadinessSnapshot(RuntimeComponentId.AICP, ComponentReadinessState.UNINITIALIZED, "未初始化"),
+                ComponentReadinessSnapshot(RuntimeComponentId.WINE, ComponentReadinessState.UNINITIALIZED, "未初始化"),
+                ComponentReadinessSnapshot(RuntimeComponentId.DXVK, ComponentReadinessState.UNINITIALIZED, "未初始化")
+            )
+            _uiState.update { state ->
+                state.copy(
+                    environmentProvision = state.environmentProvision.copy(
+                        overallState = OverallEnvironmentState.UNINITIALIZED,
+                        components = resetComponents,
+                        isProvisioning = false,
+                        isResetting = false,
+                        showResetConfirmDialog = false,
+                        currentStageLabel = "",
+                        progressPercent = 0,
+                        errorMessage = if (result.success) null else result.message,
+                        pendingConfirmAction = null,
+                        missingComponentNames = emptyList(),
+                        snackbarMessage = result.message,
+                        snackbarToken = state.environmentProvision.snackbarToken + 1L
+                    )
+                )
+            }
         }
     }
 
@@ -2242,7 +2420,194 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun openSecondaryRoute(route: SecondaryRoute) {
+        _uiState.update { it.copy(secondaryRoute = route) }
+        if (route == SecondaryRoute.SETTINGS) {
+            refreshCacheSize()
+        }
+    }
+
+    fun closeSecondaryRoute() {
+        _uiState.update { it.copy(secondaryRoute = null) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        activeSettingsManager.setThemeMode(mode)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        activeSettingsManager.setLanguage(language)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setDeveloperOptionsEnabled(enabled: Boolean) {
+        activeSettingsManager.setDeveloperOptionsEnabled(enabled)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setAutoScrollLogs(enabled: Boolean) {
+        activeSettingsManager.setAutoScrollLogs(enabled)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setShowDxvkHud(enabled: Boolean) {
+        activeSettingsManager.setShowDxvkHud(enabled)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setEnableAudioDriver(enabled: Boolean) {
+        activeSettingsManager.setEnableAudioDriver(enabled)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun setEnableNoExecHack(enabled: Boolean) {
+        activeSettingsManager.setEnableNoExecHack(enabled)
+        _settings.value = activeSettingsManager.current
+    }
+
+    fun putEnvVar(key: String, value: String): EnvVarValidationResult {
+        val result = activeSettingsManager.putEnvVar(key, value)
+        if (result is EnvVarValidationResult.Valid) {
+            _settings.value = activeSettingsManager.current
+        }
+        return result
+    }
+
+    fun removeEnvVar(key: String): EnvVarValidationResult {
+        val result = activeSettingsManager.removeEnvVar(key)
+        if (result is EnvVarValidationResult.Valid) {
+            _settings.value = activeSettingsManager.current
+        }
+        return result
+    }
+
+    fun restoreDefaultEnvVars(confirmMessage: String) {
+        activeSettingsManager.restoreDefaultEnvVars()
+        _settings.value = activeSettingsManager.current
+        publishEnvSnackbar(confirmMessage)
+    }
+
+    fun rebuildWinePrefix() {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+            ?: return
+        workerScope.launch {
+            val res = EnvironmentManager.resetWinePrefixOnly(storagePaths, ioDispatcher)
+            publishEnvSnackbar(res.message)
+        }
+    }
+
+    fun refreshCacheSize() {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+            ?: return
+        workerScope.launch {
+            val bytes = EnvironmentManager.calculateCacheSizeBytes(storagePaths, ioDispatcher)
+            _uiState.update { it.copy(cacheSizeBytes = bytes) }
+        }
+    }
+
+    fun clearAppCache(onDoneMessage: (Long) -> String) {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+            ?: return
+        workerScope.launch {
+            val freed = EnvironmentManager.clearCacheDir(storagePaths, ioDispatcher)
+            val remaining = EnvironmentManager.calculateCacheSizeBytes(storagePaths, ioDispatcher)
+            _uiState.update { it.copy(cacheSizeBytes = remaining) }
+            publishEnvSnackbar(onDoneMessage(freed))
+        }
+    }
+
+    fun clearOldLogs(doneMessage: String) {
+        clearRuntimeLogs()
+        publishEnvSnackbar(doneMessage)
+    }
+
+    fun exportLogsToFile(onResult: (Boolean, String) -> Unit) {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+        if (storagePaths == null) {
+            onResult(false, "Storage unavailable")
+            return
+        }
+        val snapshot = _uiState.value.gameRuntime.logs
+        workerScope.launch {
+            try {
+                val logDir = File(storagePaths.filesRoot, "logs").apply { mkdirs() }
+                val outFile = File(logDir, "aicl_runtime_${System.currentTimeMillis()}.log")
+                outFile.writeText(snapshot.joinToString("\n"), Charsets.UTF_8)
+                onResult(true, outFile.absolutePath)
+            } catch (t: Throwable) {
+                AppLogger.e("AICL_LOG", "Failed exporting runtime logs", t)
+                onResult(false, t.message ?: t.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun refreshVersionOverview() {
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+        workerScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    versionOverview = state.versionOverview.copy(
+                        isChecking = true,
+                        checkProgressPercent = 35
+                    )
+                )
+            }
+            val manifest = RuntimeDepsManifestRepository.load(storagePaths?.depsManifestFile)
+            val detectedGameVer = try {
+                storagePaths?.gamesDir?.listFiles { f -> f.isDirectory }
+                    ?.firstOrNull()
+                    ?.name
+                    ?.substringBefore('-')
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "未安装"
+            } catch (t: Throwable) {
+                AppLogger.w("AICL_VER", "Failed probing installed game version", t)
+                "未安装"
+            }
+            val cloudAicp = manifest.aicp.version.ifBlank { "latest" }
+            val localAicp = appContext?.let { ctx ->
+                runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0)?.versionName }.getOrNull()
+            }?.takeIf { it.isNotBlank() } ?: "0.1.3j"
+            val updState = _uiState.value.aboutPage.updateState
+            val hasUpdate = updState.phase == UpdateCheckPhase.UPDATE_AVAILABLE
+            val cloudTag = updState.latestVersionLabel?.takeIf { it.isNotBlank() } ?: cloudAicp
+            _uiState.update { state ->
+                state.copy(
+                    versionOverview = state.versionOverview.copy(
+                        gameVersion = detectedGameVer,
+                        wineVersion = manifest.wine.version,
+                        dxvkVersion = manifest.dxvk.version,
+                        fexVersion = "ARM64EC / FEX-2611.1",
+                        modFrameworkVersion = "AICP",
+                        localAicpVersion = localAicp,
+                        cloudAicpVersion = cloudTag,
+                        hasAicpUpdate = hasUpdate,
+                        isChecking = false,
+                        checkProgressPercent = 100
+                    )
+                )
+            }
+        }
+    }
+
+    private fun publishEnvSnackbar(message: String) {
+        _uiState.update { state ->
+            state.copy(
+                environmentProvision = state.environmentProvision.copy(
+                    snackbarMessage = message,
+                    snackbarToken = state.environmentProvision.snackbarToken + 1L
+                )
+            )
+        }
+    }
+
     companion object {
-        private const val MAX_RUNTIME_LOG_LINES = 500
+        private const val MAX_RUNTIME_LOG_LINES = 3000
     }
 }

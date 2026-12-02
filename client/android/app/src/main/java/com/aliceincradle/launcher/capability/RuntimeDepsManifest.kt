@@ -36,7 +36,8 @@ data class RuntimeDepsManifest(
     val schemaVersion: Int,
     val aicp: DependencyAssetSpec,
     val wine: DependencyAssetSpec,
-    val dxvk: DependencyAssetSpec
+    val dxvk: DependencyAssetSpec,
+    val miniLibs: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultMiniLibsSpec()
 )
 
 /**
@@ -88,7 +89,22 @@ object RuntimeDepsManifestRepository {
             expectedSha256 = "17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692",
             sizeBytes = 18662088L,
             extractAllowList = listOf("d3d11.dll", "dxgi.dll")
-        )
+        ),
+        miniLibs = defaultMiniLibsSpec()
+    )
+
+    fun defaultMiniLibsSpec(): DependencyAssetSpec = DependencyAssetSpec(
+        id = "mini-libs",
+        displayName = "PRoot 运行时共享库 (mini-libs)",
+        version = "r8h3-hangover-11.16",
+        archiveName = "mini-libs.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
+        mirrorUrls = listOf(
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz"
+        ),
+        expectedSha256 = "4f3f28743c42999a20fce341296c73d3c8862a4d6d9f620f7cc9540c49e12442",
+        sizeBytes = 5110888L
     )
 
     fun load(overrideFile: File?): RuntimeDepsManifest {
@@ -119,7 +135,8 @@ object RuntimeDepsManifestRepository {
                 schemaVersion = schemaVersion,
                 aicp = mergeSpec(byId["aicp"], fallback.aicp),
                 wine = mergeSpec(byId["wine"], fallback.wine),
-                dxvk = mergeSpec(byId["dxvk"], fallback.dxvk)
+                dxvk = mergeSpec(byId["dxvk"], fallback.dxvk),
+                miniLibs = mergeSpec(byId["mini-libs"], fallback.miniLibs)
             )
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Failed parsing deps manifest JSON; using defaults", t)

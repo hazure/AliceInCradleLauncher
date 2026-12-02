@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,11 +16,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,35 +42,64 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.aliceincradle.launcher.R
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.CaptureCallbacks
 import com.aliceincradle.launcher.capability.CaptureEngineProvider
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
+import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.OverallEnvironmentState
+import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
-    val uiState by viewModel.uiState.collectAsState()
-    val acquisitionState by viewModel.acquisitionState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val acquisitionState by viewModel.acquisitionState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(
+        initialPage = uiState.selectedTab.ordinal,
+        pageCount = { MainTab.entries.size }
+    )
+
+    val noBrowserText = stringResource(R.string.toast_no_browser)
+    val restoreDefaultsMsg = stringResource(R.string.env_defaults_restored)
+    val oldLogsClearedMsg = stringResource(R.string.settings_old_logs_cleared)
+    val logClearedMsg = stringResource(R.string.log_cleared_ok)
+
+    LaunchedEffect(uiState.selectedTab) {
+        if (pagerState.currentPage != uiState.selectedTab.ordinal) {
+            pagerState.scrollToPage(uiState.selectedTab.ordinal)
+        }
+    }
+
+    LaunchedEffect(pagerState.settledPage) {
+        val swipedTab = MainTab.entries.getOrNull(pagerState.settledPage)
+        if (swipedTab != null && swipedTab != uiState.selectedTab) {
+            viewModel.selectTab(swipedTab)
+        }
+    }
 
     LaunchedEffect(uiState.aicpPatch.snackbarToken) {
         val message = uiState.aicpPatch.snackbarMessage
@@ -92,8 +125,15 @@ fun MainScreen(viewModel: MainViewModel) {
         }
     }
 
-    BackHandler(enabled = uiState.selectedTab == MainTab.MORE && uiState.moreDestination != MoreDestination.MENU) {
-        viewModel.navigateBackInMore()
+    BackHandler(
+        enabled = uiState.secondaryRoute != null ||
+            (uiState.selectedTab == MainTab.MORE && uiState.moreDestination != MoreDestination.MENU)
+    ) {
+        if (uiState.secondaryRoute != null) {
+            viewModel.closeSecondaryRoute()
+        } else {
+            viewModel.navigateBackInMore()
+        }
     }
 
     LaunchedEffect(acquisitionState.pendingExternalUrl, acquisitionState.noticeToken) {
@@ -104,10 +144,76 @@ fun MainScreen(viewModel: MainViewModel) {
                 context.startActivity(intent)
             }.onFailure { err ->
                 AppLogger.w("AICL_UI", "Failed opening netdisk/external URL", err, "url" to externalUrl)
-                Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, noBrowserText, Toast.LENGTH_SHORT).show()
             }
             viewModel.consumePendingExternalUrl()
         }
+    }
+
+    val openBrowser: (String) -> Unit = { url ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+        }.onFailure { err ->
+            AppLogger.w("AICL_UI", "Failed opening external URL", err, "url" to url)
+            Toast.makeText(context, noBrowserText, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val triggerManualUpdateCheck: () -> Unit = {
+        val pkgInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val verName = pkgInfo?.versionName ?: uiState.versionOverview.localAicpVersion
+        val verCode = pkgInfo?.longVersionCode ?: 1L
+        viewModel.checkForUpdates(verName, verCode)
+    }
+
+    val activeSecondary = uiState.secondaryRoute
+    if (activeSecondary != null) {
+        when (activeSecondary) {
+            SecondaryRoute.ENV_CONFIG -> EnvConfigScreen(
+                settings = settings,
+                onBack = { viewModel.closeSecondaryRoute() },
+                onPutEnvVar = { k, v -> viewModel.putEnvVar(k, v) },
+                onRemoveEnvVar = { k -> viewModel.removeEnvVar(k) },
+                onRestoreDefaults = { viewModel.restoreDefaultEnvVars(restoreDefaultsMsg) },
+                onToggleDxvkHud = { viewModel.setShowDxvkHud(it) },
+                onToggleAudioDriver = { viewModel.setEnableAudioDriver(it) },
+                onToggleNoExecHack = { viewModel.setEnableNoExecHack(it) },
+                onRebuildWinePrefix = { viewModel.rebuildWinePrefix() },
+                onFullResetEnvironment = { viewModel.resetEnvironment() }
+            )
+
+            SecondaryRoute.SETTINGS -> SettingsScreen(
+                settings = settings,
+                cacheSizeBytes = uiState.cacheSizeBytes,
+                onBack = { viewModel.closeSecondaryRoute() },
+                onSelectTheme = { viewModel.setThemeMode(it) },
+                onSelectLanguage = { viewModel.setLanguage(it) },
+                onClearCache = {
+                    viewModel.clearAppCache { freed ->
+                        context.getString(R.string.settings_cache_cleared, formatFileSize(freed))
+                    }
+                },
+                onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
+                onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
+                onRunWineProbe = {
+                    viewModel.closeSecondaryRoute()
+                    viewModel.selectTab(MainTab.LOG)
+                    viewModel.runWineProbe()
+                }
+            )
+
+            SecondaryRoute.ABOUT -> AboutScreen(
+                aboutState = uiState.aboutPage,
+                versionOverview = uiState.versionOverview,
+                onBack = { viewModel.closeSecondaryRoute() },
+                onCheckUpdate = triggerManualUpdateCheck,
+                onOpenUrl = openBrowser
+            )
+        }
+        return
     }
 
     Scaffold(
@@ -118,13 +224,20 @@ fun MainScreen(viewModel: MainViewModel) {
                     val icon = when (tab) {
                         MainTab.HOME -> Icons.Filled.Home
                         MainTab.DOWNLOAD -> Icons.Filled.Download
+                        MainTab.LOG -> Icons.Filled.Terminal
                         MainTab.MORE -> Icons.Rounded.MoreHoriz
+                    }
+                    val labelText = when (tab) {
+                        MainTab.HOME -> stringResource(R.string.tab_home)
+                        MainTab.DOWNLOAD -> stringResource(R.string.tab_download)
+                        MainTab.LOG -> stringResource(R.string.tab_log)
+                        MainTab.MORE -> stringResource(R.string.tab_more)
                     }
                     NavigationBarItem(
                         selected = uiState.selectedTab == tab,
                         onClick = { viewModel.selectTab(tab) },
-                        icon = { Icon(imageVector = icon, contentDescription = tab.label) },
-                        label = { Text(text = tab.label) }
+                        icon = { Icon(imageVector = icon, contentDescription = labelText) },
+                        label = { Text(text = labelText) }
                     )
                 }
             }
@@ -134,74 +247,112 @@ fun MainScreen(viewModel: MainViewModel) {
             .fillMaxSize()
             .padding(innerPadding)
 
-        when (uiState.selectedTab) {
-            MainTab.HOME -> Box(
-                modifier = contentModifier.testTag("home_empty_container"),
-                contentAlignment = Alignment.Center
-            ) {
-                AicpPatchPanel(
-                    state = uiState.aicpPatch,
-                    runtimeState = uiState.gameRuntime,
+        HorizontalPager(
+            state = pagerState,
+            modifier = contentModifier
+        ) { pageIndex ->
+            when (MainTab.entries[pageIndex]) {
+                MainTab.HOME -> HomeScreen(
+                    versionOverview = uiState.versionOverview,
                     envState = uiState.environmentProvision,
-                    modRegistryState = uiState.modRegistry,
-                    onApplyPatch = { viewModel.applyAicpPatch() },
-                    onApplyPatchEntry = { entry -> viewModel.applyPatchEntry(entry) },
-                    onSyncCloudMods = { viewModel.syncCloudMods() },
+                    runtimeState = uiState.gameRuntime,
+                    onRefreshVersions = {
+                        viewModel.refreshVersionOverview()
+                        viewModel.refreshEnvironmentReadiness()
+                    },
+                    onOpenEnvConfig = { viewModel.openSecondaryRoute(SecondaryRoute.ENV_CONFIG) },
+                    onRetryEnvironment = { viewModel.requestEnvironmentInitialization() },
+                    onOpenFileManager = { viewModel.selectTab(MainTab.DOWNLOAD) },
                     onLaunchGame = { viewModel.launchGame() },
-                    onOpenRuntimeConsole = { viewModel.openRuntimeConsole() },
-                    onInitEnvironment = { viewModel.requestEnvironmentInitialization() },
-                    onCancelEnvironmentInit = { viewModel.cancelAutoProvision() }
+                    onApplyUpdate = { viewModel.applyAicpPatch() }
                 )
+
+                MainTab.DOWNLOAD -> DownloadScreen(
+                    state = uiState.downloadPage,
+                    onQueryChange = { viewModel.updateDownloadQuery(it) },
+                    onCategoryEnumSelect = { viewModel.selectCategoryFilter(it) },
+                    onChannelEnumSelect = { viewModel.selectChannelFilter(it) },
+                    onSourceTypeEnumSelect = { viewModel.selectSourceTypeFilter(it) },
+                    onOriginTypeEnumSelect = { viewModel.selectOriginTypeFilter(it) },
+                    onDownloadClick = { viewModel.triggerCatalogDownload(it) },
+                    onCancelDownload = { viewModel.cancelCatalogDownload(it) },
+                    onOpenDownloadedFile = { item -> viewModel.installOrRouteCatalogItem(item.id) },
+                    onOpenExternalUrl = openBrowser,
+                    onOpenCienFallback = { openBrowser(DownloadQueueManager.CIEN_FALLBACK_URL) },
+                    onRefreshCatalog = { viewModel.refreshDownloadCatalog() },
+                    onDetailClick = { viewModel.openCatalogItemDetail(it) },
+                    onDismissDetail = { viewModel.dismissCatalogItemDetail() },
+                    onOpenManualShortCode = { viewModel.openManualShortCodeDialog() },
+                    onUninstallClick = { viewModel.requestUninstall(it) },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                MainTab.LOG -> LogScreen(
+                    rawLogs = uiState.gameRuntime.logs,
+                    autoScrollEnabled = settings.autoScrollLogs,
+                    onToggleAutoScroll = { viewModel.setAutoScrollLogs(it) },
+                    onExportLogs = {
+                        viewModel.exportLogsToFile { ok, detail ->
+                            val msg = if (ok) {
+                                context.getString(R.string.log_exported_ok, detail)
+                            } else {
+                                context.getString(R.string.log_exported_fail, detail)
+                            }
+                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    },
+                    onClearLogs = {
+                        viewModel.clearRuntimeLogs()
+                        coroutineScope.launch { snackbarHostState.showSnackbar(logClearedMsg) }
+                    },
+                    onOpenSettings = { viewModel.openSecondaryRoute(SecondaryRoute.SETTINGS) }
+                )
+
+                MainTab.MORE -> when (uiState.moreDestination) {
+                    MoreDestination.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        cacheSizeBytes = uiState.cacheSizeBytes,
+                        onBack = { viewModel.navigateBackInMore() },
+                        onSelectTheme = { viewModel.setThemeMode(it) },
+                        onSelectLanguage = { viewModel.setLanguage(it) },
+                        onClearCache = {
+                            viewModel.clearAppCache { freed ->
+                                context.getString(R.string.settings_cache_cleared, formatFileSize(freed))
+                            }
+                        },
+                        onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
+                        onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
+                        onRunWineProbe = {
+                            viewModel.navigateBackInMore()
+                            viewModel.selectTab(MainTab.LOG)
+                            viewModel.runWineProbe()
+                        }
+                    )
+
+                    MoreDestination.ABOUT -> AboutScreen(
+                        aboutState = uiState.aboutPage,
+                        versionOverview = uiState.versionOverview,
+                        onBack = { viewModel.navigateBackInMore() },
+                        onCheckUpdate = triggerManualUpdateCheck,
+                        onOpenUrl = openBrowser
+                    )
+
+                    MoreDestination.MENU -> MoreScreen(
+                        destination = MoreDestination.MENU,
+                        aboutState = uiState.aboutPage,
+                        onNavigate = { dest ->
+                            viewModel.openMoreDestination(dest)
+                            if (dest == MoreDestination.SETTINGS) {
+                                viewModel.refreshCacheSize()
+                            }
+                        },
+                        onBack = { viewModel.navigateBackInMore() },
+                        onSelectUpdateChannel = { viewModel.selectUpdateChannel(it) },
+                        onCheckUpdate = { verName, verCode -> viewModel.checkForUpdates(verName, verCode) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
-
-            MainTab.DOWNLOAD -> DownloadScreen(
-                state = uiState.downloadPage,
-                onQueryChange = { viewModel.updateDownloadQuery(it) },
-                onCategoryEnumSelect = { viewModel.selectCategoryFilter(it) },
-                onChannelEnumSelect = { viewModel.selectChannelFilter(it) },
-                onSourceTypeEnumSelect = { viewModel.selectSourceTypeFilter(it) },
-                onOriginTypeEnumSelect = { viewModel.selectOriginTypeFilter(it) },
-                onDownloadClick = { viewModel.triggerCatalogDownload(it) },
-                onCancelDownload = { viewModel.cancelCatalogDownload(it) },
-                onOpenDownloadedFile = { item -> viewModel.installOrRouteCatalogItem(item.id) },
-                onOpenExternalUrl = { externalUrl ->
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
-                        context.startActivity(intent)
-                    }.onFailure { err ->
-                        AppLogger.w("AICL_UI", "Failed opening external URL", err, "url" to externalUrl)
-                        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onOpenCienFallback = {
-                    runCatching {
-                        val intent = Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse(DownloadQueueManager.CIEN_FALLBACK_URL)
-                        )
-                        context.startActivity(intent)
-                    }.onFailure { err ->
-                        AppLogger.w("AICL_UI", "Failed opening Cien fallback", err)
-                        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onRefreshCatalog = { viewModel.refreshDownloadCatalog() },
-                onDetailClick = { viewModel.openCatalogItemDetail(it) },
-                onDismissDetail = { viewModel.dismissCatalogItemDetail() },
-                onOpenManualShortCode = { viewModel.openManualShortCodeDialog() },
-                onUninstallClick = { viewModel.requestUninstall(it) },
-                modifier = contentModifier
-            )
-
-            MainTab.MORE -> MoreScreen(
-                destination = uiState.moreDestination,
-                aboutState = uiState.aboutPage,
-                onNavigate = { viewModel.openMoreDestination(it) },
-                onBack = { viewModel.navigateBackInMore() },
-                onSelectUpdateChannel = { viewModel.selectUpdateChannel(it) },
-                onCheckUpdate = { verName, verCode -> viewModel.checkForUpdates(verName, verCode) },
-                modifier = contentModifier
-            )
         }
     }
 
@@ -209,7 +360,7 @@ fun MainScreen(viewModel: MainViewModel) {
         var useExternalRelayFallback by remember(uiState.downloadPage.pendingCaptureItemId) {
             mutableStateOf(false)
         }
-        val captureStatuses by AppCapabilities.registry.statuses.collectAsState()
+        val captureStatuses by AppCapabilities.registry.statuses.collectAsStateWithLifecycle()
         val captureProvider = remember(captureStatuses) {
             AppCapabilities.registry.resolve(CapabilityType.CAPTURE_ENGINE) as? CaptureEngineProvider
         }
@@ -294,6 +445,13 @@ fun MainScreen(viewModel: MainViewModel) {
             onDismiss = { viewModel.dismissAutoProvisionDialog() }
         )
     }
+
+    if (uiState.environmentProvision.showResetConfirmDialog) {
+        EnvironmentResetConfirmDialog(
+            onConfirm = { viewModel.resetEnvironment() },
+            onDismiss = { viewModel.dismissResetEnvironmentDialog() }
+        )
+    }
 }
 
 @Composable
@@ -308,11 +466,13 @@ private fun AicpPatchPanel(
     onLaunchGame: () -> Unit,
     onOpenRuntimeConsole: () -> Unit,
     onInitEnvironment: () -> Unit,
-    onCancelEnvironmentInit: () -> Unit
+    onCancelEnvironmentInit: () -> Unit,
+    onResetEnvironment: () -> Unit,
+    onRunWineProbe: () -> Unit
 ) {
     val isGameActive = runtimeState.phase == GameLaunchPhase.PREPARING ||
         runtimeState.phase == GameLaunchPhase.RUNNING
-    val isBusy = state.phase == AicpPatchPhase.RUNNING || envState.isProvisioning
+    val isBusy = state.phase == AicpPatchPhase.RUNNING || envState.isProvisioning || envState.isResetting
 
     Column(
         modifier = Modifier
@@ -343,6 +503,8 @@ private fun AicpPatchPanel(
                     Text(
                         text = "运行环境：${envState.overallState.label}",
                         style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        softWrap = false,
                         color = when (envState.overallState) {
                             OverallEnvironmentState.READY -> MaterialTheme.colorScheme.primary
                             OverallEnvironmentState.FAILED -> MaterialTheme.colorScheme.error
@@ -350,7 +512,7 @@ private fun AicpPatchPanel(
                         },
                         modifier = Modifier.testTag("env_overall_status_text")
                     )
-                    if (!envState.isProvisioning && envState.overallState != OverallEnvironmentState.READY) {
+                    if (!envState.isProvisioning && !envState.isResetting && envState.overallState != OverallEnvironmentState.READY) {
                         TextButton(
                             onClick = onInitEnvironment,
                             modifier = Modifier.testTag("env_init_button")
@@ -360,7 +522,9 @@ private fun AicpPatchPanel(
                                     "重试初始化"
                                 } else {
                                     "初始化运行环境"
-                                }
+                                },
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     } else if (envState.isProvisioning) {
@@ -368,7 +532,7 @@ private fun AicpPatchPanel(
                             onClick = onCancelEnvironmentInit,
                             modifier = Modifier.testTag("env_provision_cancel_button")
                         ) {
-                            Text(text = "取消")
+                            Text(text = "取消", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -381,6 +545,38 @@ private fun AicpPatchPanel(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (!envState.isProvisioning) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onRunWineProbe,
+                            enabled = !isBusy && !isGameActive,
+                            modifier = Modifier.testTag("env_wine_probe_button")
+                        ) {
+                            Text(
+                                text = "Wine 探针(cmd)",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        TextButton(
+                            onClick = onResetEnvironment,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("env_reset_button")
+                        ) {
+                            Text(
+                                text = if (envState.isResetting) "重置中..." else "重置运行环境",
+                                maxLines = 1,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
 
                 if (envState.isProvisioning) {
                     LinearProgressIndicator(
@@ -548,6 +744,39 @@ private fun AicpPatchPanel(
             }
         }
     }
+}
+
+@Composable
+private fun EnvironmentResetConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = "确认重置运行环境？") },
+        text = {
+            Text(
+                text = "将安全清理 Wine 运行时、WinePrefix 容器与 mini-libs 共享库（不会删除已下载的游戏本体与压缩包），清理完成后环境状态将重置为「未初始化」，可随时重新初始化。",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("env_reset_confirm_button")
+            ) {
+                Text(text = "确认重置")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("env_reset_cancel_button")
+            ) {
+                Text(text = "取消")
+            }
+        }
+    )
 }
 
 @Composable

@@ -128,7 +128,7 @@ class FexWineRuntimeTest {
             assertTrue(builtSkipped.warnings.isNotEmpty())
             assertEquals(winePrefix.canonicalPath, builtSkipped.env["WINEPREFIX"])
             assertEquals("1", builtSkipped.env["FEX_X87REDUCEDPRECISION"])
-            assertEquals("d3d11,dxgi=n,b", builtSkipped.env["WINEDLLOVERRIDES"])
+            assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", builtSkipped.env["WINEDLLOVERRIDES"])
             assertTrue(builtSkipped.env["PATH"]!!.startsWith(wineBin.parentFile!!.canonicalPath))
             assertTrue(builtSkipped.env["LD_LIBRARY_PATH"]!!.contains(wineLib.canonicalPath))
 
@@ -328,7 +328,7 @@ class FexWineRuntimeTest {
             assertEquals(stubExe.canonicalPath, capturedCmd[1])
             assertFalse(capturedEnv.containsKey("FEX_ROOTFS"))
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("d3d11,dxgi=n,b", capturedEnv["WINEDLLOVERRIDES"])
+            assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertEquals(paths.winePrefixDir.canonicalPath, capturedEnv["WINEPREFIX"])
             assertTrue(File(paths.winePrefixDir, "drive_c/windows/system32/d3d11.dll").isFile)
             assertTrue(File(paths.winePrefixDir, "drive_c/windows/system32/dxgi.dll").isFile)

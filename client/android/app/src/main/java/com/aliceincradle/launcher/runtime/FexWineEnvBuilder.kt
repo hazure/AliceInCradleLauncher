@@ -1,9 +1,12 @@
 package com.aliceincradle.launcher.runtime
 
 import com.aliceincradle.launcher.capability.ProotExecutables
+import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import org.json.JSONArray
@@ -33,7 +36,10 @@ data class FexWineRuntimeConfig(
     val targetExecutableCandidates: List<String> = DEFAULT_TARGET_EXECUTABLES,
     val fexRootFsOverride: String? = null,
     val missingFexRootFsPolicy: MissingFexRootFsPolicy = MissingFexRootFsPolicy.SKIP_AND_WARN,
+    val fexTsoEnabled: String = DEFAULT_FEX_TSO_ENABLED,
     val fexX87ReducedPrecision: String = DEFAULT_FEX_X87_REDUCED_PRECISION,
+    val wineDebug: String = DEFAULT_WINE_DEBUG,
+    val dxvkHud: String = DEFAULT_DXVK_HUD,
     val wineDllOverrides: String = DEFAULT_WINE_DLL_OVERRIDES,
     val dxvkDllNames: List<String> = DEFAULT_DXVK_DLLS,
     val requireDxvk: Boolean = false,
@@ -41,8 +47,11 @@ data class FexWineRuntimeConfig(
 ) {
     companion object {
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
+        const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DLL_OVERRIDES = "d3d11,dxgi=n,b"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all"
+        const val DEFAULT_DXVK_HUD = "fps"
+        const val DEFAULT_WINE_DLL_OVERRIDES = "d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d"
         val DEFAULT_DXVK_DLLS = listOf("d3d11.dll", "dxgi.dll")
         private const val TAG = "AICL_RUNTIME_CFG"
 
@@ -74,10 +83,19 @@ data class FexWineRuntimeConfig(
                     targetExecutableCandidates = targets,
                     fexRootFsOverride = obj.optString("fexRootfs", "").trim().takeIf { it.isNotEmpty() },
                     missingFexRootFsPolicy = policy,
+                    fexTsoEnabled = obj.optString("fexTsoEnabled", DEFAULT_FEX_TSO_ENABLED)
+                        .trim()
+                        .ifEmpty { DEFAULT_FEX_TSO_ENABLED },
                     fexX87ReducedPrecision = obj.optString(
                         "fexX87ReducedPrecision",
                         DEFAULT_FEX_X87_REDUCED_PRECISION
                     ).trim().ifEmpty { DEFAULT_FEX_X87_REDUCED_PRECISION },
+                    wineDebug = obj.optString("wineDebug", DEFAULT_WINE_DEBUG)
+                        .trim()
+                        .ifEmpty { DEFAULT_WINE_DEBUG },
+                    dxvkHud = obj.optString("dxvkHud", DEFAULT_DXVK_HUD)
+                        .trim()
+                        .ifEmpty { DEFAULT_DXVK_HUD },
                     wineDllOverrides = obj.optString("wineDllOverrides", DEFAULT_WINE_DLL_OVERRIDES)
                         .trim()
                         .ifEmpty { DEFAULT_WINE_DLL_OVERRIDES },
@@ -103,18 +121,129 @@ data class FexWineRuntimeConfig(
     }
 }
 
+data class ProotBindMapping(
+    val relativeSource: String,
+    val guestTarget: String,
+    val category: String = "core"
+)
+
+data class MiniLibsManifest(
+    val schemaVersion: Int = 1,
+    val archiveAssetPath: String = StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH,
+    val archiveSha256: String = "",
+    val guestMiniLibsDir: String = ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR,
+    val guestLibBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS
+) {
+    companion object {
+        private const val TAG = "AICL_MINI_LIBS_MANIFEST"
+
+        fun load(
+            overrideFile: File?,
+            assetOpener: ((String) -> InputStream?)? = null
+        ): MiniLibsManifest {
+            if (overrideFile != null && overrideFile.isFile) {
+                parseOrNull(overrideFile.readText(StandardCharsets.UTF_8))?.let { return it }
+            }
+            val bundledJson = kotlin.runCatching {
+                assetOpener?.invoke(StoragePathProvider.MINI_LIBS_ASSET_MANIFEST_PATH)?.use { stream ->
+                    stream.readBytes().toString(StandardCharsets.UTF_8)
+                }
+            }.getOrNull()
+            if (!bundledJson.isNullOrBlank()) {
+                parseOrNull(bundledJson)?.let { return it }
+            }
+            return MiniLibsManifest()
+        }
+
+        fun parseOrNull(rawJson: String): MiniLibsManifest? = try {
+            val root = JSONObject(rawJson)
+            val mappingsArray = root.optJSONArray("guestLibBindMappings")
+            val mappings = mutableListOf<ProotBindMapping>()
+            if (mappingsArray != null) {
+                for (i in 0 until mappingsArray.length()) {
+                    val item = mappingsArray.optJSONObject(i) ?: continue
+                    val rel = item.optString("relativeSource", "").trim()
+                    val guest = item.optString("guestTarget", "").trim()
+                    val category = item.optString("category", "core").trim().ifEmpty { "core" }
+                    if (rel.isNotEmpty() && guest.startsWith("/")) {
+                        mappings += ProotBindMapping(
+                            relativeSource = rel,
+                            guestTarget = guest,
+                            category = category
+                        )
+                    }
+                }
+            }
+            MiniLibsManifest(
+                schemaVersion = root.optInt("schemaVersion", 1),
+                archiveAssetPath = root.optString("archiveAssetPath", StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH)
+                    .trim()
+                    .ifEmpty { StoragePathProvider.MINI_LIBS_ASSET_ARCHIVE_PATH },
+                archiveSha256 = root.optString("archiveSha256", "").trim(),
+                guestMiniLibsDir = root.optString("guestMiniLibsDir", ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR)
+                    .trim()
+                    .ifEmpty { ProotGuestLayoutConfig.DEFAULT_GUEST_MINI_LIBS_DIR },
+                guestLibBindMappings = mappings.ifEmpty { ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS }
+            )
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed parsing mini-libs manifest; falling back to defaults", t)
+            null
+        }
+    }
+}
+
 data class ProotGuestLayoutConfig(
     val guestRoot: String = "/",
     val guestWineBinPath: String = "/usr/bin/wine",
     val guestWine64BinPath: String = "/usr/bin/wine64",
+    val guestWineLoaderPath: String = "/wine/bin/wine",
     val guestWineserverBinPath: String = "/usr/bin/wineserver",
     val guestWineRootDir: String = "/wine",
+    val guestWineShareDir: String = "/usr/share/wine",
     val guestWinePrefixDir: String = "/root/.wine",
     val guestGameDir: String = "/game",
     val guestTmpDir: String = "/tmp",
     val guestHomeDir: String = "/root",
+    val guestMiniLibsDir: String = DEFAULT_GUEST_MINI_LIBS_DIR,
+    val guestDynamicLinkerPath: String = DEFAULT_GUEST_DYNAMIC_LINKER_PATH,
+    val guestLinkerLibraryPath: String = DEFAULT_GUEST_LINKER_LIBRARY_PATH,
+    val guestLibBindMappings: List<ProotBindMapping> = DEFAULT_LIB_BIND_MAPPINGS,
     val guestDefaultPath: String = "/usr/bin:/wine/bin:/bin:/system/bin"
-)
+) {
+    companion object {
+        const val DEFAULT_GUEST_MINI_LIBS_DIR = "/usr/lib/mini-libs"
+        const val DEFAULT_GUEST_DYNAMIC_LINKER_PATH = "/lib/ld-linux-aarch64.so.1"
+        const val DEFAULT_GUEST_LINKER_LIBRARY_PATH = "/usr/lib:/usr/lib/mini-libs:/wine/lib"
+
+        val DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS = listOf(
+            ProotBindMapping("lib/ld-linux-aarch64.so.1", "/lib/ld-linux-aarch64.so.1", "linker"),
+            ProotBindMapping("lib/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1", "linker"),
+            ProotBindMapping("lib/libc.so.6", "/lib/libc.so.6", "glibc"),
+            ProotBindMapping("lib/libc.so.6", "/usr/lib/libc.so.6", "glibc"),
+            ProotBindMapping("lib/libm.so.6", "/lib/libm.so.6", "glibc"),
+            ProotBindMapping("lib/libm.so.6", "/usr/lib/libm.so.6", "glibc"),
+            ProotBindMapping("lib/libdl.so.2", "/lib/libdl.so.2", "glibc"),
+            ProotBindMapping("lib/libdl.so.2", "/usr/lib/libdl.so.2", "glibc"),
+            ProotBindMapping("lib/libpthread.so.0", "/lib/libpthread.so.0", "glibc"),
+            ProotBindMapping("lib/libpthread.so.0", "/usr/lib/libpthread.so.0", "glibc"),
+            ProotBindMapping("lib/librt.so.1", "/lib/librt.so.1", "glibc"),
+            ProotBindMapping("lib/librt.so.1", "/usr/lib/librt.so.1", "glibc"),
+            ProotBindMapping("lib/libresolv.so.2", "/lib/libresolv.so.2", "glibc"),
+            ProotBindMapping("lib/libresolv.so.2", "/usr/lib/libresolv.so.2", "glibc"),
+            ProotBindMapping("lib/libgcc_s.so.1", "/lib/libgcc_s.so.1", "glibc"),
+            ProotBindMapping("lib/libgcc_s.so.1", "/usr/lib/libgcc_s.so.1", "glibc"),
+            ProotBindMapping("lib/libstdc++.so.6", "/lib/libstdc++.so.6", "glibc"),
+            ProotBindMapping("lib/libstdc++.so.6", "/usr/lib/libstdc++.so.6", "glibc")
+        )
+
+        val DEFAULT_LIB_BIND_MAPPINGS = DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + listOf(
+            ProotBindMapping(relativeSource = "lib", guestTarget = DEFAULT_GUEST_MINI_LIBS_DIR, category = "core"),
+            ProotBindMapping(relativeSource = "lib/libpulse.so.0", guestTarget = "/usr/lib/libpulse.so.0", category = "audio"),
+            ProotBindMapping(relativeSource = "lib/libasound.so.2", guestTarget = "/usr/lib/libasound.so.2", category = "audio"),
+            ProotBindMapping(relativeSource = "lib/pulseaudio", guestTarget = "/usr/lib/pulseaudio", category = "audio")
+        )
+    }
+}
 
 data class BuiltRuntimeEnv(
     val env: Map<String, String>,
@@ -144,16 +273,18 @@ object FexWineEnvBuilder {
         envOverrides: Map<String, String> = emptyMap(),
         prootExecutables: ProotExecutables? = null,
         prootTmpDir: File? = null,
-        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig()
+        miniLibsDir: File? = null,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+        settingsManager: SettingsManager? = SettingsManager.globalInstance
     ): BuiltRuntimeEnv {
         validateWritableIsolatedWinePrefix(winePrefixDir, gameRootDir)
 
         val useProot = prootExecutables != null && prootExecutables.isAvailable
         val warnings = mutableListOf<String>()
         val result = LinkedHashMap<String, String>()
-        // Preserve essential parent environment keys while dropping stale/empty FEX_ROOTFS.
+        // Preserve essential parent environment keys while dropping stale/empty FEX_ROOTFS and host LD_PRELOAD.
         for ((k, v) in baseEnv) {
-            if (k == "FEX_ROOTFS") continue
+            if (k == "FEX_ROOTFS" || k == "LD_PRELOAD") continue
             result[k] = v
         }
 
@@ -177,7 +308,7 @@ object FexWineEnvBuilder {
                 result["PROOT_LOADER_32"] = loader32.canonicalFile.absolutePath
             }
             result["WINEPREFIX"] = guestLayout.guestWinePrefixDir
-            result["WINELOADER"] = guestLayout.guestWineBinPath
+            result["WINELOADER"] = guestLayout.guestWineLoaderPath
             if (wineLayout.wineserverBinary != null) {
                 result["WINESERVER"] = guestLayout.guestWineserverBinPath
             }
@@ -188,7 +319,10 @@ object FexWineEnvBuilder {
                 result["WINESERVER"] = srv.canonicalFile.absolutePath
             }
         }
+        result["FEX_TSOENABLED"] = config.fexTsoEnabled
         result["FEX_X87REDUCEDPRECISION"] = config.fexX87ReducedPrecision
+        result["WINEDEBUG"] = config.wineDebug
+        result["DXVK_HUD"] = config.dxvkHud
         result["WINEDLLOVERRIDES"] = config.wineDllOverrides
 
         // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from proot guest view or host paths
@@ -206,7 +340,10 @@ object FexWineEnvBuilder {
         }
         val libDirs = buildList {
             if (useProot) {
+                add(guestLayout.guestMiniLibsDir)
                 add("${guestLayout.guestWineRootDir}/lib")
+                add("/lib")
+                add("/usr/lib")
                 if (File(wineLayout.runtimeRoot, "lib64").isDirectory) {
                     add("${guestLayout.guestWineRootDir}/lib64")
                 }
@@ -216,6 +353,14 @@ object FexWineEnvBuilder {
                 if (File(wineLayout.runtimeRoot, "usr/lib/aarch64-linux-gnu").isDirectory) {
                     add("${guestLayout.guestWineRootDir}/usr/lib/aarch64-linux-gnu")
                 }
+                if (miniLibsDir != null && File(miniLibsDir, "lib/pulseaudio").isDirectory) {
+                    add("${guestLayout.guestMiniLibsDir.trimEnd('/')}/pulseaudio")
+                    add("/usr/lib/pulseaudio")
+                }
+            }
+            if (miniLibsDir != null && miniLibsDir.isDirectory) {
+                File(miniLibsDir, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                File(miniLibsDir, "lib/pulseaudio").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             }
             wineLayout.libDir?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
             File(wineLayout.runtimeRoot, "lib").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
@@ -240,17 +385,30 @@ object FexWineEnvBuilder {
             result["WINEDLLPATH"] = prependPathList(dllDirs.joinToString(File.pathSeparator), result["WINEDLLPATH"])
         }
 
-        // 3. Apply soft-coded extraEnv & caller overrides (excluding FEX_ROOTFS which is validated next)
+        // 3. Apply soft-coded extraEnv, live SettingsManager overrides, & caller overrides
         for ((k, v) in config.extraEnv) {
-            if (k.isNotBlank() && k != "FEX_ROOTFS") {
+            if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD") {
                 result[k] = v
+            }
+        }
+        val liveSettings = settingsManager?.current
+        if (liveSettings != null) {
+            val effectiveSettingsEnv = liveSettings.toEffectiveEnvMap()
+            for ((k, v) in effectiveSettingsEnv) {
+                if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD" && k !in SettingsManager.PROTECTED_ENV_KEYS) {
+                    result[k] = v
+                }
+            }
+            if (!liveSettings.showDxvkHud && !effectiveSettingsEnv.containsKey("DXVK_HUD")) {
+                result.remove("DXVK_HUD")
             }
         }
         for ((k, v) in envOverrides) {
-            if (k.isNotBlank() && k != "FEX_ROOTFS") {
+            if (k.isNotBlank() && k != "FEX_ROOTFS" && k != "LD_PRELOAD") {
                 result[k] = v
             }
         }
+        result.remove("LD_PRELOAD")
 
         // 4. Strict FEX_ROOTFS existence & non-empty validation
         val explicitFexOverride = envOverrides["FEX_ROOTFS"]?.trim()?.takeIf { it.isNotEmpty() }

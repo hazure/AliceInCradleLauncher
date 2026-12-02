@@ -1,0 +1,480 @@
+{
+  "schemaVersion": 1,
+  "archiveAssetPath": "mini-libs/mini-libs.tar.gz",
+  "downloadUrl": "https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
+  "mirrors": [
+    "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz",
+    "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-arm64-hangover-11.16/mini-libs.tar.gz"
+  ],
+  "archiveSha256": "4f3f28743c42999a20fce341296c73d3c8862a4d6d9f620f7cc9540c49e12442",
+  "archiveSizeBytes": 5110888,
+  "guestMiniLibsDir": "/usr/lib/mini-libs",
+  "debianSources": [
+    {
+      "package": "libc6",
+      "version": "2.36-9+deb12u14",
+      "sha256": "01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4"
+    },
+    {
+      "package": "libgcc-s1",
+      "version": "12.2.0-14+deb12u1",
+      "sha256": "576926b283613db80168ddf76380a3bd877602778cf0d226caa7bfbfa71eacf3"
+    },
+    {
+      "package": "libstdc++6",
+      "version": "12.2.0-14+deb12u1",
+      "sha256": "26e138c677a985775331373828a6c286c551ff397cb735d00e2383cb273d1cb2"
+    }
+  ],
+  "guestLibBindMappings": [
+    {
+      "relativeSource": "lib/ld-linux-aarch64.so.1",
+      "guestTarget": "/lib/ld-linux-aarch64.so.1",
+      "category": "linker"
+    },
+    {
+      "relativeSource": "lib/ld-linux-aarch64.so.1",
+      "guestTarget": "/usr/lib/ld-linux-aarch64.so.1",
+      "category": "linker"
+    },
+    {
+      "relativeSource": "lib/libc.so.6",
+      "guestTarget": "/lib/libc.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libc.so.6",
+      "guestTarget": "/usr/lib/libc.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libm.so.6",
+      "guestTarget": "/lib/libm.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libm.so.6",
+      "guestTarget": "/usr/lib/libm.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libdl.so.2",
+      "guestTarget": "/lib/libdl.so.2",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libdl.so.2",
+      "guestTarget": "/usr/lib/libdl.so.2",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libpthread.so.0",
+      "guestTarget": "/lib/libpthread.so.0",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libpthread.so.0",
+      "guestTarget": "/usr/lib/libpthread.so.0",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/librt.so.1",
+      "guestTarget": "/lib/librt.so.1",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/librt.so.1",
+      "guestTarget": "/usr/lib/librt.so.1",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libresolv.so.2",
+      "guestTarget": "/lib/libresolv.so.2",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libresolv.so.2",
+      "guestTarget": "/usr/lib/libresolv.so.2",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libgcc_s.so.1",
+      "guestTarget": "/lib/libgcc_s.so.1",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libgcc_s.so.1",
+      "guestTarget": "/usr/lib/libgcc_s.so.1",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libstdc++.so.6",
+      "guestTarget": "/lib/libstdc++.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib/libstdc++.so.6",
+      "guestTarget": "/usr/lib/libstdc++.so.6",
+      "category": "glibc"
+    },
+    {
+      "relativeSource": "lib",
+      "guestTarget": "/usr/lib/mini-libs",
+      "category": "core"
+    },
+    {
+      "relativeSource": "lib/libpulse.so.0",
+      "guestTarget": "/usr/lib/libpulse.so.0",
+      "category": "audio"
+    },
+    {
+      "relativeSource": "lib/libasound.so.2",
+      "guestTarget": "/usr/lib/libasound.so.2",
+      "category": "audio"
+    },
+    {
+      "relativeSource": "lib/pulseaudio",
+      "guestTarget": "/usr/lib/pulseaudio",
+      "category": "audio"
+    }
+  ],
+  "libraries": [
+    {
+      "soname": "libFLAC.so",
+      "relativePath": "lib/libFLAC.so",
+      "category": "audio",
+      "sizeBytes": 210240,
+      "sha256": "8754519258cfa87889a08856dddd8dc45fb899f172ca96b425b7ed7edaf24ff0",
+      "needed": [
+        "libogg.so"
+      ]
+    },
+    {
+      "soname": "libandroid-execinfo.so",
+      "relativePath": "lib/libandroid-execinfo.so",
+      "category": "audio",
+      "sizeBytes": 34696,
+      "sha256": "778fa9eaf0a6f53282af6f24d2f93f56653c008b0f6c0041b6844dbda05aae3d",
+      "needed": []
+    },
+    {
+      "soname": "libandroid-shmem.so",
+      "relativePath": "lib/libandroid-shmem.so",
+      "category": "audio",
+      "sizeBytes": 14432,
+      "sha256": "84475798e07c8174dbbfaec70a827fdb02f19ffa69a589380c13e7507fd0e731",
+      "needed": []
+    },
+    {
+      "soname": "libandroid-sysv-semaphore.so",
+      "relativePath": "lib/libandroid-sysv-semaphore.so",
+      "category": "audio",
+      "sizeBytes": 4664,
+      "sha256": "4b200c15306fe96b50de576395bbeb8ff7b374134dcca03cdcff73a081f392e8",
+      "needed": []
+    },
+    {
+      "soname": "libasound.so.2",
+      "relativePath": "lib/libasound.so.2",
+      "category": "audio",
+      "sizeBytes": 1095744,
+      "sha256": "d74e0abffcb5599132440aa8365746e669d5826736f76f50f1afad671b17b6d8",
+      "needed": [
+        "libandroid-sysv-semaphore.so",
+        "libandroid-shmem.so"
+      ]
+    },
+    {
+      "soname": "libdbus-1.so",
+      "relativePath": "lib/libdbus-1.so",
+      "category": "audio",
+      "sizeBytes": 307024,
+      "sha256": "763760d3f7d304b8f8eabc8a545b29eaa5b05a218966b43222241140c52bf58b",
+      "needed": []
+    },
+    {
+      "soname": "libiconv.so",
+      "relativePath": "lib/libiconv.so",
+      "category": "audio",
+      "sizeBytes": 1083488,
+      "sha256": "540df15e445f9117ce757dedf54fefd93c4db34ecf2caf06ef1cb397ac6fc940",
+      "needed": []
+    },
+    {
+      "soname": "libmp3lame.so",
+      "relativePath": "lib/libmp3lame.so",
+      "category": "audio",
+      "sizeBytes": 200104,
+      "sha256": "678d78cb987c41c4a92a21d413c05ea3365559ff8130177c94d3ca62d45ddd96",
+      "needed": [
+        "libmpg123.so"
+      ]
+    },
+    {
+      "soname": "libmpg123.so",
+      "relativePath": "lib/libmpg123.so",
+      "category": "audio",
+      "sizeBytes": 241488,
+      "sha256": "95672cee2379c1ebc9fc8296c78f08dac600ed114310a54568e3f74edce316de",
+      "needed": []
+    },
+    {
+      "soname": "libogg.so",
+      "relativePath": "lib/libogg.so",
+      "category": "audio",
+      "sizeBytes": 27760,
+      "sha256": "bf430f65013e219a867ff927249022ee900edbd6642fa9c4f36104b7c681beaa",
+      "needed": []
+    },
+    {
+      "soname": "libopus.so",
+      "relativePath": "lib/libopus.so",
+      "category": "audio",
+      "sizeBytes": 321240,
+      "sha256": "6afdade25e445ddbd7ed1ad077acd8445ded67f4b295585ec0e9f501ce7305c7",
+      "needed": []
+    },
+    {
+      "soname": "libpulse.so.0",
+      "relativePath": "lib/libpulse.so.0",
+      "category": "audio",
+      "sizeBytes": 302104,
+      "sha256": "b387a683f7a9c8fde2fb2396dce8184aaa8231740467efd46d49a4b0abc373aa",
+      "needed": [
+        "libpulsecommon-17.0.so",
+        "libdbus-1.so",
+        "libiconv.so"
+      ]
+    },
+    {
+      "soname": "libpulsecommon-17.0.so",
+      "relativePath": "lib/libpulsecommon-17.0.so",
+      "category": "audio",
+      "sizeBytes": 483856,
+      "sha256": "e4b03fd33d52e221e9c28d24b3a7b8da3d2a9db0f927eb58dc14cbe28de350bd",
+      "needed": [
+        "libiconv.so",
+        "libsndfile.so",
+        "libdbus-1.so",
+        "libandroid-execinfo.so"
+      ]
+    },
+    {
+      "soname": "libsndfile.so",
+      "relativePath": "lib/libsndfile.so",
+      "category": "audio",
+      "sizeBytes": 439352,
+      "sha256": "079263392fddcdd975f2d452f6fd654e26f199fda1c85e08d67fedfbb4b55825",
+      "needed": [
+        "libFLAC.so",
+        "libvorbis.so",
+        "libvorbisenc.so",
+        "libopus.so",
+        "libogg.so",
+        "libmpg123.so",
+        "libmp3lame.so"
+      ]
+    },
+    {
+      "soname": "libvorbis.so",
+      "relativePath": "lib/libvorbis.so",
+      "category": "audio",
+      "sizeBytes": 150272,
+      "sha256": "8d0b6676b7ae54287021095cd2210f8241741f3cfee0702c8ecd7eb8a9474f45",
+      "needed": [
+        "libogg.so"
+      ]
+    },
+    {
+      "soname": "libvorbisenc.so",
+      "relativePath": "lib/libvorbisenc.so",
+      "category": "audio",
+      "sizeBytes": 647104,
+      "sha256": "5aff8bb63cd4690364629e3b6024a8eb449277259406781cac3b726160bc0e36",
+      "needed": [
+        "libvorbis.so",
+        "libogg.so"
+      ]
+    },
+    {
+      "soname": "libbrotlicommon.so",
+      "relativePath": "lib/libbrotlicommon.so",
+      "category": "core",
+      "sizeBytes": 133352,
+      "sha256": "7b1e560c3593f1d530a081cfde59867cb90e189be107da5255d6f94da8cac98b",
+      "needed": []
+    },
+    {
+      "soname": "libbrotlidec.so",
+      "relativePath": "lib/libbrotlidec.so",
+      "category": "core",
+      "sizeBytes": 45472,
+      "sha256": "1957fa40857e698849e97683193b15c6e26e1993fd4b33f2191792f56340f847",
+      "needed": [
+        "libbrotlicommon.so"
+      ]
+    },
+    {
+      "soname": "libbz2.so.1.0",
+      "relativePath": "lib/libbz2.so.1.0",
+      "category": "core",
+      "sizeBytes": 50328,
+      "sha256": "667055cac259f6a9404a24a6e927f410e2f41141709d27d5cce0071cbf525407",
+      "needed": []
+    },
+    {
+      "soname": "libfreetype.so",
+      "relativePath": "lib/libfreetype.so",
+      "category": "core",
+      "sizeBytes": 655456,
+      "sha256": "1ece700ad50db88674e8dddfd5b30c61667a51cc9744bf3f14413b3b66e9c067",
+      "needed": [
+        "libz.so.1",
+        "libbz2.so.1.0",
+        "libpng16.so",
+        "libbrotlidec.so"
+      ]
+    },
+    {
+      "soname": "libpng16.so",
+      "relativePath": "lib/libpng16.so",
+      "category": "core",
+      "sizeBytes": 178248,
+      "sha256": "dc8a0ab57a3ff15b8e76248c60d6c1749915987b5803f7b7839d87ed91c9d141",
+      "needed": [
+        "libz.so.1"
+      ]
+    },
+    {
+      "soname": "libz.so.1",
+      "relativePath": "lib/libz.so.1",
+      "category": "core",
+      "sizeBytes": 74056,
+      "sha256": "df5e95e3ea1ffb8f2e0dcebfc43a6c0824b6aebec11752ad8f8764123e24f8a6",
+      "needed": []
+    },
+    {
+      "soname": "libc.so.6",
+      "relativePath": "lib/libc.so.6",
+      "category": "glibc",
+      "sizeBytes": 1651408,
+      "sha256": "e4ac8ae1d81e4865e3aadedb962879cf9415903b3f2ba81ec75e9962b86ab8b0",
+      "needed": [
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libdl.so.2",
+      "relativePath": "lib/libdl.so.2",
+      "category": "glibc",
+      "sizeBytes": 67528,
+      "sha256": "e5e9474a683596d59cc9e13246bc83878433e53c3befbabd73e3da9ccb5fe174",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libgcc_s.so.1",
+      "relativePath": "lib/libgcc_s.so.1",
+      "category": "glibc",
+      "sizeBytes": 133448,
+      "sha256": "046856f95f4636f1fc7c3a12bf4f3cd5634c2fc5145c3fdf7395d4f349fa69c7",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libm.so.6",
+      "relativePath": "lib/libm.so.6",
+      "category": "glibc",
+      "sizeBytes": 591960,
+      "sha256": "3c4cb3be0b974edf05f023f85ab15107fb5afc2687163593d0d4cf8e80c17b39",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libnss_dns.so.2",
+      "relativePath": "lib/libnss_dns.so.2",
+      "category": "glibc",
+      "sizeBytes": 67528,
+      "sha256": "1f23a0638ddb93ea254f3344662962a33ef741dcf727295057e693067225de62",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libnss_files.so.2",
+      "relativePath": "lib/libnss_files.so.2",
+      "category": "glibc",
+      "sizeBytes": 67528,
+      "sha256": "9428264b6eacbb8467b51d1234ef669830ef85ca93dc8edba98d200d0d7c927f",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libpthread.so.0",
+      "relativePath": "lib/libpthread.so.0",
+      "category": "glibc",
+      "sizeBytes": 67528,
+      "sha256": "434dcd27f22fc8bf236c0c00541a1e503d302aa796c333729a2cd15a4cfe4814",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "libresolv.so.2",
+      "relativePath": "lib/libresolv.so.2",
+      "category": "glibc",
+      "sizeBytes": 68232,
+      "sha256": "5f3769c75e5eca6ff14f2c7a22bcc8cfeeef31da9545434a281a5fdd1f66d6f0",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "librt.so.1",
+      "relativePath": "lib/librt.so.1",
+      "category": "glibc",
+      "sizeBytes": 67616,
+      "sha256": "41d135537fba3875ebccccace6e4bb5e546941877376504b3921e663f83e42e7",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    {
+      "soname": "libstdc++.so.6",
+      "relativePath": "lib/libstdc++.so.6",
+      "category": "glibc",
+      "sizeBytes": 2174296,
+      "sha256": "532f3a12d7b8fef6cc7a064ea106b6c4ab2365674b73e743e4a385d4ffb6c8ab",
+      "needed": [
+        "libm.so.6",
+        "libc.so.6",
+        "libgcc_s.so.1"
+      ]
+    },
+    {
+      "soname": "libutil.so.1",
+      "relativePath": "lib/libutil.so.1",
+      "category": "glibc",
+      "sizeBytes": 67528,
+      "sha256": "99e2fedb0d4c3dee404f339a40c51e0a081f2f91560a8e08a0914de6aadfe383",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    {
+      "soname": "ld-linux-aarch64.so.1",
+      "relativePath": "lib/ld-linux-aarch64.so.1",
+      "category": "linker",
+      "sizeBytes": 202912,
+      "sha256": "17538b8f9889a470c061f69a8fea8124da89627311cd16546c133a89f09056df",
+      "needed": []
+    }
+  ]
+}

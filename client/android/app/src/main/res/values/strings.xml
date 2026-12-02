@@ -3,4 +3,145 @@
     <string name="app_name">AICL</string>
     <!-- Default remote components manifest URL. Empty = online component source disabled. Overridable via config/component_source.properties. -->
     <string name="component_manifest_url" translatable="false"></string>
+
+    <!-- Bottom Navigation Tabs & Routes -->
+    <string name="tab_home">主页</string>
+    <string name="tab_download">下载</string>
+    <string name="tab_log">日志</string>
+    <string name="tab_more">更多</string>
+
+    <!-- Common Actions -->
+    <string name="action_back">返回</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_retry">重试</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_save">保存</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_delete">删除</string>
+    <string name="action_close">关闭</string>
+    <string name="action_clear">清空</string>
+    <string name="action_settings">设置</string>
+    <string name="action_search">搜索</string>
+    <string name="action_about">关于</string>
+    <string name="action_check_update">检查更新</string>
+    <string name="toast_no_browser">未找到可用浏览器</string>
+
+    <!-- Page 1: HomeScreen -->
+    <string name="home_version_card_title">运行组件版本</string>
+    <string name="home_ver_game">游戏本体：%1$s</string>
+    <string name="home_ver_wine">Wine环境：%1$s</string>
+    <string name="home_ver_dxvk">DXVK：%1$s</string>
+    <string name="home_ver_fex">FEX：%1$s</string>
+    <string name="home_ver_mod">模组框架：%1$s</string>
+    <string name="home_ver_not_installed">未安装</string>
+    <string name="home_env_ready">✅ 环境已就绪</string>
+    <string name="home_env_failed">⚠️ 环境初始化失败</string>
+    <string name="home_env_uninitialized">⚠️ 环境未初始化</string>
+    <string name="home_env_initializing">⏳ 正在初始化环境...</string>
+    <string name="home_btn_env_config">环境配置</string>
+    <string name="home_btn_file_manager">文件管理</string>
+    <string name="home_btn_launch">启动</string>
+    <string name="home_btn_running">运行中</string>
+    <string name="home_check_env_progress">检查环境...</string>
+    <string name="home_cloud_aicp_version">云端 AICP：%1$s</string>
+    <string name="home_update_available">⬆️ 有新更新！AICP %1$s -> %2$s</string>
+    <string name="home_btn_changelog">更新了什么内容</string>
+    <string name="home_btn_update_apply">更新并应用</string>
+    <string name="home_changelog_title">AICP 更新日志</string>
+    <string name="home_changelog_default">• 优化 ARM64 Wine + FEX + DXVK 运行链路\n• 增强补丁校验与原子回滚机制\n• 修复已知兼容性问题</string>
+    <string name="home_file_dir_opened">游戏目录：%1$s</string>
+
+    <!-- Page 2: LogScreen -->
+    <string name="log_more_actions">更多功能</string>
+    <string name="log_auto_scroll">自动滚动</string>
+    <string name="log_export">导出日志</string>
+    <string name="log_clear">清空日志</string>
+    <string name="log_search_hint">搜索日志关键字...</string>
+    <string name="log_level_all">ALL</string>
+    <string name="log_level_info">INFO</string>
+    <string name="log_level_debug">DEBUG</string>
+    <string name="log_level_warn">WARN</string>
+    <string name="log_level_error">ERROR</string>
+    <string name="log_empty_hint">暂无运行日志。点击主页「启动」或设置页「Wine 探针」后将在此实时输出。</string>
+    <string name="log_exit_normal">[Exit 0] Wine 环境正常退出, 1---Exit---1</string>
+    <string name="log_exit_crash">[Exit %1$d] Wine 环境异常退出, 1---CRASH---1</string>
+    <string name="log_exported_ok">日志已导出至：%1$s</string>
+    <string name="log_exported_fail">导出日志失败：%1$s</string>
+    <string name="log_cleared_ok">已清空运行日志</string>
+
+    <!-- Page 3: EnvConfigScreen -->
+    <string name="env_config_title">环境配置</string>
+    <string name="env_section_vars">环境变量管理器</string>
+    <string name="env_btn_add_var">添加变量</string>
+    <string name="env_btn_restore_defaults">恢复默认变量</string>
+    <string name="env_protected_badge">系统核心</string>
+    <string name="env_dialog_add_title">添加环境变量</string>
+    <string name="env_dialog_edit_title">编辑环境变量</string>
+    <string name="env_dialog_key_label">变量名 (Key)</string>
+    <string name="env_dialog_value_label">变量值 (Value)</string>
+    <string name="env_err_empty_key">变量名不能为空</string>
+    <string name="env_err_whitespace_key">变量名不能包含空格</string>
+    <string name="env_err_invalid_chars">变量名仅支持字母、数字与下划线，且不能以数字开头</string>
+    <string name="env_err_protected_key">系统核心变量受保护，禁止修改或删除</string>
+    <string name="env_section_toggles">快捷开关</string>
+    <string name="env_toggle_dxvk_hud">显示 DXVK_HUD (帧率)</string>
+    <string name="env_toggle_dxvk_hud_desc">开启后注入 DXVK_HUD=fps 以在画面左上角显示实时帧率</string>
+    <string name="env_toggle_audio">开启音频驱动</string>
+    <string name="env_toggle_audio_desc">关闭时自动注入 winepulse.drv,winealsa.drv=d 防止音频初始化闪退</string>
+    <string name="env_toggle_noexec">强制内存拦截器 (noexec_hack)</string>
+    <string name="env_toggle_noexec_desc">控制 LD_PRELOAD=/usr/lib/mini-libs/libnoexec_hack.so 绕过 Android noexec 限制</string>
+    <string name="env_section_wine_container">Wine 容器操作</string>
+    <string name="env_btn_rebuild_prefix">重建 WINEPREFIX 容器</string>
+    <string name="env_dialog_rebuild_title">确认重建 WINEPREFIX 容器？</string>
+    <string name="env_dialog_rebuild_body">将清空 Wine C 盘与注册表配置，不影响已下载的游戏本体与运行库压缩包，下次启动将自动重建容器。</string>
+    <string name="env_section_danger">危险区域</string>
+    <string name="env_btn_full_reset">彻底重置运行环境</string>
+    <string name="env_dialog_reset_title">确认彻底重置运行环境？</string>
+    <string name="env_dialog_reset_body">将安全清理 Wine 运行时、WinePrefix 容器与 mini-libs 共享库（不删除已下载游戏本体），完成后环境状态将重置为「未初始化」。</string>
+    <string name="env_defaults_restored">已恢复默认 FEX/DXVK 环境变量</string>
+
+    <!-- Page 4: SettingsScreen -->
+    <string name="settings_title">全局设置</string>
+    <string name="settings_section_basic">基础设置</string>
+    <string name="settings_dark_mode">深色模式</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_dark">开启</string>
+    <string name="settings_theme_light">关闭</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_lang_zh">简体中文</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_section_storage">存储管理</string>
+    <string name="settings_clear_cache">清理缓存</string>
+    <string name="settings_cache_size">当前缓存占用：%1$s</string>
+    <string name="settings_cache_cleared">已清理缓存，释放 %1$s</string>
+    <string name="settings_clear_old_logs">清理旧日志</string>
+    <string name="settings_old_logs_cleared">已清理旧日志与运行缓冲</string>
+    <string name="settings_section_advanced">高级</string>
+    <string name="settings_dev_options">开发者选项</string>
+    <string name="settings_dev_options_desc">显示底层架构、proot 状态与 Wine 探针工具</string>
+    <string name="settings_dev_diag_title">底层诊断信息</string>
+    <string name="settings_dev_probe_btn">运行 Wine 探针 (cmd)</string>
+
+    <!-- Page 5: AboutScreen -->
+    <string name="about_title">关于与更新</string>
+    <string name="about_version_table_title">版本信息对比</string>
+    <string name="about_col_component">组件</string>
+    <string name="about_col_local">本地版本</string>
+    <string name="about_col_cloud">云端最新</string>
+    <string name="about_disclaimer_title">免责声明</string>
+    <string name="about_disclaimer_body">AICL / AICP 为社区开源的兼容性启动器与补丁辅助工具，不包含任何受版权保护的游戏本体资产。请支持原作者并遵守当地法律法规。</string>
+    <string name="about_github_title">开源仓库</string>
+    <string name="about_github_aicl">AICL 启动器仓库 (GitHub)</string>
+    <string name="about_github_aicp">AICP 补丁引擎仓库 (GitHub)</string>
+    <string name="about_update_checking">正在检查云端更新...</string>
+    <string name="about_update_latest">当前已是最新版本</string>
+
+    <!-- Dialogs -->
+    <string name="dialog_env_auto_title">环境未就绪，是否自动下载？</string>
+    <string name="dialog_env_auto_body">检测到以下运行依赖尚未初始化，确认后将自动流式下载、校验并解包至应用私有目录，完成后自动继续当前操作：</string>
+    <string name="dialog_env_auto_confirm">确认自动下载</string>
+    <string name="dialog_extract_failed_title">安装/解压校验失败</string>
+    <string name="dialog_extract_done_title">安装完成</string>
+    <string name="dialog_ok">确定</string>
 </resources>

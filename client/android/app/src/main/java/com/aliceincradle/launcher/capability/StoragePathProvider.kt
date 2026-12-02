@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.capability
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 enum class AicpBinarySource {
     NATIVE_LIB,
@@ -37,7 +38,8 @@ class StoragePathProvider(
     private val filesDirProvider: () -> File,
     private val cacheDirProvider: () -> File,
     private val externalFilesDirProvider: () -> File? = { null },
-    private val nativeLibraryDirProvider: () -> File? = { null }
+    private val nativeLibraryDirProvider: () -> File? = { null },
+    private val assetOpener: ((String) -> InputStream?)? = null
 ) {
     constructor(context: Context) : this(
         filesDirProvider = { context.applicationContext.filesDir },
@@ -51,6 +53,9 @@ class StoragePathProvider(
                     ?.takeIf { it.isNotBlank() }
                     ?.let(::File)
             }.getOrNull()
+        },
+        assetOpener = { assetPath ->
+            kotlin.runCatching { context.applicationContext.assets.open(assetPath) }.getOrNull()
         }
     )
 
@@ -68,6 +73,7 @@ class StoragePathProvider(
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     val runtimeConfigFile: File get() = File(configDir, RUNTIME_CONFIG_NAME)
     val depsManifestFile: File get() = File(configDir, DEPS_MANIFEST_NAME)
+    val miniLibsManifestFile: File get() = File(configDir, MINI_LIBS_MANIFEST_NAME)
     val modRegistryConfigFile: File get() = File(configDir, MOD_REGISTRY_CONFIG_NAME)
     val nativeLibraryDir: File? get() = nativeLibraryDirProvider()
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
@@ -78,7 +84,10 @@ class StoragePathProvider(
     val depsDxvkDir: File get() = File(depsDir, DXVK_DIR)
     val runtimeRootDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), RUNTIME_DIR), "Runtime")
     val wineRuntimeDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINE_DIR), "Runtime/wine")
+    val miniLibsDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, MINI_LIBS_DIR), "Runtime/mini-libs")
     val winePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINEPREFIX_DIR), "Runtime/wineprefix")
+
+    fun openBundledAsset(assetPath: String): InputStream? = assetOpener?.invoke(assetPath)
     val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
     val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
     val externalAicpManifestsDir: File? get() = externalFilesDirProvider()?.let { File(File(it, AICP_DIR), MANIFESTS_DIR) }
@@ -236,6 +245,10 @@ class StoragePathProvider(
         const val PROOT_LOADER_NATIVE_LIB_NAME = "libproot_loader.so"
         const val PROOT_LOADER32_NATIVE_LIB_NAME = "libproot_loader32.so"
         const val DEPS_MANIFEST_NAME = "deps_manifest.json"
+        const val MINI_LIBS_DIR = "mini-libs"
+        const val MINI_LIBS_MANIFEST_NAME = "mini_libs_manifest.json"
+        const val MINI_LIBS_ASSET_ARCHIVE_PATH = "mini-libs/mini-libs.tar.gz"
+        const val MINI_LIBS_ASSET_MANIFEST_PATH = "mini-libs/mini-libs-manifest.json"
         const val MOD_REGISTRY_CONFIG_NAME = "mod_registry.json"
         const val WINE_DIR = "wine"
         const val WINE_NATIVE_LIB_NAME = "libwine.so"

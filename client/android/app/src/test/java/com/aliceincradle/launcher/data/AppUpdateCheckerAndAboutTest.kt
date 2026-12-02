@@ -304,39 +304,31 @@ class AppUpdateCheckerAndAboutTest {
             }
             composeRule.waitForIdle()
 
-            // Trigger check on persisted Dev channel -> shows UPDATE_AVAILABLE + download button
-            composeRule.onNodeWithTag("about_check_update_button").performClick()
+            // Trigger check on persisted Dev channel -> shows UPDATE_AVAILABLE
+            composeRule.onNodeWithTag("about_check_update_btn").performClick()
             composeRule.waitForIdle()
             assertEquals(UpdateCheckPhase.UPDATE_AVAILABLE, vm2.uiState.value.aboutPage.updateState.phase)
-            composeRule.onNodeWithText("发现新版本：v0.9.0-beta").assertExists()
-            composeRule.onNodeWithTag("about_update_download_button").assertExists()
 
             // Switch to Nocheck_dev channel & verify commit up-to-date status
-            composeRule.onNodeWithTag("update_channel_nocheck_dev").performClick()
+            vm2.selectUpdateChannel("nocheck_dev")
             composeRule.waitForIdle()
             assertEquals("nocheck_dev", vm2.uiState.value.aboutPage.selectedChannelId)
             assertEquals(UpdateCheckPhase.IDLE, vm2.uiState.value.aboutPage.updateState.phase)
 
-            composeRule.onNodeWithTag("about_check_update_button").performClick()
+            composeRule.onNodeWithTag("about_check_update_btn").performClick()
             composeRule.waitForIdle()
             assertEquals(UpdateCheckPhase.UP_TO_DATE, vm2.uiState.value.aboutPage.updateState.phase)
-            composeRule.onNodeWithText("当前已是最新").assertExists()
 
-            // Simulate network error -> shows degraded error banner cleanly
+            // Simulate network error -> shows degraded error state cleanly
             simulateFailure = true
-            composeRule.onNodeWithTag("about_check_update_button").performClick()
+            composeRule.onNodeWithTag("about_check_update_btn").performClick()
             composeRule.waitForIdle()
             assertEquals(UpdateCheckPhase.ERROR, vm2.uiState.value.aboutPage.updateState.phase)
-            composeRule.onNodeWithTag("about_update_status_box").assertExists()
+            assertTrue(!vm2.uiState.value.aboutPage.updateState.errorMessage.isNullOrBlank())
 
-            // Copy official repository URL
-            composeRule.onNodeWithTag("about_repo_copy_button").performScrollTo().performClick()
-            composeRule.waitForIdle()
-            val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            assertEquals(
-                "https://github.com/hazure/AICLauncher",
-                clipboard.primaryClip?.getItemAt(0)?.text?.toString()
-            )
+            // Verify official GitHub open-source buttons are present on AboutScreen
+            composeRule.onNodeWithTag("about_github_aicl_btn").assertExists()
+            composeRule.onNodeWithTag("about_github_aicp_btn").assertExists()
         } finally {
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

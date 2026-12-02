@@ -8,6 +8,7 @@ import com.aliceincradle.launcher.logging.AppLogger
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
@@ -102,22 +103,50 @@ object GamePathValidator {
         listOf(wineBinary.canonicalFile.absolutePath, executableFile.canonicalFile.absolutePath)
 
     /**
+     * Resolves the host directory bound to guest `WINEPREFIX` (`/root/.wine`):
+     * prefers writable `/dev/shm` when available, otherwise falls back to `<prootTmpDir>/.wine`
+     * (never binding the noexec host `files/runtime/wineprefix` directly).
+     */
+    fun resolveProotWinePrefixHostDir(
+        prootTmpDir: File,
+        devShmDir: File = File("/dev/shm")
+    ): File {
+        if (devShmDir.isDirectory && devShmDir.canRead() && devShmDir.canWrite()) {
+            return devShmDir.canonicalFile
+        }
+        val tmpWineDir = File(prootTmpDir.canonicalFile, ".wine")
+        if (!tmpWineDir.exists()) {
+            tmpWineDir.mkdirs()
+        }
+        return tmpWineDir
+    }
+
+    /**
      * Constructs a `proot`-wrapped independent argv list using `nativeLibraryDir/libproot.so`
      * (`-0 --link2symlink -r /` + soft-coded `-b` bind mounts) so Wine runs cleanly under Android W^X.
      */
     fun buildProotWrappedArgv(
         prootBinary: File,
         wineLayout: WineRuntimeLayout,
+        @Suppress("UNUSED_PARAMETER")
         winePrefixDir: File,
         gameRootDir: File,
-        executableFile: File,
+        executableFile: File?,
         prootTmpDir: File,
-        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig()
+        miniLibsDir: File? = null,
+        miniLibsBindMappings: List<ProotBindMapping> = ProotGuestLayoutConfig.DEFAULT_LIB_BIND_MAPPINGS,
+        guestLayout: ProotGuestLayoutConfig = ProotGuestLayoutConfig(),
+        wineExtraArgs: List<String>? = null,
+        devShmDir: File = File("/dev/shm")
     ): List<String> {
         val canonicalGameRoot = gameRootDir.canonicalFile
-        val canonicalExe = executableFile.canonicalFile
-        val relExe = canonicalExe.relativeTo(canonicalGameRoot).path.replace(File.separatorChar, '/')
-        val guestExePath = "${guestLayout.guestGameDir.trimEnd('/')}/$relExe"
+        val trailingWineArgs = if (!wineExtraArgs.isNullOrEmpty()) {
+            wineExtraArgs
+        } else {
+            val canonicalExe = requireNotNull(executableFile) { "executableFile is required when wineExtraArgs is empty" }.canonicalFile
+            val relExe = canonicalExe.relativeTo(canonicalGameRoot).path.replace(File.separatorChar, '/')
+            listOf("${guestLayout.guestGameDir.trimEnd('/')}/$relExe")
+        }
         val wineRootCanonical = wineLayout.runtimeRoot.canonicalFile.absolutePath
         val wineBinCanonical = wineLayout.wineBinary.canonicalFile.absolutePath
 
@@ -142,14 +171,53 @@ object GamePathValidator {
             }
             add("-b")
             add("$wineRootCanonical:${guestLayout.guestWineRootDir}")
+            val wineShareDir = listOf(
+                File(wineLayout.runtimeRoot, "share/wine"),
+                File(wineLayout.runtimeRoot, "usr/share/wine")
+            ).firstOrNull { it.isDirectory }
+            if (wineShareDir != null) {
+                add("-b")
+                add("${wineShareDir.canonicalFile.absolutePath}:${guestLayout.guestWineShareDir}")
+            }
+            if (miniLibsDir != null && miniLibsDir.isDirectory) {
+                val canonicalMiniRoot = miniLibsDir.canonicalFile
+                val miniRootPrefix = canonicalMiniRoot.path.trimEnd(File.separatorChar)
+                val boundGuestTargets = HashSet<String>()
+                val effectiveMappings = ProotGuestLayoutConfig.DEFAULT_LINKER_AND_GLIBC_BIND_MAPPINGS + miniLibsBindMappings
+                for (mapping in effectiveMappings) {
+                    val relSource = mapping.relativeSource.trim().trimStart('/')
+                    val guestTarget = mapping.guestTarget.trim()
+                    if (relSource.isEmpty() || !guestTarget.startsWith("/") || guestTarget in boundGuestTargets) {
+                        continue
+                    }
+                    val hostCandidate = File(canonicalMiniRoot, relSource)
+                    if (!hostCandidate.exists()) continue
+                    val canonicalHost = hostCandidate.canonicalFile
+                    if (canonicalHost.path != miniRootPrefix &&
+                        !canonicalHost.path.startsWith(miniRootPrefix + File.separatorChar)
+                    ) {
+                        continue
+                    }
+                    add("-b")
+                    add("${canonicalHost.absolutePath}:$guestTarget")
+                    boundGuestTargets += guestTarget
+                }
+            }
+            val prootWinePrefixHost = resolveProotWinePrefixHostDir(
+                prootTmpDir = prootTmpDir,
+                devShmDir = devShmDir
+            )
             add("-b")
-            add("${winePrefixDir.canonicalFile.absolutePath}:${guestLayout.guestWinePrefixDir}")
+            add("${prootWinePrefixHost.absolutePath}:${guestLayout.guestWinePrefixDir}")
             add("-b")
             add("${canonicalGameRoot.absolutePath}:${guestLayout.guestGameDir}")
             add("-w")
             add(guestLayout.guestGameDir)
+            add(guestLayout.guestDynamicLinkerPath)
+            add("--library-path")
+            add(guestLayout.guestLinkerLibraryPath)
             add(guestLayout.guestWineBinPath)
-            add(guestExePath)
+            addAll(trailingWineArgs)
         }
     }
 
@@ -197,6 +265,7 @@ class FexWineGameRuntimeBackend(
     private val processFactory: (List<String>, File, Map<String, String>) -> Process = { cmd, workDir, env ->
         ProcessBuilder(cmd).apply {
             directory(workDir)
+            redirectErrorStream(false)
             val procEnv = environment()
             procEnv.clear()
             procEnv.putAll(env)
@@ -252,22 +321,44 @@ class FexWineGameRuntimeBackend(
         stopRequested.set(false)
 
         val config = configProvider()
-        val resolvedPaths = try {
-            GamePathValidator.resolveAndValidate(
-                gameRootDir = request.gameRootDir,
-                requestedExecutable = request.executableFile,
-                candidateNames = config.targetExecutableCandidates
+        val probeMode = (request.envOverrides[ENV_WINE_PROBE]
+            ?: config.extraEnv[ENV_WINE_PROBE])
+            ?.trim()
+            ?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf { it == WINE_PROBE_CMD || it == WINE_PROBE_NOTEPAD }
+
+        val probeArgs: List<String>? = when (probeMode) {
+            WINE_PROBE_CMD -> listOf("cmd", "/c", "echo AICL_WINE_CMD_PROBE_OK & ver")
+            WINE_PROBE_NOTEPAD -> listOf("notepad")
+            else -> null
+        }
+
+        val resolvedPaths = if (probeMode != null) {
+            val probeWorkDir = request.gameRootDir.takeIf { it.isDirectory }
+                ?: pathProvider.gamesDir
+            request.onLog("[PROBE] 启用 Wine 探针模式: $probeMode (args=${probeArgs?.joinToString(" ")})")
+            ResolvedGameLaunchPaths(
+                gameRootDir = probeWorkDir.canonicalFile,
+                executableFile = probeWorkDir.canonicalFile
             )
-        } catch (t: Throwable) {
-            val msg = t.message ?: "游戏路径校验失败"
-            AppLogger.e(TAG, "Game path validation failed", t)
-            request.onLog("[ERROR] $msg")
-            return@withContext RuntimeLaunchResult(
-                success = false,
-                backendId = backendId,
-                message = msg,
-                isPlaceholder = false
-            )
+        } else {
+            try {
+                GamePathValidator.resolveAndValidate(
+                    gameRootDir = request.gameRootDir,
+                    requestedExecutable = request.executableFile,
+                    candidateNames = config.targetExecutableCandidates
+                )
+            } catch (t: Throwable) {
+                val msg = t.message ?: "游戏路径校验失败"
+                AppLogger.e(TAG, "Game path validation failed", t)
+                request.onLog("[ERROR] $msg")
+                return@withContext RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = msg,
+                    isPlaceholder = false
+                )
+            }
         }
 
         val wineLayout = try {
@@ -347,6 +438,19 @@ class FexWineGameRuntimeBackend(
             null
         }
 
+        val miniLibsManifest = MiniLibsManifest.load(
+            overrideFile = pathProvider.miniLibsManifestFile,
+            assetOpener = pathProvider::openBundledAsset
+        )
+        val effectiveGuestLayout = guestLayout.copy(
+            guestMiniLibsDir = miniLibsManifest.guestMiniLibsDir,
+            guestLibBindMappings = miniLibsManifest.guestLibBindMappings
+        )
+        val miniLibsDir = ensureMiniLibsReady(
+            manifest = miniLibsManifest,
+            onLog = request.onLog
+        )
+
         val builtEnv = try {
             FexWineEnvBuilder.build(
                 wineLayout = wineLayout,
@@ -359,7 +463,8 @@ class FexWineGameRuntimeBackend(
                 envOverrides = request.envOverrides,
                 prootExecutables = prootExecs.takeIf { useProot },
                 prootTmpDir = prootTmpDir,
-                guestLayout = guestLayout
+                miniLibsDir = miniLibsDir,
+                guestLayout = effectiveGuestLayout
             )
         } catch (t: Throwable) {
             val msg = t.message ?: "环境变量构建失败"
@@ -375,8 +480,12 @@ class FexWineGameRuntimeBackend(
         builtEnv.warnings.forEach(request.onLog)
         request.onLog(
             "[ENV] proot=$useProot, WINEPREFIX=${builtEnv.env["WINEPREFIX"]}, " +
+                "WINELOADER=${builtEnv.env["WINELOADER"]}, " +
                 "PROOT_TMP_DIR=${builtEnv.env["PROOT_TMP_DIR"] ?: "<none>"}, " +
+                "FEX_TSOENABLED=${builtEnv.env["FEX_TSOENABLED"]}, " +
                 "FEX_X87REDUCEDPRECISION=${builtEnv.env["FEX_X87REDUCEDPRECISION"]}, " +
+                "WINEDEBUG=${builtEnv.env["WINEDEBUG"]}, " +
+                "DXVK_HUD=${builtEnv.env["DXVK_HUD"]}, " +
                 "WINEDLLOVERRIDES=${builtEnv.env["WINEDLLOVERRIDES"]}, " +
                 "FEX_ROOTFS=${builtEnv.env["FEX_ROOTFS"] ?: "<skipped>"}"
         )
@@ -405,15 +514,26 @@ class FexWineGameRuntimeBackend(
         }
 
         val command = if (useProot) {
+            val prootWinePrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!)
+            syncHostWinePrefixIfPresent(
+                sourceWinePrefixDir = winePrefixDir,
+                targetWinePrefixDir = prootWinePrefixHost,
+                onLog = request.onLog
+            )
             GamePathValidator.buildProotWrappedArgv(
                 prootBinary = prootExecs.proot!!,
                 wineLayout = wineLayout,
                 winePrefixDir = winePrefixDir,
                 gameRootDir = resolvedPaths.gameRootDir,
-                executableFile = resolvedPaths.executableFile,
-                prootTmpDir = prootTmpDir!!,
-                guestLayout = guestLayout
+                executableFile = if (probeArgs != null) null else resolvedPaths.executableFile,
+                prootTmpDir = prootTmpDir,
+                miniLibsDir = miniLibsDir,
+                miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
+                guestLayout = effectiveGuestLayout,
+                wineExtraArgs = probeArgs
             )
+        } else if (probeArgs != null) {
+            listOf(wineLayout.wineBinary.canonicalFile.absolutePath) + probeArgs
         } else {
             GamePathValidator.buildIndependentArgv(
                 wineBinary = wineLayout.wineBinary,
@@ -427,8 +547,9 @@ class FexWineGameRuntimeBackend(
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
 
+        val launchEnv = builtEnv.env.filterKeys { it != "LD_PRELOAD" }
         try {
-            process = processFactory(command, resolvedPaths.gameRootDir, builtEnv.env)
+            process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
             if (!activeProcess.compareAndSet(null, proc)) {
                 proc.destroyForcibly()
@@ -466,12 +587,18 @@ class FexWineGameRuntimeBackend(
                             ) {
                                 stderrPermissionDenied.set(true)
                             }
-                            request.onLog("[ERR] $line")
+                            if (isCrashOrFatalStderrLine(line)) {
+                                AppLogger.e(TAG, "[STDERR_CRASH] $line")
+                                request.onLog("[ERR][CRASH] $line")
+                            } else {
+                                request.onLog("[ERR] $line")
+                            }
                             line = reader.readLine()
                         }
                     }
                 } catch (t: Throwable) {
                     AppLogger.w(TAG, "Error draining game stderr", t)
+                    request.onLog("[ERR] stderr 读取异常: ${t.message ?: t.javaClass.simpleName}")
                 }
             }, "fex-wine-stderr").apply { isDaemon = true }
 
@@ -547,14 +674,166 @@ class FexWineGameRuntimeBackend(
         }
     }
 
+    private fun syncHostWinePrefixIfPresent(
+        sourceWinePrefixDir: File,
+        targetWinePrefixDir: File,
+        onLog: (String) -> Unit
+    ) {
+        val driveCDir = File(sourceWinePrefixDir, "drive_c")
+        if (!driveCDir.isDirectory) return
+        if (sourceWinePrefixDir.canonicalFile == targetWinePrefixDir.canonicalFile) return
+        try {
+            if (!targetWinePrefixDir.exists() && !targetWinePrefixDir.mkdirs()) {
+                AppLogger.w(TAG, "Unable to create proot WINEPREFIX target dir: ${targetWinePrefixDir.absolutePath}")
+                return
+            }
+            val copied = copyDirectoryStreaming(sourceWinePrefixDir, targetWinePrefixDir)
+            onLog("[WINEPREFIX] 已同步宿主 C 盘文件至 ${targetWinePrefixDir.absolutePath} (copied=$copied)")
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed syncing host WINEPREFIX into proot tmpfs dir", t)
+            onLog("[WARN] 同步宿主 WINEPREFIX 至临时目录失败: ${t.message}")
+        }
+    }
+
+    private fun copyDirectoryStreaming(sourceDir: File, targetDir: File): Int {
+        var copiedCount = 0
+        val children = sourceDir.listFiles() ?: return 0
+        val buffer = ByteArray(8 * 1024)
+        for (child in children) {
+            val dst = File(targetDir, child.name)
+            if (child.isDirectory) {
+                if (!dst.exists()) dst.mkdirs()
+                copiedCount += copyDirectoryStreaming(child, dst)
+            } else if (child.isFile) {
+                if (dst.isFile && dst.length() == child.length() && dst.lastModified() >= child.lastModified()) {
+                    continue
+                }
+                dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                val tmp = File(dst.parentFile, "${dst.name}.tmp")
+                FileInputStream(child).use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.fd.sync()
+                    }
+                }
+                if (dst.exists()) dst.delete()
+                tmp.renameTo(dst)
+                copiedCount++
+            }
+        }
+        return copiedCount
+    }
+
+    private fun ensureMiniLibsReady(
+        manifest: MiniLibsManifest,
+        onLog: (String) -> Unit
+    ): File? {
+        val targetDir = try {
+            pathProvider.miniLibsDir
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Unable to initialize mini-libs directory", t)
+            return null
+        }
+        val markerFile = File(targetDir, MINI_LIBS_MARKER_FILE)
+        val expectedSha = manifest.archiveSha256.trim()
+        val libSubDir = File(targetDir, "lib")
+        if (libSubDir.isDirectory && markerFile.isFile) {
+            val recordedSha = kotlin.runCatching { markerFile.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+            if (expectedSha.isEmpty() || recordedSha.equals(expectedSha, ignoreCase = true)) {
+                cleanupStaleNoExecHack(targetDir, onLog)
+                return targetDir
+            }
+        }
+        val assetStream = pathProvider.openBundledAsset(manifest.archiveAssetPath)
+            ?: manifest.archiveAssetPath
+                .takeIf { it.endsWith(".gz", ignoreCase = true) }
+                ?.let { pathProvider.openBundledAsset(it.dropLast(3)) }
+        if (assetStream == null) {
+            cleanupStaleNoExecHack(targetDir, onLog)
+            return targetDir.takeIf { libSubDir.isDirectory && (libSubDir.listFiles()?.isNotEmpty() == true) }
+        }
+        val tempArchive = File(pathProvider.depsCacheDir, "mini-libs.tar.gz.tmp")
+        try {
+            assetStream.use { input ->
+                FileOutputStream(tempArchive).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            val stagingDir = File(targetDir.parentFile ?: targetDir, "${targetDir.name}.staging")
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            if (!stagingDir.mkdirs()) {
+                throw IOException("无法创建 mini-libs 临时解包目录: ${stagingDir.absolutePath}")
+            }
+            try {
+                WineRuntimeExtractor.extractTarOrTarGz(tempArchive, stagingDir)
+                File(stagingDir, MINI_LIBS_MARKER_FILE).writeText(expectedSha, StandardCharsets.UTF_8)
+                val backupDir = File(targetDir.parentFile ?: targetDir, "${targetDir.name}.old")
+                if (backupDir.exists()) backupDir.deleteRecursively()
+                if (targetDir.exists() && !targetDir.renameTo(backupDir)) {
+                    targetDir.deleteRecursively()
+                }
+                if (!stagingDir.renameTo(targetDir)) {
+                    if (backupDir.exists()) backupDir.renameTo(targetDir)
+                    throw IOException("原子替换 mini-libs 目录失败: ${targetDir.absolutePath}")
+                }
+                if (backupDir.exists()) backupDir.deleteRecursively()
+                cleanupStaleNoExecHack(targetDir, onLog)
+                onLog("[MINI-LIBS] 已解包并就绪: ${targetDir.absolutePath}")
+                return targetDir
+            } catch (t: Throwable) {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                throw t
+            }
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed extracting bundled mini-libs.tar.gz", t)
+            onLog("[WARN] mini-libs 解包失败: ${t.message}")
+            return targetDir.takeIf { libSubDir.isDirectory }
+        } finally {
+            if (tempArchive.exists()) tempArchive.delete()
+        }
+    }
+
+    private fun cleanupStaleNoExecHack(miniLibsRoot: File, onLog: (String) -> Unit) {
+        val staleCandidates = listOf(
+            File(miniLibsRoot, "lib/libnoexec_hack.so"),
+            File(miniLibsRoot, "libnoexec_hack.so")
+        )
+        for (stale in staleCandidates) {
+            if (stale.exists() && stale.delete()) {
+                onLog("[MINI-LIBS] 已清理残留废弃库: ${stale.name}")
+            }
+        }
+    }
+
     companion object {
         const val BACKEND_ID = "fex_wine_real"
         const val BACKEND_PRIORITY = 50
+        const val ENV_WINE_PROBE = "AICL_WINE_PROBE"
+        const val WINE_PROBE_CMD = "cmd"
+        const val WINE_PROBE_NOTEPAD = "notepad"
         const val ERROR_CODE_WX_EACCES = "WINE_WX_EACCES"
         const val WX_EACCES_USER_MESSAGE = "当前设备系统限制过严，无法执行外部容器，请尝试通过 Termux 运行"
+        private const val MINI_LIBS_MARKER_FILE = ".mini-libs.sha256"
         private const val TAG = "AICL_FEX_WINE"
         private const val STOP_GRACE_MS = 2_000L
         private const val STREAM_JOIN_TIMEOUT_MS = 3_000L
+
+        internal fun isCrashOrFatalStderrLine(line: String): Boolean {
+            return line.contains("exception", ignoreCase = true) ||
+                line.contains("segfault", ignoreCase = true) ||
+                line.contains("sigsegv", ignoreCase = true) ||
+                line.contains("sigabrt", ignoreCase = true) ||
+                line.contains("sigbus", ignoreCase = true) ||
+                line.contains("unhandled page fault", ignoreCase = true) ||
+                line.contains("fatal", ignoreCase = true) ||
+                line.contains("assertion", ignoreCase = true) ||
+                line.contains("backtrace", ignoreCase = true)
+        }
 
         internal fun isPermissionDeniedError(error: Throwable): Boolean {
             var current: Throwable? = error

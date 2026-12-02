@@ -75,7 +75,7 @@ class R8H2ProotWineWrapperTest {
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
-                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so") },
                 processFactory = { cmd, _, env ->
                     capturedCmd = cmd
                     capturedEnv = env
@@ -105,11 +105,18 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedCmd.contains("${wineBin.canonicalPath}:/usr/bin/wine"))
             assertTrue(capturedCmd.contains("${wineserver.canonicalPath}:/usr/bin/wineserver"))
             assertTrue(capturedCmd.contains("${paths.wineRuntimeDir.canonicalPath}:/wine"))
-            assertTrue(capturedCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine"))
+            assertFalse("Host noexec winePrefixDir must NOT be bound directly to /root/.wine",
+                capturedCmd.contains("${paths.winePrefixDir.canonicalPath}:/root/.wine"))
+            val expectedProotPrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir).canonicalPath
+            assertTrue(capturedCmd.contains("$expectedProotPrefixHost:/root/.wine"))
             assertTrue(capturedCmd.contains("${gameDir.canonicalPath}:/game"))
             assertTrue(capturedCmd.contains("${paths.prootTmpDir.canonicalPath}:/tmp"))
 
-            // Verify trailing wine + Unicode relative game executable path as independent argv elements
+            // Verify trailing explicit glibc dynamic linker + --library-path + wine + Unicode relative game executable path
+            assertFalse(capturedCmd.contains("/system/bin/linker64:/system/bin/linker64"))
+            assertEquals("/lib/ld-linux-aarch64.so.1", capturedCmd[capturedCmd.size - 5])
+            assertEquals("--library-path", capturedCmd[capturedCmd.size - 4])
+            assertEquals("/usr/lib:/usr/lib/mini-libs:/wine/lib", capturedCmd[capturedCmd.size - 3])
             assertEquals("/usr/bin/wine", capturedCmd[capturedCmd.size - 2])
             assertEquals("/game/子目录 Game/stub.exe", capturedCmd.last())
 
@@ -118,15 +125,182 @@ class R8H2ProotWineWrapperTest {
             assertEquals(libLoader.canonicalPath, capturedEnv["PROOT_LOADER"])
             assertEquals(libLoader32.canonicalPath, capturedEnv["PROOT_LOADER_32"])
             assertEquals("/root/.wine", capturedEnv["WINEPREFIX"])
-            assertEquals("/usr/bin/wine", capturedEnv["WINELOADER"])
+            assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
+            assertFalse("Host LD_PRELOAD must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_PRELOAD"))
             assertEquals("/usr/bin/wineserver", capturedEnv["WINESERVER"])
             assertTrue(capturedEnv["PATH"]!!.contains("/usr/bin"))
             assertTrue(capturedEnv["PATH"]!!.contains("/wine/bin"))
-            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.contains("/wine/lib"))
+            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("d3d11,dxgi=n,b", capturedEnv["WINEDLLOVERRIDES"])
+            assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertFalse("FEX_ROOTFS must stay omitted when deps/fex is empty", capturedEnv.containsKey("FEX_ROOTFS"))
             assertTrue(logs.any { it.contains("[OUT] wine started via proot") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun r8h3MiniLibsAudioBindMountsAndDllOverridesAreInjected() = runBlocking {
+        val root = Files.createTempDirectory("aicl-r8h3-minilibs").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeDir = File(root, "native").apply { mkdirs() }
+
+            File(nativeDir, StoragePathProvider.PROOT_NATIVE_LIB_NAME).apply {
+                writeText("proot-elf")
+                setExecutable(true, false)
+            }
+            File(nativeDir, StoragePathProvider.PROOT_LOADER_NATIVE_LIB_NAME).apply {
+                writeText("loader-elf")
+                setExecutable(true, false)
+            }
+
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeDir }
+            )
+
+            File(paths.wineRuntimeDir, "bin/wine").apply {
+                parentFile?.mkdirs()
+                writeText("wine-elf")
+                setExecutable(true, false)
+            }
+            File(paths.wineRuntimeDir, "lib").mkdirs()
+            val wineShareDir = File(paths.wineRuntimeDir, "share/wine").apply { mkdirs() }
+            File(wineShareDir, "nls/l_intl.nls").apply {
+                parentFile?.mkdirs()
+                writeText("nls-data")
+            }
+
+            // Populate extracted mini-libs with dynamic linker, glibc base libs, and Termux audio libs
+            val miniLibDir = File(paths.miniLibsDir, "lib").apply { mkdirs() }
+            val ldLinux = File(miniLibDir, "ld-linux-aarch64.so.1").apply { writeText("elf-ld-linux") }
+            val libC = File(miniLibDir, "libc.so.6").apply { writeText("elf-libc") }
+            val libM = File(miniLibDir, "libm.so.6").apply { writeText("elf-libm") }
+            val libPulse = File(miniLibDir, "libpulse.so.0").apply { writeText("elf-pulse") }
+            val libAsound = File(miniLibDir, "libasound.so.2").apply { writeText("elf-asound") }
+            val pulseSubDir = File(miniLibDir, "pulseaudio").apply { mkdirs() }
+            File(pulseSubDir, "libpulsecommon-17.0.so").writeText("elf-pulsecommon")
+            // Seed a stale libnoexec_hack.so from an older install -> must be auto-cleaned at launch
+            val staleNoExec = File(miniLibDir, "libnoexec_hack.so").apply { writeText("stale-hack") }
+
+            val gameDir = File(root, "Games/0.26-AliceInCradle").apply { mkdirs() }
+            val stubExe = File(gameDir, "stub.exe").apply { writeText("MZ") }
+
+            var capturedCmd: List<String> = emptyList()
+            var capturedEnv: Map<String, String> = emptyMap()
+            val capturedLogs = mutableListOf<String>()
+
+            val backend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so") },
+                processFactory = { cmd, _, env ->
+                    capturedCmd = cmd
+                    capturedEnv = env
+                    MockProotProcess(
+                        stdout = "ok\n",
+                        stderr = "wine: Unhandled Exception 0xc0000005 at 0x00007ff0\nsegfault in unityplayer.dll\n",
+                        code = 0
+                    )
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+
+            val result = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { capturedLogs += it }))
+            assertTrue(result.success)
+            assertEquals("1", capturedEnv["FEX_TSOENABLED"])
+            assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
+            assertEquals("err+all,fixme-all", capturedEnv["WINEDEBUG"])
+            assertEquals("fps", capturedEnv["DXVK_HUD"])
+            assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
+            assertEquals("/wine/bin/wine", capturedEnv["WINELOADER"])
+            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.startsWith("/usr/lib/mini-libs:/wine/lib"))
+            assertTrue(capturedEnv["LD_LIBRARY_PATH"]!!.contains("/usr/lib/pulseaudio"))
+            assertTrue(capturedCmd.contains("${wineShareDir.canonicalPath}:/usr/share/wine"))
+            assertTrue(capturedCmd.contains("${ldLinux.canonicalPath}:/lib/ld-linux-aarch64.so.1"))
+            assertTrue(capturedCmd.contains("${ldLinux.canonicalPath}:/usr/lib/ld-linux-aarch64.so.1"))
+            assertTrue(capturedCmd.contains("${libC.canonicalPath}:/lib/libc.so.6"))
+            assertTrue(capturedCmd.contains("${libC.canonicalPath}:/usr/lib/libc.so.6"))
+            assertTrue(capturedCmd.contains("${libM.canonicalPath}:/lib/libm.so.6"))
+            assertTrue(capturedCmd.contains("${libM.canonicalPath}:/usr/lib/libm.so.6"))
+            assertTrue(capturedCmd.contains("${miniLibDir.canonicalPath}:/usr/lib/mini-libs"))
+            assertTrue(capturedCmd.contains("${libPulse.canonicalPath}:/usr/lib/libpulse.so.0"))
+            assertTrue(capturedCmd.contains("${libAsound.canonicalPath}:/usr/lib/libasound.so.2"))
+            assertTrue(capturedCmd.contains("${pulseSubDir.canonicalPath}:/usr/lib/pulseaudio"))
+            assertFalse("Host LD_PRELOAD must never be set in proot env", capturedEnv.containsKey("LD_PRELOAD"))
+            assertFalse("Stale libnoexec_hack.so must be cleaned automatically at runtime", staleNoExec.exists())
+            assertEquals("/lib/ld-linux-aarch64.so.1", capturedCmd[capturedCmd.size - 5])
+            assertEquals("--library-path", capturedCmd[capturedCmd.size - 4])
+            assertEquals("/usr/lib:/usr/lib/mini-libs:/wine/lib", capturedCmd[capturedCmd.size - 3])
+            assertEquals("/usr/bin/wine", capturedCmd[capturedCmd.size - 2])
+            assertEquals("/game/stub.exe", capturedCmd.last())
+            assertTrue(capturedLogs.any { it == "[ERR][CRASH] wine: Unhandled Exception 0xc0000005 at 0x00007ff0" })
+            assertTrue(capturedLogs.any { it == "[ERR][CRASH] segfault in unityplayer.dll" })
+
+            // Verify Wine cmd probe mode launches /usr/bin/wine cmd even without an exe target
+            val probeLogs = mutableListOf<String>()
+            var probeCmd: List<String> = emptyList()
+            val probeBackend = FexWineGameRuntimeBackend(
+                pathProvider = paths,
+                baseEnvProvider = { mapOf("LANG" to "C.UTF-8") },
+                processFactory = { cmd, _, _ ->
+                    probeCmd = cmd
+                    MockProotProcess(
+                        stdout = "AICL_WINE_CMD_PROBE_OK\nMicrosoft Windows 10.0.19043\n",
+                        stderr = "0024:err:module:import_dll Library foo.dll not found\n",
+                        code = 0
+                    )
+                },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val probeRes = probeBackend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = stubExe,
+                    envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to FexWineGameRuntimeBackend.WINE_PROBE_CMD),
+                    onLog = { probeLogs += it }
+                )
+            )
+            assertTrue(probeRes.success)
+            assertEquals("/usr/bin/wine", probeCmd[probeCmd.size - 4])
+            assertEquals("cmd", probeCmd[probeCmd.size - 3])
+            assertEquals("/c", probeCmd[probeCmd.size - 2])
+            assertTrue(probeCmd.last().contains("AICL_WINE_CMD_PROBE_OK"))
+            assertTrue(probeLogs.any { it.contains("[OUT] AICL_WINE_CMD_PROBE_OK") })
+            assertTrue(probeLogs.any { it.contains("[ERR] 0024:err:module:import_dll") })
+
+            // Verify R8H6: /dev/shm preference vs proot_tmp/.wine fallback & host drive_c sync
+            val fakeDevShm = File(root, "fake_dev_shm").apply { mkdirs() }
+            val missingDevShm = File(root, "missing_dev_shm")
+            assertEquals(
+                fakeDevShm.canonicalPath,
+                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir, devShmDir = fakeDevShm).canonicalPath
+            )
+            assertEquals(
+                File(paths.prootTmpDir.canonicalFile, ".wine").canonicalPath,
+                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir, devShmDir = missingDevShm).canonicalPath
+            )
+
+            // Seed host winePrefixDir/drive_c and verify launch syncs it to proot prefix host target
+            val hostDll = File(paths.winePrefixDir, "drive_c/windows/system32/d3d11.dll").apply {
+                parentFile?.mkdirs()
+                writeText("dxvk-d3d11-payload")
+            }
+            val syncRes = probeBackend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = stubExe,
+                    envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to FexWineGameRuntimeBackend.WINE_PROBE_CMD)
+                )
+            )
+            assertTrue(syncRes.success)
+            val syncedTargetRoot = GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir)
+            val syncedDll = File(syncedTargetRoot, "drive_c/windows/system32/d3d11.dll")
+            assertTrue("Host drive_c DLL must be synced to proot prefix target", syncedDll.isFile)
+            assertEquals(hostDll.readText(), syncedDll.readText())
         } finally {
             root.deleteRecursively()
         }
