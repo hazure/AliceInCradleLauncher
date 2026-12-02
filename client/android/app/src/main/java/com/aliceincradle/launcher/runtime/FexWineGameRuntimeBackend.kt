@@ -1310,15 +1310,8 @@ class FexWineGameRuntimeBackend(
         var bootOutThread: Thread? = null
         var bootErrThread: Thread? = null
         val bootErrLines = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val bootLoggedLines = AtomicInteger(0)
-        val emitBootLine: (String, String) -> Unit = { prefix, line ->
-            val count = bootLoggedLines.incrementAndGet()
-            if (count <= MAX_WINEBOOT_LOG_LINES) {
-                onLog("$prefix $line")
-            } else if (count == MAX_WINEBOOT_LOG_LINES + 1) {
-                onLog("[WARN] [WINEBOOT] 日志已超过 $MAX_WINEBOOT_LOG_LINES 行，后续输出已限流防刷屏")
-            }
-        }
+        val faultCapture = WinebootFaultWindowCapture()
+        val bootOutLogged = AtomicInteger(0)
         try {
             bootProc = processFactory(winebootCmd, winePrefixDir, winebootEnv)
             val proc = bootProc
@@ -1327,7 +1320,9 @@ class FexWineGameRuntimeBackend(
                     BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
-                            emitBootLine("[WINEBOOT][OUT]", line)
+                            if (!faultCapture.isCompleted() && bootOutLogged.incrementAndGet() <= 10) {
+                                onLog("[WINEBOOT][OUT] $line")
+                            }
                             line = reader.readLine()
                         }
                     }
@@ -1346,7 +1341,7 @@ class FexWineGameRuntimeBackend(
                             synchronized(bootErrLines) {
                                 if (bootErrLines.size < 20) bootErrLines.add(line)
                             }
-                            emitBootLine("[WINEBOOT][ERR]", line)
+                            faultCapture.onStderrLine(line, onLog)
                             line = reader.readLine()
                         }
                     }
@@ -1716,12 +1711,61 @@ class FexWineGameRuntimeBackend(
         private const val XVFB_POLL_INTERVAL_MS = 50L
         private const val WINESERVER_READY_TIMEOUT_MS = 5_000L
         private const val WINESERVER_POLL_INTERVAL_MS = 50L
-        const val WINEBOOT_INIT_TIMEOUT_MS = 15_000L
+        const val WINEBOOT_INIT_TIMEOUT_MS = 25_000L
         const val WINEPREFIX_INIT_MARKER_NAME = ".initialized"
         const val MAX_TRACE_SERVER_MSG_LINES = 60
         const val MAX_PRIORITY_DIAG_LINES = 50
         const val MAX_DESKTOP_QUEUE_SPAM_LINES = 10
-        const val MAX_WINEBOOT_LOG_LINES = 80
+        const val MAX_WINEBOOT_PRE_FAULT_LINES = 25
+        const val MAX_WINEBOOT_POST_FAULT_LINES = 15
+        const val WINEBOOT_FAULT_TRIGGER = "handle_syscall_fault"
+
+        internal class WinebootFaultWindowCapture(
+            private val preFaultCapacity: Int = MAX_WINEBOOT_PRE_FAULT_LINES,
+            private val postFaultLines: Int = MAX_WINEBOOT_POST_FAULT_LINES,
+            private val triggerToken: String = WINEBOOT_FAULT_TRIGGER
+        ) {
+            private val preFaultRing = ArrayDeque<String>(preFaultCapacity)
+            private var triggered = false
+            private var postRemaining = 0
+            private var completed = false
+
+            @Synchronized
+            fun onStderrLine(line: String, emit: (String) -> Unit) {
+                if (completed) return
+                if (!triggered) {
+                    if (line.contains(triggerToken, ignoreCase = true)) {
+                        triggered = true
+                        postRemaining = postFaultLines
+                        emit("[WINEBOOT] 命中首次 $triggerToken，回放崩溃前 ${preFaultRing.size} 行 + 崩溃行 + 后续 $postFaultLines 行异常详情")
+                        for (buffered in preFaultRing) {
+                            emit("[WINEBOOT][ERR] $buffered")
+                        }
+                        preFaultRing.clear()
+                        emit("[WINEBOOT][ERR] $line")
+                        if (postRemaining <= 0) {
+                            completed = true
+                            emit("[WARN] [WINEBOOT] 首次 $triggerToken 前后窗口日志抓取完毕，已停止后续 wineboot 输出防刷屏")
+                        }
+                    } else {
+                        if (preFaultRing.size >= preFaultCapacity) {
+                            preFaultRing.removeFirst()
+                        }
+                        preFaultRing.addLast(line)
+                    }
+                } else {
+                    emit("[WINEBOOT][ERR] $line")
+                    postRemaining--
+                    if (postRemaining <= 0) {
+                        completed = true
+                        emit("[WARN] [WINEBOOT] 首次 $triggerToken 前后窗口日志抓取完毕，已停止后续 wineboot 输出防刷屏")
+                    }
+                }
+            }
+
+            @Synchronized
+            fun isCompleted(): Boolean = completed
+        }
 
         internal fun isDesktopQueueSpamLine(line: String): Boolean =
             line.contains("get_server_queue_handle", ignoreCase = true) ||
