@@ -375,7 +375,7 @@ object GamePathValidator {
     }
 
     /**
-     * Constructs the `proot`-wrapped foreground debug `wineserver -f -p -d1` command
+     * Constructs the `proot`-wrapped foreground `wineserver -f -p` command
      * reusing the exact same bind mount table as Wine (`/tmp`, `/var/lib/xkb`, `/dev/shm`,
      * `/dev/kgsl-3d0`, `/wine`, `mini-libs`, `/root/.wine`, `/game`).
      */
@@ -471,7 +471,7 @@ object GamePathValidator {
             add(guestLayout.guestGameDir)
             add("/bin/sh")
             add("-c")
-            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -f -p -d1")
+            add("export LD_LIBRARY_PATH=${guestLayout.guestLinkerLibraryPath}; exec ${guestLayout.guestWineserverBinPath} -f -p")
         }
     }
 
@@ -534,6 +534,8 @@ class FexWineGameRuntimeBackend(
     private val manageForegroundWineserver: Boolean = true,
     private val wineserverReadyTimeoutMs: Long = WINESERVER_READY_TIMEOUT_MS,
     private val wineserverPollIntervalMs: Long = WINESERVER_POLL_INTERVAL_MS,
+    private val manageWinebootInit: Boolean = true,
+    private val winebootTimeoutMs: Long = WINEBOOT_INIT_TIMEOUT_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GameRuntimeBackend {
 
@@ -828,20 +830,25 @@ class FexWineGameRuntimeBackend(
             )
         }
 
+        val prootWinePrefixHost = if (useProot) {
+            GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!).also { targetPrefix ->
+                syncHostWinePrefixIfPresent(
+                    sourceWinePrefixDir = winePrefixDir,
+                    targetWinePrefixDir = targetPrefix,
+                    onLog = request.onLog
+                )
+            }
+        } else {
+            null
+        }
         val command = if (useProot) {
-            val prootWinePrefixHost = GamePathValidator.resolveProotWinePrefixHostDir(prootTmpDir!!)
-            syncHostWinePrefixIfPresent(
-                sourceWinePrefixDir = winePrefixDir,
-                targetWinePrefixDir = prootWinePrefixHost,
-                onLog = request.onLog
-            )
             GamePathValidator.buildProotWrappedArgv(
                 prootBinary = prootExecs.proot!!,
                 wineLayout = wineLayout,
                 winePrefixDir = winePrefixDir,
                 gameRootDir = resolvedPaths.gameRootDir,
                 executableFile = if (probeArgs != null) null else resolvedPaths.executableFile,
-                prootTmpDir = prootTmpDir,
+                prootTmpDir = prootTmpDir!!,
                 miniLibsDir = miniLibsDir,
                 miniLibsBindMappings = effectiveGuestLayout.guestLibBindMappings,
                 guestLayout = effectiveGuestLayout,
@@ -866,6 +873,7 @@ class FexWineGameRuntimeBackend(
         var wineserverProcess: Process? = null
         var wineserverStdoutThread: Thread? = null
         var wineserverStderrThread: Thread? = null
+        val wineserverDiagLines = java.util.Collections.synchronizedList(mutableListOf<String>())
         var stdoutThread: Thread? = null
         var stderrThread: Thread? = null
         val stderrPermissionDenied = AtomicBoolean(false)
@@ -963,20 +971,20 @@ class FexWineGameRuntimeBackend(
                     guestLayout = effectiveGuestLayout,
                     kgslDeviceFile = kgslDeviceFile
                 )
-                request.onLog("[WINESERVER] 启动前台调试服务: ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
+                request.onLog("[WINESERVER] 启动前台服务: ${GamePathValidator.formatEscapedCommandForLog(wineserverCmd)}")
                 val startedWineserver = processFactory(wineserverCmd, x11TmpDir, launchEnv)
                 wineserverProcess = startedWineserver
                 activeWineserverProcess.set(startedWineserver)
-                val wineserverDiagLines = java.util.Collections.synchronizedList(mutableListOf<String>())
                 wineserverStdoutThread = Thread({
                     try {
                         BufferedReader(InputStreamReader(startedWineserver.inputStream, StandardCharsets.UTF_8)).use { reader ->
                             var line = reader.readLine()
                             while (line != null) {
-                                if (wineserverDiagLines.size < 40) {
-                                    wineserverDiagLines.add(line)
+                                synchronized(wineserverDiagLines) {
+                                    if (wineserverDiagLines.size < 40) {
+                                        wineserverDiagLines.add(line)
+                                    }
                                 }
-                                request.onLog("[WINESERVER] $line")
                                 line = reader.readLine()
                             }
                         }
@@ -992,10 +1000,11 @@ class FexWineGameRuntimeBackend(
                         BufferedReader(InputStreamReader(startedWineserver.errorStream, StandardCharsets.UTF_8)).use { reader ->
                             var line = reader.readLine()
                             while (line != null) {
-                                if (wineserverDiagLines.size < 40) {
-                                    wineserverDiagLines.add(line)
+                                synchronized(wineserverDiagLines) {
+                                    if (wineserverDiagLines.size < 40) {
+                                        wineserverDiagLines.add(line)
+                                    }
                                 }
-                                request.onLog("[WINESERVER] $line")
                                 line = reader.readLine()
                             }
                         }
@@ -1038,6 +1047,22 @@ class FexWineGameRuntimeBackend(
                         errorCode = ERROR_CODE_WINESERVER_START_FAILED
                     )
                 }
+            }
+            if (useProot && manageWinebootInit && probeArgs == null && prootWinePrefixHost != null && prootTmpDir != null && x11TmpDir != null) {
+                runFirstTimeWinebootIfNeeded(
+                    prootBinary = prootExecs.proot!!,
+                    wineLayout = wineLayout,
+                    winePrefixDir = winePrefixDir,
+                    prootWinePrefixHost = prootWinePrefixHost,
+                    gameRootDir = resolvedPaths.gameRootDir,
+                    prootTmpDir = prootTmpDir,
+                    x11TmpDir = x11TmpDir,
+                    shmDir = shmDir,
+                    miniLibsDir = miniLibsDir,
+                    guestLayout = effectiveGuestLayout,
+                    launchEnv = launchEnv,
+                    onLog = request.onLog
+                )
             }
             process = processFactory(command, resolvedPaths.gameRootDir, launchEnv)
             val proc = process
@@ -1167,12 +1192,27 @@ class FexWineGameRuntimeBackend(
                 )
             }
             if (wineserverProcess != null) {
+                val wsExitedAbnormally = !wineserverProcess.isAlive &&
+                    runCatching { wineserverProcess.exitValue() != 0 }.getOrDefault(false)
                 terminateProcessGracefully(wineserverProcess)
                 runCatching { wineserverProcess.inputStream.close() }
                 runCatching { wineserverProcess.errorStream.close() }
                 runCatching { wineserverProcess.outputStream.close() }
                 wineserverStdoutThread?.join(500L)
                 wineserverStderrThread?.join(500L)
+                if (wsExitedAbnormally) {
+                    val wsExitCode = runCatching { wineserverProcess.exitValue() }.getOrDefault(-1)
+                    val diagSnippet = synchronized(wineserverDiagLines) {
+                        wineserverDiagLines.joinToString(" | ").trim()
+                    }
+                    val wsErrMsg = if (diagSnippet.isNotEmpty()) {
+                        "[WINESERVER][ERR] 前台服务异常退出 (exitCode=$wsExitCode): $diagSnippet"
+                    } else {
+                        "[WINESERVER][ERR] 前台服务异常退出 (exitCode=$wsExitCode)"
+                    }
+                    AppLogger.e(TAG, wsErrMsg)
+                    request.onLog(wsErrMsg)
+                }
             }
             if (xvfbProcess != null) {
                 terminateProcessGracefully(xvfbProcess)
@@ -1202,6 +1242,108 @@ class FexWineGameRuntimeBackend(
             }
             stdoutThread?.join(500L)
             stderrThread?.join(500L)
+        }
+    }
+
+    private fun runFirstTimeWinebootIfNeeded(
+        prootBinary: File,
+        wineLayout: WineRuntimeLayout,
+        winePrefixDir: File,
+        prootWinePrefixHost: File,
+        gameRootDir: File,
+        prootTmpDir: File,
+        x11TmpDir: File,
+        shmDir: File?,
+        miniLibsDir: File?,
+        guestLayout: ProotGuestLayoutConfig,
+        launchEnv: Map<String, String>,
+        onLog: (String) -> Unit
+    ) {
+        val initMarker = File(prootWinePrefixHost, WINEPREFIX_INIT_MARKER_NAME)
+        if (initMarker.isFile) {
+            onLog("[WINEBOOT] 检测到已完成初始化标记 (${initMarker.name})，跳过 wineboot -u")
+            return
+        }
+        val winebootCmd = GamePathValidator.buildProotWrappedArgv(
+            prootBinary = prootBinary,
+            wineLayout = wineLayout,
+            winePrefixDir = winePrefixDir,
+            gameRootDir = gameRootDir,
+            executableFile = null,
+            prootTmpDir = prootTmpDir,
+            miniLibsDir = miniLibsDir,
+            miniLibsBindMappings = guestLayout.guestLibBindMappings,
+            guestLayout = guestLayout,
+            wineExtraArgs = listOf("wineboot", "-u"),
+            x11TmpDir = x11TmpDir,
+            shmDir = shmDir,
+            kgslDeviceFile = kgslDeviceFile
+        )
+        onLog("[WINEBOOT] 首次初始化 WINEPREFIX (timeout=${winebootTimeoutMs}ms): ${GamePathValidator.formatEscapedCommandForLog(winebootCmd)}")
+        var bootProc: Process? = null
+        var bootOutThread: Thread? = null
+        var bootErrThread: Thread? = null
+        try {
+            bootProc = processFactory(winebootCmd, gameRootDir, launchEnv)
+            val proc = bootProc
+            bootOutThread = Thread({
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            onLog("[WINEBOOT][OUT] $line")
+                            line = reader.readLine()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    AppLogger.w(TAG, "Error draining wineboot stdout", t)
+                }
+            }, "aicl-wineboot-stdout").apply {
+                isDaemon = true
+                start()
+            }
+            bootErrThread = Thread({
+                try {
+                    BufferedReader(InputStreamReader(proc.errorStream, StandardCharsets.UTF_8)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            onLog("[WINEBOOT][ERR] $line")
+                            line = reader.readLine()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    AppLogger.w(TAG, "Error draining wineboot stderr", t)
+                }
+            }, "aicl-wineboot-stderr").apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(winebootTimeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                terminateProcessGracefully(proc)
+                onLog("[WARN] wineboot -u 初始化超时 (${winebootTimeoutMs}ms)，已终止并继续拉起目标程序")
+                return
+            }
+            bootOutThread.join(500L)
+            bootErrThread.join(500L)
+            val exitCode = proc.exitValue()
+            if (exitCode == 0) {
+                prootWinePrefixHost.mkdirs()
+                initMarker.writeText("initialized_at=${System.currentTimeMillis()}\n", StandardCharsets.UTF_8)
+                onLog("[WINEBOOT] WINEPREFIX 初始化完成，已写入标记 ${initMarker.name}")
+            } else {
+                onLog("[WARN] wineboot -u 退出异常 (exitCode=$exitCode)，继续尝试拉起目标程序")
+            }
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "wineboot -u failed; continuing launch", t)
+            onLog("[WARN] wineboot -u 执行失败 (${t.message ?: t.javaClass.simpleName})，继续尝试拉起目标程序")
+            bootProc?.let(::terminateProcessGracefully)
+        } finally {
+            runCatching { bootProc?.inputStream?.close() }
+            runCatching { bootProc?.errorStream?.close() }
+            runCatching { bootProc?.outputStream?.close() }
+            bootOutThread?.join(300L)
+            bootErrThread?.join(300L)
         }
     }
 
@@ -1510,6 +1652,8 @@ class FexWineGameRuntimeBackend(
         private const val XVFB_POLL_INTERVAL_MS = 50L
         private const val WINESERVER_READY_TIMEOUT_MS = 5_000L
         private const val WINESERVER_POLL_INTERVAL_MS = 50L
+        const val WINEBOOT_INIT_TIMEOUT_MS = 30_000L
+        const val WINEPREFIX_INIT_MARKER_NAME = ".initialized"
         const val MAX_TRACE_SERVER_MSG_LINES = 60
 
         internal fun isHighFreqServerOrMsgTrace(line: String): Boolean {

@@ -49,7 +49,7 @@ data class FexWineRuntimeConfig(
         val DEFAULT_TARGET_EXECUTABLES = listOf("stub.exe", "AliceInCradle.exe")
         const val DEFAULT_FEX_TSO_ENABLED = "1"
         const val DEFAULT_FEX_X87_REDUCED_PRECISION = "1"
-        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+server,+msg"
+        const val DEFAULT_WINE_DEBUG = "err+all,fixme-all,+x11drv"
         const val DEFAULT_DXVK_HUD = "fps"
         const val DEFAULT_WINE_DLL_OVERRIDES = "d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d"
         val DEFAULT_DXVK_DLLS = listOf("d3d11.dll", "dxgi.dll")
@@ -225,7 +225,7 @@ data class ProotGuestLayoutConfig(
     val guestDynamicLinkerPath: String = DEFAULT_GUEST_DYNAMIC_LINKER_PATH,
     val guestLinkerLibraryPath: String = DEFAULT_GUEST_LINKER_LIBRARY_PATH,
     val guestLibBindMappings: List<ProotBindMapping> = DEFAULT_LIB_BIND_MAPPINGS,
-    val guestDefaultPath: String = "/usr/bin:/wine/bin:/bin:/system/bin"
+    val guestDefaultPath: String = "/wine/bin:/usr/bin:/bin"
 ) {
     companion object {
         const val DEFAULT_GUEST_MINI_LIBS_DIR = "/usr/lib/mini-libs"
@@ -289,6 +289,17 @@ data class BuiltRuntimeEnv(
 object FexWineEnvBuilder {
     private val ROOTFS_IMAGE_EXTENSIONS = setOf("sqsh", "ero", "img", "squashfs")
     private val METADATA_ONLY_NAMES = setOf("rootfs_links.json", "build_metadata.json", "readme.md")
+    private val PROOT_STRIPPED_HOST_ENV_KEYS = setOf(
+        "BOOTCLASSPATH",
+        "DEX2OATBOOTCLASSPATH",
+        "SYSTEMSERVERCLASSPATH",
+        "STANDALONE_SYSTEMSERVER_JARS"
+    )
+    private val PROOT_STRIPPED_HOST_ENV_PREFIXES = listOf("ANDROID_SOCKET_")
+
+    private fun isStrippedProotHostEnvKey(key: String): Boolean =
+        key in PROOT_STRIPPED_HOST_ENV_KEYS ||
+            PROOT_STRIPPED_HOST_ENV_PREFIXES.any { prefix -> key.startsWith(prefix) }
 
     fun build(
         wineLayout: WineRuntimeLayout,
@@ -311,10 +322,11 @@ object FexWineEnvBuilder {
         val warnings = mutableListOf<String>()
         val result = LinkedHashMap<String, String>()
         // Preserve essential parent environment keys while dropping stale/empty FEX_ROOTFS and host LD_PRELOAD.
-        // When proot is enabled, also drop LD_LIBRARY_PATH from host env so Bionic libproot.so is never polluted by glibc libs.
+        // When proot is enabled, also drop LD_LIBRARY_PATH and irrelevant Android host variables
+        // (BOOTCLASSPATH, DEX2OATBOOTCLASSPATH, SYSTEMSERVERCLASSPATH, STANDALONE_SYSTEMSERVER_JARS, ANDROID_SOCKET_*).
         for ((k, v) in baseEnv) {
             if (k == "FEX_ROOTFS" || k == "LD_PRELOAD") continue
-            if (useProot && k == "LD_LIBRARY_PATH") continue
+            if (useProot && (k == "LD_LIBRARY_PATH" || isStrippedProotHostEnvKey(k))) continue
             result[k] = v
         }
 
@@ -356,17 +368,17 @@ object FexWineEnvBuilder {
         result["WINEDLLOVERRIDES"] = config.wineDllOverrides
 
         // 2. PATH / LD_LIBRARY_PATH / WINEDLLPATH mapped from proot guest view or host paths
-        val pathDirs = buildList {
-            if (useProot) {
-                guestLayout.guestDefaultPath.split(File.pathSeparator)
-                    .filter { it.isNotBlank() }
-                    .forEach(::add)
+        if (useProot) {
+            // Tighten guest PATH strictly to guest bin directories (exclude Android /system/bin)
+            result["PATH"] = guestLayout.guestDefaultPath
+        } else {
+            val pathDirs = buildList {
+                wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+                File(wineLayout.runtimeRoot, "bin").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
+            }.distinct()
+            if (pathDirs.isNotEmpty()) {
+                result["PATH"] = prependPathList(pathDirs.joinToString(File.pathSeparator), result["PATH"])
             }
-            wineLayout.wineBinary.parentFile?.takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-            File(wineLayout.runtimeRoot, "bin").takeIf { it.isDirectory }?.let { add(it.canonicalFile.absolutePath) }
-        }.distinct()
-        if (pathDirs.isNotEmpty()) {
-            result["PATH"] = prependPathList(pathDirs.joinToString(File.pathSeparator), result["PATH"])
         }
         // Under proot, NEVER export glibc LD_LIBRARY_PATH on the host ProcessBuilder env (protects Bionic libproot.so);
         // instead, LD_LIBRARY_PATH is exported strictly inside the guest via `/bin/sh -c`.

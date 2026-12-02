@@ -75,8 +75,21 @@ class R8H2ProotWineWrapperTest {
 
             val backend = FexWineGameRuntimeBackend(
                 pathProvider = paths,
-                baseEnvProvider = { mapOf("LANG" to "C.UTF-8", "LD_PRELOAD" to "/stale/libnoexec_hack.so", "LD_LIBRARY_PATH" to "/stale/host/lib") },
+                baseEnvProvider = {
+                    mapOf(
+                        "LANG" to "C.UTF-8",
+                        "PATH" to "/system/bin:/vendor/bin",
+                        "LD_PRELOAD" to "/stale/libnoexec_hack.so",
+                        "LD_LIBRARY_PATH" to "/stale/host/lib",
+                        "BOOTCLASSPATH" to "/apex/com.android.art/javalib/core-oj.jar",
+                        "DEX2OATBOOTCLASSPATH" to "/apex/com.android.art/javalib/core-oj.jar",
+                        "SYSTEMSERVERCLASSPATH" to "/system/framework/services.jar",
+                        "STANDALONE_SYSTEMSERVER_JARS" to "/apex/com.android.os.statsd/javalib/service-statsd.jar",
+                        "ANDROID_SOCKET_zygote" to "10"
+                    )
+                },
                 manageForegroundWineserver = false,
+                manageWinebootInit = false,
                 processFactory = { cmd, _, env ->
                     if (!cmd.any { it.contains("wineserver -k") }) {
                         capturedCmd = cmd
@@ -136,8 +149,13 @@ class R8H2ProotWineWrapperTest {
             assertEquals("/wine/bin/wineserver", capturedEnv["WINESERVER"])
             assertFalse("Host LD_PRELOAD must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_PRELOAD"))
             assertFalse("Host LD_LIBRARY_PATH must be stripped to protect Bionic libproot.so", capturedEnv.containsKey("LD_LIBRARY_PATH"))
-            assertTrue(capturedEnv["PATH"]!!.contains("/usr/bin"))
-            assertTrue(capturedEnv["PATH"]!!.contains("/wine/bin"))
+            assertFalse("BOOTCLASSPATH must be stripped for proot", capturedEnv.containsKey("BOOTCLASSPATH"))
+            assertFalse("DEX2OATBOOTCLASSPATH must be stripped for proot", capturedEnv.containsKey("DEX2OATBOOTCLASSPATH"))
+            assertFalse("SYSTEMSERVERCLASSPATH must be stripped for proot", capturedEnv.containsKey("SYSTEMSERVERCLASSPATH"))
+            assertFalse("STANDALONE_SYSTEMSERVER_JARS must be stripped for proot", capturedEnv.containsKey("STANDALONE_SYSTEMSERVER_JARS"))
+            assertFalse("ANDROID_SOCKET_* must be stripped for proot", capturedEnv.keys.any { it.startsWith("ANDROID_SOCKET_") })
+            assertEquals("/wine/bin:/usr/bin:/bin", capturedEnv["PATH"])
+            assertFalse("Guest PATH must exclude Android /system/bin", capturedEnv["PATH"]!!.contains("/system/bin"))
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
             assertEquals("d3d11,dxgi=n,b;winepulse.drv,winealsa.drv=d", capturedEnv["WINEDLLOVERRIDES"])
             assertFalse("FEX_ROOTFS must stay omitted when deps/fex is empty", capturedEnv.containsKey("FEX_ROOTFS"))
@@ -228,6 +246,8 @@ class R8H2ProotWineWrapperTest {
             var capturedCmd: List<String> = emptyList()
             var capturedXvfbCmd: List<String> = emptyList()
             var capturedWineserverDebugCmd: List<String> = emptyList()
+            var capturedWinebootCmd: List<String> = emptyList()
+            var winebootInvocations = 0
             var capturedWineserverKillCmd: List<String> = emptyList()
             var capturedEnv: Map<String, String> = emptyMap()
             var xvfbDestroyed = false
@@ -252,6 +272,7 @@ class R8H2ProotWineWrapperTest {
                 xvfbPollIntervalMs = 15L,
                 wineserverReadyTimeoutMs = 1_000L,
                 wineserverPollIntervalMs = 15L,
+                winebootTimeoutMs = 2_000L,
                 processFactory = { cmd, _, env ->
                     if (cmd.any { it.contains("wineserver -k") }) {
                         capturedWineserverKillCmd = cmd
@@ -279,7 +300,7 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { xvfbDestroyed = true }
                         }
-                    } else if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                    } else if (cmd.any { it.contains("wineserver -f -p") }) {
                         capturedWineserverDebugCmd = cmd
                         // Simulate wineserver creating /tmp/.wine-0/server-1234/socket
                         File(paths.x11TmpDir, ".wine-0/server-1234/socket").apply {
@@ -300,6 +321,14 @@ class R8H2ProotWineWrapperTest {
                             }
                             override fun destroy() { wineserverDestroyed = true }
                         }
+                    } else if (cmd.contains("wineboot") && cmd.contains("-u")) {
+                        capturedWinebootCmd = cmd
+                        winebootInvocations++
+                        MockProotProcess(
+                            stdout = "wineboot ok\n",
+                            stderr = "0024:trace:x11drv:init_display DISPLAY=:0\n",
+                            code = 0
+                        )
                     } else {
                         capturedCmd = cmd
                         capturedEnv = env
@@ -319,10 +348,25 @@ class R8H2ProotWineWrapperTest {
             assertTrue("Foreground wineserver must be started and destroyed on Wine exit", wineserverDestroyed)
             assertTrue(paths.shmDir.isDirectory)
             assertTrue(capturedLogs.any { it.contains("[SHM]") && it.contains("0777") })
-            assertTrue(capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
-            assertTrue(capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
+            assertFalse("Normal foreground wineserver stdout must NOT spam logs", capturedLogs.any { it == "[WINESERVER] wineserver: starting" })
+            assertFalse("Normal foreground wineserver stderr must NOT spam logs", capturedLogs.any { it == "[WINESERVER] 0020: *fd* created" })
             assertTrue(capturedLogs.any { it.contains("[WINESERVER] 服务 Socket 已就绪") && it.contains("server-1234/socket") })
-            assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p -d1") })
+            assertTrue(capturedWineserverDebugCmd.any { it.contains("export LD_LIBRARY_PATH=/usr/lib:/usr/lib/mini-libs:/wine/lib; exec /wine/bin/wineserver -f -p") })
+            assertFalse("Foreground wineserver must NOT pass -d1 spam flag", capturedWineserverDebugCmd.any { it.contains("-d1") })
+            assertEquals("First launch must run wineboot -u once", 1, winebootInvocations)
+            assertTrue(capturedWinebootCmd.contains("wineboot") && capturedWinebootCmd.contains("-u"))
+            val expectedInitMarker = File(
+                GamePathValidator.resolveProotWinePrefixHostDir(paths.prootTmpDir),
+                FexWineGameRuntimeBackend.WINEPREFIX_INIT_MARKER_NAME
+            )
+            assertTrue("wineboot -u must write .initialized marker on exitCode=0", expectedInitMarker.isFile)
+            assertTrue(capturedLogs.any { it.contains("[WINEBOOT] WINEPREFIX 初始化完成") })
+            // Second launch must skip wineboot -u because .initialized marker exists
+            val secondLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val secondRes = backend.launch(RuntimeLaunchRequest(gameDir, stubExe, onLog = { secondLogs += it }))
+            assertTrue(secondRes.success)
+            assertEquals("Second launch must skip wineboot -u when .initialized exists", 1, winebootInvocations)
+            assertTrue(secondLogs.any { it.contains("[WINEBOOT] 检测到已完成初始化标记") })
             assertTrue(capturedWineserverDebugCmd.contains("${paths.x11TmpDir.canonicalPath}:/tmp"))
             assertTrue(capturedWineserverDebugCmd.contains("${paths.shmDir.canonicalPath}:/dev/shm"))
             assertTrue(capturedWineserverDebugCmd.contains("${fakeKgsl.canonicalPath}:/dev/kgsl-3d0"))
@@ -347,7 +391,7 @@ class R8H2ProotWineWrapperTest {
             assertTrue(capturedLogs.any { it.contains("[ENV]") && it.contains("DISPLAY=:0") && it.contains("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json") })
             assertEquals("1", capturedEnv["FEX_TSOENABLED"])
             assertEquals("1", capturedEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("err+all,fixme-all,+server,+msg", capturedEnv["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,+x11drv", capturedEnv["WINEDEBUG"])
             assertEquals("fps", capturedEnv["DXVK_HUD"])
             assertEquals(":0", capturedEnv["DISPLAY"])
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", capturedEnv["VK_ICD_FILENAMES"])
@@ -486,7 +530,7 @@ class R8H2ProotWineWrapperTest {
                 wineserverReadyTimeoutMs = 500L,
                 wineserverPollIntervalMs = 10L,
                 processFactory = { cmd, _, _ ->
-                    if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                    if (cmd.any { it.contains("wineserver -f -p") }) {
                         MockProotProcess(
                             stdout = "",
                             stderr = "wineserver: /dev/shm Permission denied\n",
@@ -516,7 +560,7 @@ class R8H2ProotWineWrapperTest {
                 wineserverReadyTimeoutMs = 80L,
                 wineserverPollIntervalMs = 15L,
                 processFactory = { cmd, _, _ ->
-                    if (cmd.any { it.contains("wineserver -f -p -d1") }) {
+                    if (cmd.any { it.contains("wineserver -f -p") }) {
                         object : Process() {
                             private val out = ByteArrayInputStream(ByteArray(0))
                             private val err = ByteArrayInputStream("wineserver hung\n".toByteArray(StandardCharsets.UTF_8))
@@ -657,6 +701,7 @@ class R8H2ProotWineWrapperTest {
                 pathProvider = paths,
                 baseEnvProvider = { emptyMap() },
                 manageForegroundWineserver = false,
+                manageWinebootInit = false,
                 processFactory = { _, _, _ ->
                     throw IOException("Cannot run program \"libproot.so\": error=13, Permission denied")
                 },
@@ -673,6 +718,7 @@ class R8H2ProotWineWrapperTest {
                 pathProvider = paths,
                 baseEnvProvider = { emptyMap() },
                 manageForegroundWineserver = false,
+                manageWinebootInit = false,
                 processFactory = { _, _, _ ->
                     MockProotProcess(
                         stdout = "",
