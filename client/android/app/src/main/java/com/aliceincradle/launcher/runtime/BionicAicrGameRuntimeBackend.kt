@@ -98,6 +98,16 @@ class BionicAicrGameRuntimeBackend(
             }
         }
         val effectiveWineDebug = effectiveExtraEnv["WINEDEBUG"]?.takeIf { it.isNotBlank() } ?: "err+all,fixme-all"
+        val extraLibsDir = ensureBionicExtraLibsExtracted(request.onLog)
+        if (extraLibsDir != null) {
+            effectiveExtraEnv["AICL_EXTRA_LIBS_DIR"] = extraLibsDir.absolutePath
+            val existingLd = effectiveExtraEnv["LD_LIBRARY_PATH"]?.trim().orEmpty()
+            effectiveExtraEnv["LD_LIBRARY_PATH"] = if (existingLd.isEmpty()) {
+                extraLibsDir.absolutePath
+            } else {
+                "${extraLibsDir.absolutePath}:$existingLd"
+            }
+        }
         request.onLog("[BIONIC][ENV] WINEDEBUG=$effectiveWineDebug (extraEnvKeys=${effectiveExtraEnv.keys.joinToString(",")})")
         val bionicReadyVer = RuntimeAutoProvisioner.readReadyMarkerVersion(pathProvider.bionicWineDir) ?: "missing"
         val fexReadyVer = RuntimeAutoProvisioner.readReadyMarkerVersion(pathProvider.depsFexDir) ?: "missing"
@@ -256,6 +266,65 @@ class BionicAicrGameRuntimeBackend(
                 activeDesc.copy(isActive = false)
             )
         }
+    }
+
+    internal fun ensureBionicExtraLibsExtracted(onLog: (String) -> Unit): File? {
+        val targetDir = runCatching { pathProvider.bionicExtraLibsDir }.getOrElse { err ->
+            AppLogger.w(TAG, "Failed preparing runtime/extra_libs directory", err)
+            return null
+        }
+        var extracted = 0
+        var skipped = 0
+        var present = 0
+        for (libName in StoragePathProvider.BIONIC_EXTRA_LIB_FILES) {
+            val destFile = File(targetDir, libName)
+            val assetPath = "${StoragePathProvider.BIONIC_EXTRA_LIBS_ASSET_DIR}/$libName"
+            val stream = pathProvider.openBundledAsset(assetPath)
+            if (stream == null) {
+                if (destFile.isFile && destFile.length() > 0L) {
+                    present++
+                    skipped++
+                }
+                continue
+            }
+            val tmpFile = File(targetDir, "$libName.tmp")
+            try {
+                stream.use { input ->
+                    tmpFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (destFile.isFile && destFile.length() == tmpFile.length() && destFile.length() > 0L) {
+                    tmpFile.delete()
+                    destFile.setReadable(true, false)
+                    destFile.setExecutable(true, false)
+                    skipped++
+                    present++
+                } else {
+                    if (destFile.exists()) {
+                        destFile.delete()
+                    }
+                    if (!tmpFile.renameTo(destFile)) {
+                        tmpFile.copyTo(destFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    destFile.setReadable(true, false)
+                    destFile.setWritable(true, true)
+                    destFile.setExecutable(true, false)
+                    extracted++
+                    present++
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                AppLogger.w(TAG, "Failed extracting extra lib $libName", t)
+                onLog("[BIONIC][EXTRA_LIBS][WARN] 解压 $libName 失败: ${t.message}")
+            }
+        }
+        if (present > 0) {
+            onLog("[BIONIC][EXTRA_LIBS] dir=${targetDir.absolutePath} extracted=$extracted skipped=$skipped total=$present")
+            return targetDir
+        }
+        return null
     }
 
     companion object {
