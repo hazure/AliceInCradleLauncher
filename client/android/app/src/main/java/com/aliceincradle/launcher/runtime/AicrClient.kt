@@ -64,6 +64,7 @@ data class AicrSessionConfig(
     val winePrefixDir: String = "",
     val gameRootDir: String = "",
     val executablePath: String = "",
+    val gameArgs: List<String> = emptyList(),
     val dxvkDir: String? = null,
     val fexRootfs: String? = null,
     val dxvkDlls: List<String> = emptyList(),
@@ -83,6 +84,7 @@ data class AicrSessionConfig(
         if (winePrefixDir.isNotBlank()) put("winePrefixDir", winePrefixDir)
         if (gameRootDir.isNotBlank()) put("gameRootDir", gameRootDir)
         if (executablePath.isNotBlank()) put("executablePath", executablePath)
+        if (gameArgs.isNotEmpty()) put("gameArgs", JSONArray(gameArgs))
         if (!dxvkDir.isNullOrBlank()) put("dxvkDir", dxvkDir)
         if (!fexRootfs.isNullOrBlank()) put("fexRootfs", fexRootfs)
         if (dxvkDlls.isNotEmpty()) put("dxvkDlls", JSONArray(dxvkDlls))

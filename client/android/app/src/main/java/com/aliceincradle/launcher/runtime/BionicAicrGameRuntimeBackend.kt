@@ -100,6 +100,31 @@ class BionicAicrGameRuntimeBackend(
         val effectiveWineDebug = effectiveExtraEnv["WINEDEBUG"]?.takeIf { it.isNotBlank() } ?: "err+all,fixme-all"
         request.onLog("[BIONIC][ENV] WINEDEBUG=$effectiveWineDebug (extraEnvKeys=${effectiveExtraEnv.keys.joinToString(",")})")
 
+        val probeMode = effectiveExtraEnv[FexWineGameRuntimeBackend.ENV_WINE_PROBE]
+            ?.trim()
+            ?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf { it == WINE_PROBE_CMD || it == WINE_PROBE_WINECFG }
+
+        val resolvedExecutablePath: String
+        val resolvedGameArgs: List<String>
+        when (probeMode) {
+            WINE_PROBE_CMD -> {
+                resolvedExecutablePath = "cmd"
+                resolvedGameArgs = listOf("/c", "echo AICL_WINE_CMD_PROBE_OK & ver")
+                request.onLog("[BIONIC][PROBE] 启用 Wine 探针模式: cmd -> target=$resolvedExecutablePath args=${resolvedGameArgs.joinToString(" ")}")
+            }
+            WINE_PROBE_WINECFG -> {
+                resolvedExecutablePath = "winecfg"
+                resolvedGameArgs = emptyList()
+                request.onLog("[BIONIC][PROBE] 启用 Wine 探针模式: winecfg -> target=$resolvedExecutablePath")
+            }
+            else -> {
+                resolvedExecutablePath = request.executableFile.absolutePath
+                resolvedGameArgs = emptyList()
+                request.onLog("[BIONIC][LAUNCH] target=$resolvedExecutablePath")
+            }
+        }
+
         val sessionConfig = AicrSessionConfig(
             sessionId = sessionId,
             displayBackend = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC,
@@ -112,7 +137,8 @@ class BionicAicrGameRuntimeBackend(
             wineRuntimeDir = pathProvider.bionicWineDir.absolutePath,
             winePrefixDir = winePrefixDir.absolutePath,
             gameRootDir = request.gameRootDir.absolutePath,
-            executablePath = request.executableFile.absolutePath,
+            executablePath = resolvedExecutablePath,
+            gameArgs = resolvedGameArgs,
             dxvkDir = validDxvkDir?.absolutePath,
             fexRootfs = request.envOverrides["FEX_ROOTFS"]?.takeIf { it.isNotBlank() }
                 ?: pathProvider.depsFexDir.takeIf { it.isDirectory }?.absolutePath,
@@ -232,6 +258,8 @@ class BionicAicrGameRuntimeBackend(
         private const val TAG = "AICL_BIONIC_AICR"
         const val BACKEND_ID = "bionic_aicr"
         const val BACKEND_PRIORITY = 120
+        const val WINE_PROBE_CMD = "cmd"
+        const val WINE_PROBE_WINECFG = "winecfg"
         private const val STOP_GRACE_MS = 1_500L
         const val DEFAULT_DISPLAY_WIDTH = 1280
         const val DEFAULT_DISPLAY_HEIGHT = 720

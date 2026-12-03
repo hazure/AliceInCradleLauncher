@@ -360,6 +360,85 @@ class BionicRuntimeProvisioningAndBackendTest {
         }
     }
 
+    @Test
+    fun `bionic backend replaces executablePath and gameArgs when AICL_WINE_PROBE is cmd or winecfg`() = runBlocking {
+        val root = Files.createTempDirectory("aicl_bionic_probe_").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeLibDir = File(root, "nativeLibs").apply { mkdirs() }
+            File(nativeLibDir, StoragePathProvider.AICR_NATIVE_LIB_NAME).apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeLibDir }
+            )
+            File(paths.bionicWineDir, "bin").mkdirs()
+            File(paths.bionicWineDir, "bin/wine").apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+
+            var capturedCfg: org.json.JSONObject? = null
+            val fakeClient = AicrClient(
+                pathProvider = paths,
+                ioDispatcher = Dispatchers.Unconfined,
+                processFactory = { cmd, _ ->
+                    if (cmd.contains("launch")) {
+                        val cfgIdx = cmd.indexOf("--config")
+                        if (cfgIdx >= 0 && cfgIdx + 1 < cmd.size) {
+                            capturedCfg = org.json.JSONObject(File(cmd[cfgIdx + 1]).readText(StandardCharsets.UTF_8))
+                        }
+                    }
+                    ProcessBuilder("/system/bin/sh", "-c", "echo '{\"schemaVersion\":1,\"command\":\"launch\",\"event\":\"result\",\"success\":true}'").start()
+                }
+            )
+            val backend = BionicAicrGameRuntimeBackend(
+                pathProvider = paths,
+                aicrClient = fakeClient,
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val gameDir = File(root, "game").apply { mkdirs() }
+            val exeFile = File(gameDir, "AliceInCradle.exe").apply { writeBytes(byteArrayOf(0x4D, 0x5A)) }
+
+            // 1. cmd probe
+            val cmdLogs = mutableListOf<String>()
+            backend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = exeFile,
+                    envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to "cmd"),
+                    onLog = { cmdLogs += it }
+                )
+            )
+            assertEquals("cmd", capturedCfg?.optString("executablePath"))
+            val cmdArgs = capturedCfg?.optJSONArray("gameArgs")
+            assertEquals(2, cmdArgs?.length())
+            assertEquals("/c", cmdArgs?.optString(0))
+            assertEquals("echo AICL_WINE_CMD_PROBE_OK & ver", cmdArgs?.optString(1))
+            assertTrue(cmdLogs.any { it.contains("[BIONIC][PROBE]") && it.contains("target=cmd") })
+
+            // 2. winecfg probe
+            val cfgLogs = mutableListOf<String>()
+            backend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = exeFile,
+                    envOverrides = mapOf(FexWineGameRuntimeBackend.ENV_WINE_PROBE to "winecfg"),
+                    onLog = { cfgLogs += it }
+                )
+            )
+            assertEquals("winecfg", capturedCfg?.optString("executablePath"))
+            assertFalse("winecfg should not emit gameArgs", capturedCfg?.has("gameArgs") == true)
+            assertTrue(cfgLogs.any { it.contains("[BIONIC][PROBE]") && it.contains("target=winecfg") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256")
             .digest(bytes)
