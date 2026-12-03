@@ -49,6 +49,9 @@ class BionicRuntimeProvisioningAndBackendTest {
             assertEquals("${spec.id} SHA-256 must be 64 hex chars", 64, spec.expectedSha256.length)
             assertTrue("${spec.id} sizeBytes must be positive", spec.sizeBytes > 0L)
         }
+        assertEquals("r14-b5-wayland-ndk-r27c-api28", manifest.dacLayer.version)
+        assertEquals("3fc5f15fd7879cbf5bdbe07d219d91cccc89b1d1b929bb6dcdbb0285a313e8e0", manifest.dacLayer.expectedSha256)
+        assertEquals(11296L, manifest.dacLayer.sizeBytes)
         val fex = manifest.fexDlls
         assertTrue(fex.primaryUrl.startsWith("https://"))
         assertTrue(fex.primaryUrl.contains("/releases/download/wine-bionic-arm64-the412-v19-r14/fexcore-bionic-arm64.tar.gz"))
@@ -241,7 +244,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             paths.depsFexDir.mkdirs()
             RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
             paths.dacLayerDir.mkdirs()
-            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b5-wayland-ndk-r27c-api28", "dac_layer")
             paths.depsFexDir.mkdirs()
             File(paths.depsFexDir, "libarm64ecfex.dll").writeBytes(byteArrayOf(0x4D, 0x5A))
 
@@ -324,7 +327,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             paths.depsFexDir.mkdirs()
             RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
             paths.dacLayerDir.mkdirs()
-            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b5-wayland-ndk-r27c-api28", "dac_layer")
 
             var capturedExtraEnv: org.json.JSONObject? = null
             val fakeClient = AicrClient(
@@ -376,7 +379,7 @@ class BionicRuntimeProvisioningAndBackendTest {
                     it.contains("[BIONIC][DEPS]") &&
                         it.contains("bionic_wine=the412-v19-proton-11.0-3") &&
                         it.contains("fex=FEXCore-2611.1-PPA") &&
-                        it.contains("dac_layer=r14-b4-ndk-r27c-api28")
+                        it.contains("dac_layer=r14-b5-wayland-ndk-r27c-api28")
                 }
             )
         } finally {
@@ -410,7 +413,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             paths.depsFexDir.mkdirs()
             RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
             paths.dacLayerDir.mkdirs()
-            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b5-wayland-ndk-r27c-api28", "dac_layer")
 
             var capturedCfg: org.json.JSONObject? = null
             val fakeClient = AicrClient(

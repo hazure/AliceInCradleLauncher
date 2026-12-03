@@ -129,16 +129,16 @@ object RuntimeDepsManifestRepository {
 
     fun defaultDacLayerSpec(): DependencyAssetSpec = DependencyAssetSpec(
         id = "dac_layer",
-        displayName = "Bionic 原生 DAC Vulkan Layer (NDK r27c)",
-        version = "r14-b4-ndk-r27c-api28",
+        displayName = "Bionic 原生 DAC Vulkan Layer (Wayland WSI / NDK r27c)",
+        version = "r14-b5-wayland-ndk-r27c-api28",
         archiveName = "aicl-dac-arm64.tar.gz",
         primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz",
         mirrorUrls = listOf(
             "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz",
             "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz"
         ),
-        expectedSha256 = "5903b64e2d3e49c963100f1f03b3a6b790f0508b9ba3b97118879a9a1b1f13e5",
-        sizeBytes = 9773L
+        expectedSha256 = "3fc5f15fd7879cbf5bdbe07d219d91cccc89b1d1b929bb6dcdbb0285a313e8e0",
+        sizeBytes = 11296L
     )
 
     fun defaultFexDllsSpec(): DependencyAssetSpec = DependencyAssetSpec(
