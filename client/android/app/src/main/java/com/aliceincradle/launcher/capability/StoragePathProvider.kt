@@ -98,6 +98,7 @@ class StoragePathProvider(
     val wineRuntimeDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINE_DIR), "Runtime/wine")
     val miniLibsDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, MINI_LIBS_DIR), "Runtime/mini-libs")
     val winePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, WINEPREFIX_DIR), "Runtime/wineprefix")
+    val bionicWinePrefixDir: File get() = ensureReadableWritableDir(File(runtimeRootDir, BIONIC_WINEPREFIX_DIR), "Runtime/wineprefix_bionic")
 
     val dacDisplaySocketFile: File get() = File(dacSocketDir, DAC_DISPLAY_SOCKET_NAME)
     val dacInputSocketFile: File get() = File(dacSocketDir, DAC_INPUT_SOCKET_NAME)
@@ -298,6 +299,7 @@ class StoragePathProvider(
         const val DXVK_DIR = "dxvk"
         const val RUNTIME_DIR = "runtime"
         const val WINEPREFIX_DIR = "wineprefix"
+        const val BIONIC_WINEPREFIX_DIR = "wineprefix_bionic"
         const val RUNTIME_CONFIG_NAME = "runtime_env.json"
         const val AICP_DIR = "aicp"
         const val MANIFESTS_DIR = "manifests"

@@ -191,6 +191,72 @@ class BionicRuntimeProvisioningAndBackendTest {
         )
     }
 
+    @Test
+    fun `bionic backend uses isolated wineprefix_bionic separate from PRoot wineprefix`() = runBlocking {
+        val root = Files.createTempDirectory("aicl_bionic_prefix_iso_").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeLibDir = File(root, "nativeLibs").apply { mkdirs() }
+            File(nativeLibDir, StoragePathProvider.AICR_NATIVE_LIB_NAME).apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeLibDir }
+            )
+            File(paths.bionicWineDir, "bin").mkdirs()
+            File(paths.bionicWineDir, "bin/wine").apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+
+            assertEquals("wineprefix", paths.winePrefixDir.name)
+            assertEquals("wineprefix_bionic", paths.bionicWinePrefixDir.name)
+            assertFalse(
+                "Bionic WINEPREFIX must be isolated from legacy PRoot WINEPREFIX",
+                paths.bionicWinePrefixDir.canonicalPath == paths.winePrefixDir.canonicalPath
+            )
+
+            var capturedLaunchCmd: List<String>? = null
+            var capturedConfigPrefix: String? = null
+            val fakeClient = AicrClient(
+                pathProvider = paths,
+                ioDispatcher = Dispatchers.Unconfined,
+                processFactory = { cmd, _ ->
+                    if (cmd.contains("launch")) {
+                        capturedLaunchCmd = cmd
+                        val cfgIdx = cmd.indexOf("--config")
+                        if (cfgIdx >= 0 && cfgIdx + 1 < cmd.size) {
+                            val cfgText = File(cmd[cfgIdx + 1]).readText(StandardCharsets.UTF_8)
+                            capturedConfigPrefix = org.json.JSONObject(cfgText).optString("winePrefixDir", "")
+                        }
+                    }
+                    ProcessBuilder("/system/bin/sh", "-c", "echo '{\"schemaVersion\":1,\"command\":\"launch\",\"event\":\"result\",\"success\":true}'").start()
+                }
+            )
+            val backend = BionicAicrGameRuntimeBackend(
+                pathProvider = paths,
+                aicrClient = fakeClient,
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val gameDir = File(root, "game").apply { mkdirs() }
+            val exeFile = File(gameDir, "AliceInCradle.exe").apply { writeBytes(byteArrayOf(0x4D, 0x5A)) }
+            backend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = exeFile
+                )
+            )
+            assertTrue("launch command should pass --config", capturedLaunchCmd?.contains("--config") == true)
+            assertEquals(paths.bionicWinePrefixDir.absolutePath, capturedConfigPrefix)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256")
             .digest(bytes)

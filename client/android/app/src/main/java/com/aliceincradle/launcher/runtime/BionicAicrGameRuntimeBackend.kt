@@ -79,7 +79,7 @@ class BionicAicrGameRuntimeBackend(
         val inputSock = pathProvider.dacInputSocketFile(sessionId).absolutePath
         val pidFile = File(sockDir, "$sessionId.pid")
         val configFile = pathProvider.dacSessionConfigFile(sessionId)
-        val winePrefixDir = pathProvider.winePrefixDir
+        val winePrefixDir = pathProvider.bionicWinePrefixDir
         val dacLayerDir = pathProvider.dacLayerDir
         val validDxvkDir = pathProvider.depsDxvkDir.takeIf { it.isDirectory }
         val targetWidth = request.envOverrides["AICL_DAC_WIDTH"]?.toIntOrNull() ?: DEFAULT_DISPLAY_WIDTH
