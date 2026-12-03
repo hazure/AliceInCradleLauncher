@@ -3,6 +3,9 @@ package com.aliceincradle.launcher.display
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.runtime.BionicAicrGameRuntimeBackend
+import com.aliceincradle.launcher.runtime.EnvironmentManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileDescriptor
@@ -150,5 +153,28 @@ class WaylandShmAndExtraLibsTest {
         assertNotNull(resumedInfo)
         assertEquals(0xFF332211.toInt(), outPixels[0])
         assertEquals(0xFFCCBBAA.toInt(), outPixels[1])
+    }
+
+    @Test
+    fun resetBionicWinePrefixOnlyPreservesDepsAndGameDirs() = runBlocking {
+        val filesRoot = tempFolder.newFolder("reset_files")
+        val cacheRoot = tempFolder.newFolder("reset_cache")
+        val provider = StoragePathProvider(
+            filesDirProvider = { filesRoot },
+            cacheDirProvider = { cacheRoot }
+        )
+        val bionicPrefix = provider.bionicWinePrefixDir
+        val regFile = File(bionicPrefix, "system.reg").apply { writeText("WINE REGISTRY") }
+        val depsMarker = File(provider.bionicWineDir, ".ready").apply {
+            parentFile?.mkdirs()
+            writeText("v19")
+        }
+        val gameExe = File(provider.gamesDir, "AliceInCradle.exe").apply { writeText("MZ") }
+
+        val res = EnvironmentManager.resetBionicWinePrefixOnly(provider, Dispatchers.IO)
+        assertTrue(res.success)
+        assertFalse("Expected wineprefix_bionic to be deleted", regFile.exists())
+        assertTrue("Expected deps/bionic_wine/.ready to be preserved", depsMarker.isFile)
+        assertTrue("Expected game exe to be preserved", gameExe.isFile)
     }
 }

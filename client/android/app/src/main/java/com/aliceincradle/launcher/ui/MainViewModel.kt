@@ -2654,6 +2654,21 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun resetBionicWinePrefix() {
+        if (_uiState.value.gameRuntime.phase == GameLaunchPhase.RUNNING ||
+            _uiState.value.gameRuntime.phase == GameLaunchPhase.PREPARING
+        ) {
+            stopGame()
+        }
+        val storagePaths = storagePathProviderOverride
+            ?: appContext?.let { CapabilityStoragePathProvider(it) }
+            ?: return
+        workerScope.launch {
+            val res = EnvironmentManager.resetBionicWinePrefixOnly(storagePaths, ioDispatcher)
+            publishEnvSnackbar(res.message)
+        }
+    }
+
     fun refreshCacheSize() {
         val storagePaths = storagePathProviderOverride
             ?: appContext?.let { CapabilityStoragePathProvider(it) }

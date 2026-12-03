@@ -113,6 +113,42 @@ object EnvironmentManager {
     }
 
     /**
+     * Safely deletes ONLY the isolated Bionic Wine prefix directory (`files/runtime/wineprefix_bionic`),
+     * strictly preserving downloaded `deps/` components and game directories.
+     */
+    suspend fun resetBionicWinePrefixOnly(
+        pathProvider: StoragePathProvider,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): EnvironmentResetResult = withContext(ioDispatcher) {
+        val cleared = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        try {
+            val sandboxRoot = pathProvider.filesRoot.canonicalFile
+            val sandboxPrefix = sandboxRoot.path.trimEnd(File.separatorChar)
+            val bionicPrefixDir = File(
+                File(sandboxRoot, StoragePathProvider.RUNTIME_DIR),
+                StoragePathProvider.BIONIC_WINEPREFIX_DIR
+            )
+            deleteSandboxDirSafely(bionicPrefixDir, sandboxPrefix)
+            cleared += StoragePathProvider.BIONIC_WINEPREFIX_DIR
+        } catch (t: Throwable) {
+            failed += StoragePathProvider.BIONIC_WINEPREFIX_DIR
+            AppLogger.e(TAG, "Failed resetting Bionic WINEPREFIX container", t)
+        }
+        val ok = failed.isEmpty()
+        EnvironmentResetResult(
+            success = ok,
+            clearedDirectories = cleared,
+            failedDirectories = failed,
+            message = if (ok) {
+                "已重置 Bionic 前缀（deps 与游戏文件未受影响），下次启动将自动重建"
+            } else {
+                "重置 Bionic 前缀失败"
+            }
+        )
+    }
+
+    /**
      * Computes total size of `cacheDir` in bytes on [ioDispatcher].
      */
     suspend fun calculateCacheSizeBytes(

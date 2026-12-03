@@ -51,6 +51,7 @@ fun SettingsScreen(
     onSelectRuntimeBackend: (RuntimeBackendPreference) -> Unit = {},
     onClearCache: () -> Unit,
     onClearOldLogs: () -> Unit,
+    onResetBionicPrefix: () -> Unit = {},
     onToggleDeveloperOptions: (Boolean) -> Unit,
     onRunWineProbe: () -> Unit,
     modifier: Modifier = Modifier
@@ -220,6 +221,19 @@ fun SettingsScreen(
                             Text(text = stringResource(R.string.settings_clear_old_logs), maxLines = 1, softWrap = false)
                         }
                     }
+                    OutlinedButton(
+                        onClick = onResetBionicPrefix,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_reset_bionic_prefix_btn")
+                    ) {
+                        Text(text = "重置 Bionic 前缀", maxLines = 1, softWrap = false)
+                    }
+                    Text(
+                        text = "仅安全清理 runtime/wineprefix_bionic 容器目录，不会删除已下载的 deps 组件与游戏文件。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

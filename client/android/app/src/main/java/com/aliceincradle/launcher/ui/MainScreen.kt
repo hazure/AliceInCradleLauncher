@@ -225,6 +225,7 @@ fun MainScreen(viewModel: MainViewModel) {
                             }
                         },
                         onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
+                        onResetBionicPrefix = { viewModel.resetBionicWinePrefix() },
                         onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
                         onRunWineProbe = {
                             viewModel.closeSecondaryRoute()
@@ -352,6 +353,7 @@ fun MainScreen(viewModel: MainViewModel) {
                             }
                         },
                         onClearOldLogs = { viewModel.clearOldLogs(oldLogsClearedMsg) },
+                        onResetBionicPrefix = { viewModel.resetBionicWinePrefix() },
                         onToggleDeveloperOptions = { viewModel.setDeveloperOptionsEnabled(it) },
                         onRunWineProbe = {
                             viewModel.navigateBackInMore()
