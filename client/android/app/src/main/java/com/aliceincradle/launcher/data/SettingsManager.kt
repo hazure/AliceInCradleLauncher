@@ -30,6 +30,16 @@ enum class AppLanguage(val key: String) {
     }
 }
 
+enum class RuntimeBackendPreference(val key: String) {
+    BIONIC_AICR("bionic_aicr"),
+    PROOT_FEX("proot_fex");
+
+    companion object {
+        fun fromKey(raw: String?): RuntimeBackendPreference =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: BIONIC_AICR
+    }
+}
+
 data class EnvVarEntry(
     val key: String,
     val value: String,
@@ -39,6 +49,7 @@ data class EnvVarEntry(
 data class AppSettingsSnapshot(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val language: AppLanguage = AppLanguage.ZH_CN,
+    val runtimeBackend: RuntimeBackendPreference = RuntimeBackendPreference.BIONIC_AICR,
     val developerOptionsEnabled: Boolean = false,
     val autoScrollLogs: Boolean = true,
     val showDxvkHud: Boolean = true,
@@ -124,6 +135,10 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
 
     fun setLanguage(language: AppLanguage) {
         updateAndPersist { it.copy(language = language) }
+    }
+
+    fun setRuntimeBackend(backend: RuntimeBackendPreference) {
+        updateAndPersist { it.copy(runtimeBackend = backend) }
     }
 
     fun setDeveloperOptionsEnabled(enabled: Boolean) {
@@ -245,6 +260,9 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
             AppSettingsSnapshot(
                 themeMode = ThemeMode.fromKey(p.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.key)),
                 language = AppLanguage.fromKey(p.getString(KEY_LANGUAGE, AppLanguage.ZH_CN.key)),
+                runtimeBackend = RuntimeBackendPreference.fromKey(
+                    p.getString(KEY_RUNTIME_BACKEND, RuntimeBackendPreference.BIONIC_AICR.key)
+                ),
                 developerOptionsEnabled = p.getBoolean(KEY_DEV_OPTIONS, false),
                 autoScrollLogs = p.getBoolean(KEY_AUTO_SCROLL_LOGS, true),
                 showDxvkHud = p.getBoolean(KEY_SHOW_DXVK_HUD, true),
@@ -268,6 +286,7 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
             p.edit()
                 .putString(KEY_THEME_MODE, snapshot.themeMode.key)
                 .putString(KEY_LANGUAGE, snapshot.language.key)
+                .putString(KEY_RUNTIME_BACKEND, snapshot.runtimeBackend.key)
                 .putBoolean(KEY_DEV_OPTIONS, snapshot.developerOptionsEnabled)
                 .putBoolean(KEY_AUTO_SCROLL_LOGS, snapshot.autoScrollLogs)
                 .putBoolean(KEY_SHOW_DXVK_HUD, snapshot.showDxvkHud)
@@ -303,6 +322,7 @@ class SettingsManager(private val prefs: SharedPreferences? = null) {
         private const val PREFS_NAME = "aicl_settings_v1"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_LANGUAGE = "language"
+        private const val KEY_RUNTIME_BACKEND = "runtime_backend"
         private const val KEY_DEV_OPTIONS = "dev_options"
         private const val KEY_AUTO_SCROLL_LOGS = "auto_scroll_logs"
         private const val KEY_SHOW_DXVK_HUD = "show_dxvk_hud"

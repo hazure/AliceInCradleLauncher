@@ -1,0 +1,236 @@
+package com.aliceincradle.launcher.runtime
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aliceincradle.launcher.capability.AicpBuildMode
+import com.aliceincradle.launcher.capability.RuntimeDepsManifest
+import com.aliceincradle.launcher.capability.RuntimeDepsManifestRepository
+import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.data.RuntimeBackendPreference
+import com.aliceincradle.launcher.data.SettingsManager
+import com.aliceincradle.launcher.ui.MainViewModel
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+@Config(sdk = [34])
+class BionicRuntimeProvisioningAndBackendTest {
+
+    @Test
+    fun `default manifest pins explicit Pre-Release tag URLs and SHA-256 for bionicWine and dacLayer`() {
+        val manifest = RuntimeDepsManifestRepository.defaultManifest()
+        listOf(manifest.bionicWine, manifest.dacLayer).forEach { spec ->
+            assertTrue("${spec.id} must use https://", spec.primaryUrl.startsWith("https://"))
+            assertFalse(
+                "${spec.id} must NOT rely on GitHub /releases/latest (ignores Pre-Release)",
+                spec.primaryUrl.contains("/releases/latest")
+            )
+            assertTrue(
+                "${spec.id} should pin explicit release tag",
+                spec.primaryUrl.contains("/releases/download/wine-bionic-arm64-proton-11.0-3-r14/")
+            )
+            assertTrue("${spec.id} must provide mirrors", spec.mirrorUrls.isNotEmpty())
+            assertEquals("${spec.id} SHA-256 must be 64 hex chars", 64, spec.expectedSha256.length)
+            assertTrue("${spec.id} sizeBytes must be positive", spec.sizeBytes > 0L)
+        }
+    }
+
+    @Test
+    fun `bionic backend provisioning downloads bionic_wine and dac_layer without downloading PRoot wine`() = runBlocking {
+        val root = Files.createTempDirectory("aicl_bionic_prov_test_").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeLibDir = File(root, "nativeLibs").apply { mkdirs() }
+            File(nativeLibDir, StoragePathProvider.AICP_NATIVE_LIB_NAME).apply {
+                writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+                setExecutable(true, false)
+            }
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeLibDir }
+            )
+
+            // Pre-populate DXVK so only bionic_wine + dac_layer are missing
+            paths.depsDxvkDir.mkdirs()
+            File(paths.depsDxvkDir, "d3d11.dll").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte()))
+            File(paths.depsDxvkDir, "dxgi.dll").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte()))
+
+            val bionicTarGz = buildTarGz(
+                linkedMapOf(
+                    "bin/wine" to "#!/system/bin/sh\necho wine\n".toByteArray(),
+                    "bin/wineserver" to "#!/system/bin/sh\necho ws\n".toByteArray(),
+                    "BUILD_METADATA.json" to """{"status":"verified_bionic_prebuilt"}""".toByteArray()
+                )
+            )
+            val dacTarGz = buildTarGz(
+                linkedMapOf(
+                    "libaicl_dac.so" to byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+                    "libVkLayer_aicl_dac.so" to byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+                    "VkLayer_aicl_dac.json" to """{"file_format_version":"1.0.0"}""".toByteArray()
+                )
+            )
+
+            val defaultManifest = RuntimeDepsManifestRepository.defaultManifest()
+            val testManifest = RuntimeDepsManifest(
+                schemaVersion = defaultManifest.schemaVersion,
+                aicp = defaultManifest.aicp,
+                wine = defaultManifest.wine,
+                dxvk = defaultManifest.dxvk,
+                miniLibs = defaultManifest.miniLibs,
+                bionicWine = defaultManifest.bionicWine.copy(
+                    expectedSha256 = sha256Hex(bionicTarGz),
+                    sizeBytes = bionicTarGz.size.toLong()
+                ),
+                dacLayer = defaultManifest.dacLayer.copy(
+                    expectedSha256 = sha256Hex(dacTarGz),
+                    sizeBytes = dacTarGz.size.toLong()
+                )
+            )
+
+            val requestedUrls = mutableListOf<String>()
+            val transport = object : AssetHttpTransport {
+                override fun open(
+                    url: String,
+                    connectTimeoutMs: Int,
+                    readTimeoutMs: Int
+                ): HttpStreamResponse {
+                    requestedUrls += url
+                    val payload = when {
+                        url.endsWith("wine-bionic-arm64.tar.gz") -> bionicTarGz
+                        url.endsWith("aicl-dac-arm64.tar.gz") -> dacTarGz
+                        else -> error("Unexpected download URL in Bionic mode: $url")
+                    }
+                    return HttpStreamResponse(
+                        statusCode = 200,
+                        contentLength = payload.size.toLong(),
+                        bodyStream = ByteArrayInputStream(payload)
+                    )
+                }
+            }
+
+            val provisioner = RuntimeAutoProvisioner(
+                pathProvider = paths,
+                buildMode = AicpBuildMode.DEBUG_BUNDLED,
+                manifestProvider = { testManifest },
+                downloader = RuntimeAssetDownloader(transport = transport, ioDispatcher = Dispatchers.Unconfined),
+                ioDispatcher = Dispatchers.Unconfined,
+                backendPreferenceProvider = { RuntimeBackendPreference.BIONIC_AICR }
+            )
+
+            val before = provisioner.checkReadiness()
+            assertEquals(
+                listOf(RuntimeComponentId.BIONIC_WINE, RuntimeComponentId.DAC_LAYER),
+                before.missingComponents
+            )
+            assertFalse(RuntimeComponentId.WINE in before.missingComponents)
+
+            val after = provisioner.provisionMissing()
+            assertTrue("Bionic environment should be ready after provisioning", after.isReady)
+            assertTrue(File(paths.bionicWineDir, "bin/wine").canExecute())
+            assertTrue(File(paths.bionicWineDir, "bin/wineserver").canExecute())
+            assertTrue(RuntimeAutoProvisioner.isReadyMarkerValid(paths.bionicWineDir, testManifest.bionicWine.version))
+            assertTrue(paths.dacLayerLibraryFile.canExecute())
+            assertTrue(paths.dacLayerManifestFile.isFile)
+            assertTrue(RuntimeAutoProvisioner.isReadyMarkerValid(paths.dacLayerDir, testManifest.dacLayer.version))
+            assertTrue(
+                "Must never download 209MB PRoot hangover archive in Bionic mode",
+                requestedUrls.none { it.contains("hangover") || it.contains("proot") }
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `switching runtime backend updates settings and home version overview wine label`() {
+        val settingsManager = SettingsManager(prefs = null)
+        val vm = MainViewModel(
+            settingsManagerOverride = settingsManager,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        // Default is BIONIC_AICR
+        assertEquals(RuntimeBackendPreference.BIONIC_AICR, vm.settings.value.runtimeBackend)
+        vm.refreshVersionOverview()
+        assertEquals(
+            "proton-11.0-3-20261201 (Bionic)",
+            vm.uiState.value.versionOverview.wineVersion
+        )
+
+        // Switch to legacy PRoot FEX + Wine
+        vm.setRuntimeBackend(RuntimeBackendPreference.PROOT_FEX)
+        assertEquals(RuntimeBackendPreference.PROOT_FEX, vm.settings.value.runtimeBackend)
+        assertEquals(
+            "hangover-11.16 (PRoot)",
+            vm.uiState.value.versionOverview.wineVersion
+        )
+
+        // Switch back to Bionic + AICR
+        vm.setRuntimeBackend(RuntimeBackendPreference.BIONIC_AICR)
+        assertEquals(
+            "proton-11.0-3-20261201 (Bionic)",
+            vm.uiState.value.versionOverview.wineVersion
+        )
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private fun buildTarGz(entries: Map<String, ByteArray>): ByteArray {
+        val tarOut = ByteArrayOutputStream()
+        for ((name, data) in entries) {
+            val header = ByteArray(512)
+            val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
+            System.arraycopy(nameBytes, 0, header, 0, nameBytes.size.coerceAtMost(100))
+            writeOctal(header, 100, 8, 0b110100100L) // 0644
+            writeOctal(header, 108, 8, 0L)
+            writeOctal(header, 116, 8, 0L)
+            writeOctal(header, 124, 12, data.size.toLong())
+            writeOctal(header, 136, 12, 1700000000L)
+            for (i in 148 until 156) header[i] = ' '.code.toByte()
+            header[156] = '0'.code.toByte()
+            "ustar".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 257)
+            header[263] = '0'.code.toByte()
+            header[264] = '0'.code.toByte()
+            var checksum = 0L
+            for (b in header) checksum += (b.toInt() and 0xFF)
+            writeOctal(header, 148, 8, checksum)
+            tarOut.write(header)
+            tarOut.write(data)
+            val pad = (512 - (data.size % 512)) % 512
+            if (pad > 0) tarOut.write(ByteArray(pad))
+        }
+        tarOut.write(ByteArray(1024))
+        val gzOut = ByteArrayOutputStream()
+        GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
+        return gzOut.toByteArray()
+    }
+
+    private fun writeOctal(buf: ByteArray, offset: Int, length: Int, value: Long) {
+        val oct = java.lang.Long.toOctalString(value).padStart(length - 1, '0')
+        val bytes = oct.toByteArray(StandardCharsets.US_ASCII)
+        val copyLen = bytes.size.coerceAtMost(length - 1)
+        System.arraycopy(bytes, bytes.size - copyLen, buf, offset, copyLen)
+        buf[offset + length - 1] = 0
+    }
+}

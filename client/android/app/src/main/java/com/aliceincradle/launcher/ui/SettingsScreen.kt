@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.aliceincradle.launcher.R
 import com.aliceincradle.launcher.data.AppLanguage
 import com.aliceincradle.launcher.data.AppSettingsSnapshot
+import com.aliceincradle.launcher.data.RuntimeBackendPreference
 import com.aliceincradle.launcher.data.ThemeMode
 import com.aliceincradle.launcher.data.formatFileSize
 
@@ -47,6 +48,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onSelectRuntimeBackend: (RuntimeBackendPreference) -> Unit = {},
     onClearCache: () -> Unit,
     onClearOldLogs: () -> Unit,
     onToggleDeveloperOptions: (Boolean) -> Unit,
@@ -141,6 +143,38 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_lang_en")
                         )
                     }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = stringResource(R.string.settings_runtime_backend),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settings.runtimeBackend == RuntimeBackendPreference.BIONIC_AICR,
+                            onClick = { onSelectRuntimeBackend(RuntimeBackendPreference.BIONIC_AICR) },
+                            label = { Text(text = stringResource(R.string.settings_runtime_backend_bionic)) },
+                            modifier = Modifier.testTag("settings_backend_bionic")
+                        )
+                        FilterChip(
+                            selected = settings.runtimeBackend == RuntimeBackendPreference.PROOT_FEX,
+                            onClick = { onSelectRuntimeBackend(RuntimeBackendPreference.PROOT_FEX) },
+                            label = { Text(text = stringResource(R.string.settings_runtime_backend_proot)) },
+                            modifier = Modifier.testTag("settings_backend_proot")
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            if (settings.runtimeBackend == RuntimeBackendPreference.BIONIC_AICR) {
+                                R.string.settings_runtime_backend_desc_bionic
+                            } else {
+                                R.string.settings_runtime_backend_desc_proot
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

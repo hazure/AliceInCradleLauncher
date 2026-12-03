@@ -22,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +53,7 @@ import com.aliceincradle.launcher.R
 import com.aliceincradle.launcher.data.AppSettingsSnapshot
 import com.aliceincradle.launcher.data.EnvVarEntry
 import com.aliceincradle.launcher.data.EnvVarValidationResult
+import com.aliceincradle.launcher.data.RuntimeBackendPreference
 import com.aliceincradle.launcher.data.SettingsManager
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,6 +68,7 @@ fun EnvConfigScreen(
     onToggleAudioDriver: (Boolean) -> Unit,
     @Suppress("UNUSED_PARAMETER")
     onToggleNoExecHack: (Boolean) -> Unit = {},
+    onSelectRuntimeBackend: (RuntimeBackendPreference) -> Unit = {},
     onRebuildWinePrefix: () -> Unit,
     onFullResetEnvironment: () -> Unit,
     modifier: Modifier = Modifier
@@ -215,6 +218,39 @@ fun EnvConfigScreen(
                 expanded = togglesExpanded,
                 onToggle = { togglesExpanded = !togglesExpanded }
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_runtime_backend),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settings.runtimeBackend == RuntimeBackendPreference.BIONIC_AICR,
+                            onClick = { onSelectRuntimeBackend(RuntimeBackendPreference.BIONIC_AICR) },
+                            label = { Text(text = stringResource(R.string.settings_runtime_backend_bionic)) },
+                            modifier = Modifier.testTag("env_backend_bionic")
+                        )
+                        FilterChip(
+                            selected = settings.runtimeBackend == RuntimeBackendPreference.PROOT_FEX,
+                            onClick = { onSelectRuntimeBackend(RuntimeBackendPreference.PROOT_FEX) },
+                            label = { Text(text = stringResource(R.string.settings_runtime_backend_proot)) },
+                            modifier = Modifier.testTag("env_backend_proot")
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            if (settings.runtimeBackend == RuntimeBackendPreference.BIONIC_AICR) {
+                                R.string.settings_runtime_backend_desc_bionic
+                            } else {
+                                R.string.settings_runtime_backend_desc_proot
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider()
                 ToggleRow(
                     title = stringResource(R.string.env_toggle_dxvk_hud),
                     description = stringResource(R.string.env_toggle_dxvk_hud_desc),

@@ -206,6 +206,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         onToggleDxvkHud = { viewModel.setShowDxvkHud(it) },
                         onToggleAudioDriver = { viewModel.setEnableAudioDriver(it) },
                         onToggleNoExecHack = { viewModel.setEnableNoExecHack(it) },
+                        onSelectRuntimeBackend = { viewModel.setRuntimeBackend(it) },
                         onRebuildWinePrefix = { viewModel.rebuildWinePrefix() },
                         onFullResetEnvironment = { viewModel.resetEnvironment() }
                     )
@@ -216,6 +217,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         onBack = { viewModel.closeSecondaryRoute() },
                         onSelectTheme = { viewModel.setThemeMode(it) },
                         onSelectLanguage = { viewModel.setLanguage(it) },
+                        onSelectRuntimeBackend = { viewModel.setRuntimeBackend(it) },
                         onClearCache = {
                             viewModel.clearAppCache { freed ->
                                 context.getString(R.string.settings_cache_cleared, formatFileSize(freed))
@@ -342,6 +344,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         onBack = { viewModel.navigateBackInMore() },
                         onSelectTheme = { viewModel.setThemeMode(it) },
                         onSelectLanguage = { viewModel.setLanguage(it) },
+                        onSelectRuntimeBackend = { viewModel.setRuntimeBackend(it) },
                         onClearCache = {
                             viewModel.clearAppCache { freed ->
                                 context.getString(R.string.settings_cache_cleared, formatFileSize(freed))

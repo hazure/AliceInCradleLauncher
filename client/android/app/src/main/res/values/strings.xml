@@ -144,4 +144,11 @@
     <string name="dialog_extract_failed_title">安装/解压校验失败</string>
     <string name="dialog_extract_done_title">安装完成</string>
     <string name="dialog_ok">确定</string>
+
+    <!-- Runtime Backend Selector -->
+    <string name="settings_runtime_backend">游戏运行后端</string>
+    <string name="settings_runtime_backend_bionic">Bionic + AICR（推荐）</string>
+    <string name="settings_runtime_backend_proot">旧 PRoot FEX + Wine</string>
+    <string name="settings_runtime_backend_desc_bionic">原生 Bionic Wine + DAC 图形层，无需 PRoot 翻译层</string>
+    <string name="settings_runtime_backend_desc_proot">兼容旧版 Hangover PRoot + Xvfb 渲染路线</string>
 </resources>

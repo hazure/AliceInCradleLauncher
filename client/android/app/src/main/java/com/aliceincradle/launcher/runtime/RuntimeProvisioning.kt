@@ -9,6 +9,8 @@ import com.aliceincradle.launcher.capability.RuntimeDepsManifest
 import com.aliceincradle.launcher.capability.RuntimeDepsManifestRepository
 import com.aliceincradle.launcher.capability.RuntimeProvisionerProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.data.RuntimeBackendPreference
+import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.io.IOException
@@ -28,7 +30,9 @@ import kotlinx.coroutines.withContext
 enum class RuntimeComponentId(val displayName: String) {
     AICP("AICP 补丁引擎"),
     WINE("Wine 运行时"),
-    DXVK("DXVK 图形库")
+    DXVK("DXVK 图形库"),
+    BIONIC_WINE("Bionic Wine 运行时"),
+    DAC_LAYER("DAC 图形层")
 }
 
 enum class ComponentReadinessState(val label: String) {
@@ -78,10 +82,40 @@ data class ProvisionProgressUpdate(
  * a dead error state at startup (missing assets map to `UNINITIALIZED` so users can auto-provision).
  */
 object EnvironmentReadinessChecker {
+    fun requiredComponentsFor(backendPreference: RuntimeBackendPreference): List<RuntimeComponentId> =
+        when (backendPreference) {
+            RuntimeBackendPreference.BIONIC_AICR -> listOf(
+                RuntimeComponentId.AICP,
+                RuntimeComponentId.BIONIC_WINE,
+                RuntimeComponentId.DAC_LAYER,
+                RuntimeComponentId.DXVK
+            )
+            RuntimeBackendPreference.PROOT_FEX -> listOf(
+                RuntimeComponentId.AICP,
+                RuntimeComponentId.WINE,
+                RuntimeComponentId.DXVK
+            )
+        }
+
+    fun isBionicWineReady(pathProvider: StoragePathProvider): Boolean {
+        val dir = pathProvider.bionicWineDir
+        return File(dir, "bin/wine").isFile &&
+            File(dir, "bin/wineserver").isFile &&
+            RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+    }
+
+    fun isDacLayerReady(pathProvider: StoragePathProvider): Boolean {
+        val dir = pathProvider.dacLayerDir
+        return pathProvider.dacLayerLibraryFile.isFile &&
+            pathProvider.dacLayerManifestFile.isFile &&
+            RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+    }
+
     fun check(
         pathProvider: StoragePathProvider,
         buildMode: AicpBuildMode,
-        manifest: RuntimeDepsManifest = RuntimeDepsManifestRepository.load(pathProvider.depsManifestFile)
+        manifest: RuntimeDepsManifest = RuntimeDepsManifestRepository.load(pathProvider.depsManifestFile),
+        backendPreference: RuntimeBackendPreference = RuntimeBackendPreference.PROOT_FEX
     ): EnvironmentReadinessReport {
         val aicpProbe = AicpAssetDeployer.probeAicpStatus(pathProvider, buildMode)
         val aicpSnapshot = when (aicpProbe.status) {
@@ -142,7 +176,40 @@ object EnvironmentReadinessChecker {
             )
         }
 
-        val snapshots = listOf(aicpSnapshot, wineSnapshot, dxvkSnapshot)
+        val snapshots = when (backendPreference) {
+            RuntimeBackendPreference.BIONIC_AICR -> {
+                val bionicReady = isBionicWineReady(pathProvider)
+                val bionicSnapshot = if (bionicReady) {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.BIONIC_WINE,
+                        state = ComponentReadinessState.READY,
+                        detail = "已就绪 (${manifest.bionicWine.version})"
+                    )
+                } else {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.BIONIC_WINE,
+                        state = ComponentReadinessState.UNINITIALIZED,
+                        detail = "未初始化 (${manifest.bionicWine.version})"
+                    )
+                }
+                val dacReady = isDacLayerReady(pathProvider)
+                val dacSnapshot = if (dacReady) {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.DAC_LAYER,
+                        state = ComponentReadinessState.READY,
+                        detail = "已就绪 (${manifest.dacLayer.version})"
+                    )
+                } else {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.DAC_LAYER,
+                        state = ComponentReadinessState.UNINITIALIZED,
+                        detail = "未初始化 (${manifest.dacLayer.version})"
+                    )
+                }
+                listOf(aicpSnapshot, bionicSnapshot, dacSnapshot, dxvkSnapshot)
+            }
+            RuntimeBackendPreference.PROOT_FEX -> listOf(aicpSnapshot, wineSnapshot, dxvkSnapshot)
+        }
         val missing = snapshots
             .filter { it.state != ComponentReadinessState.READY }
             .map { it.id }
@@ -172,7 +239,10 @@ class RuntimeAutoProvisioner(
     },
     private val downloader: RuntimeAssetDownloader = RuntimeAssetDownloader(),
     private val onProvisionCompleted: () -> Unit = {},
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val backendPreferenceProvider: () -> RuntimeBackendPreference = {
+        RuntimeBackendPreference.PROOT_FEX
+    }
 ) {
     private val provisionMutex = Mutex()
 
@@ -180,17 +250,25 @@ class RuntimeAutoProvisioner(
         EnvironmentReadinessChecker.check(
             pathProvider = pathProvider,
             buildMode = buildMode,
-            manifest = manifestProvider()
+            manifest = manifestProvider(),
+            backendPreference = backendPreferenceProvider()
         )
 
     suspend fun provisionMissing(
-        targetComponents: List<RuntimeComponentId> = RuntimeComponentId.entries,
+        targetComponents: List<RuntimeComponentId>? = null,
         onProgress: (ProvisionProgressUpdate) -> Unit = {}
     ): EnvironmentReadinessReport = withContext(ioDispatcher) {
         provisionMutex.withLock {
             val manifest = manifestProvider()
-            val initialReport = EnvironmentReadinessChecker.check(pathProvider, buildMode, manifest)
-            val missingQueue = targetComponents.filter { it in initialReport.missingComponents }
+            val backendPref = backendPreferenceProvider()
+            val initialReport = EnvironmentReadinessChecker.check(
+                pathProvider = pathProvider,
+                buildMode = buildMode,
+                manifest = manifest,
+                backendPreference = backendPref
+            )
+            val effectiveTargets = targetComponents ?: EnvironmentReadinessChecker.requiredComponentsFor(backendPref)
+            val missingQueue = effectiveTargets.filter { it in initialReport.missingComponents }
             if (missingQueue.isEmpty()) {
                 return@withLock initialReport
             }
@@ -205,6 +283,8 @@ class RuntimeAutoProvisioner(
                         RuntimeComponentId.AICP -> provisionAicp(manifest, stepBase, stepSpan, onProgress)
                         RuntimeComponentId.WINE -> provisionWine(manifest, stepBase, stepSpan, onProgress)
                         RuntimeComponentId.DXVK -> provisionDxvk(manifest, stepBase, stepSpan, onProgress)
+                        RuntimeComponentId.BIONIC_WINE -> provisionBionicWine(manifest, stepBase, stepSpan, onProgress)
+                        RuntimeComponentId.DAC_LAYER -> provisionDacLayer(manifest, stepBase, stepSpan, onProgress)
                     }
                 } catch (ce: CancellationException) {
                     AppLogger.w(TAG, "Auto-provisioning cancelled during ${component.name}")
@@ -213,7 +293,12 @@ class RuntimeAutoProvisioner(
             }
 
             onProvisionCompleted()
-            EnvironmentReadinessChecker.check(pathProvider, buildMode, manifest)
+            EnvironmentReadinessChecker.check(
+                pathProvider = pathProvider,
+                buildMode = buildMode,
+                manifest = manifest,
+                backendPreference = backendPref
+            )
         }
     }
 
@@ -391,6 +476,166 @@ class RuntimeAutoProvisioner(
         }
     }
 
+    private suspend fun provisionBionicWine(
+        manifest: RuntimeDepsManifest,
+        stepBase: Int,
+        stepSpan: Int,
+        onProgress: (ProvisionProgressUpdate) -> Unit
+    ) {
+        val spec = manifest.bionicWine
+        val cachedArchive = File(pathProvider.depsCacheDir, spec.archiveName)
+        val stagingDir = File(pathProvider.depsCacheDir, "bionic_wine_stage_${System.currentTimeMillis()}")
+        try {
+            if (spec.sizeBytes > 0L) {
+                requireAvailableSpace(pathProvider.depsDir, spec.sizeBytes)
+            }
+            downloader.download(
+                spec = spec,
+                targetFile = cachedArchive,
+                onProgress = { dl ->
+                    val compPct = (dl.percent * 75) / 100
+                    val overall = (stepBase + (compPct * stepSpan) / 100).coerceIn(0, 100)
+                    onProgress(
+                        ProvisionProgressUpdate(
+                            activeComponent = RuntimeComponentId.BIONIC_WINE,
+                            stageLabel = "正在下载 Bionic Wine (${dl.percent}%)",
+                            componentPercent = compPct,
+                            overallPercent = overall,
+                            detail = dl.activeUrl
+                        )
+                    )
+                }
+            )
+            coroutineContext.ensureActive()
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.BIONIC_WINE,
+                    stageLabel = "正在解包 Bionic Wine 至私有目录...",
+                    componentPercent = 85,
+                    overallPercent = (stepBase + (85 * stepSpan) / 100).coerceIn(0, 100),
+                    detail = cachedArchive.name
+                )
+            )
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            WineRuntimeExtractor.extractTarOrTarGz(cachedArchive, stagingDir)
+            WineRuntimeExtractor.stripSingleTopLevelDirIfPresent(stagingDir)
+            if (!File(stagingDir, "bin/wine").exists() || !File(stagingDir, "bin/wineserver").exists()) {
+                throw IOException("Bionic Wine 归档缺少 bin/wine 或 bin/wineserver: ${spec.archiveName}")
+            }
+            replaceDirectoryAtomically(stagingDir, pathProvider.bionicWineDir)
+            finalizeOverlayProvisioning(
+                targetDir = pathProvider.bionicWineDir,
+                component = "bionic_wine",
+                version = spec.version
+            )
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.BIONIC_WINE,
+                    stageLabel = "Bionic Wine 运行时就绪",
+                    componentPercent = 100,
+                    overallPercent = (stepBase + stepSpan).coerceIn(0, 100)
+                )
+            )
+        } finally {
+            if (cachedArchive.exists()) cachedArchive.delete()
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun provisionDacLayer(
+        manifest: RuntimeDepsManifest,
+        stepBase: Int,
+        stepSpan: Int,
+        onProgress: (ProvisionProgressUpdate) -> Unit
+    ) {
+        val spec = manifest.dacLayer
+        val cachedArchive = File(pathProvider.depsCacheDir, spec.archiveName)
+        val stagingDir = File(pathProvider.depsCacheDir, "dac_layer_stage_${System.currentTimeMillis()}")
+        try {
+            downloader.download(
+                spec = spec,
+                targetFile = cachedArchive,
+                onProgress = { dl ->
+                    val compPct = (dl.percent * 80) / 100
+                    val overall = (stepBase + (compPct * stepSpan) / 100).coerceIn(0, 100)
+                    onProgress(
+                        ProvisionProgressUpdate(
+                            activeComponent = RuntimeComponentId.DAC_LAYER,
+                            stageLabel = "正在下载 DAC 图形层 (${dl.percent}%)",
+                            componentPercent = compPct,
+                            overallPercent = overall,
+                            detail = dl.activeUrl
+                        )
+                    )
+                }
+            )
+            coroutineContext.ensureActive()
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.DAC_LAYER,
+                    stageLabel = "正在解包 DAC Vulkan Layer...",
+                    componentPercent = 90,
+                    overallPercent = (stepBase + (90 * stepSpan) / 100).coerceIn(0, 100),
+                    detail = cachedArchive.name
+                )
+            )
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            WineRuntimeExtractor.extractTarOrTarGz(cachedArchive, stagingDir)
+            WineRuntimeExtractor.stripSingleTopLevelDirIfPresent(stagingDir)
+            if (!File(stagingDir, StoragePathProvider.DAC_LAYER_LIB_NAME).isFile ||
+                !File(stagingDir, StoragePathProvider.DAC_LAYER_MANIFEST_NAME).isFile
+            ) {
+                throw IOException("DAC 图形层归档缺少 libaicl_dac.so 或 VkLayer_aicl_dac.json: ${spec.archiveName}")
+            }
+            replaceDirectoryAtomically(stagingDir, pathProvider.dacLayerDir)
+            finalizeOverlayProvisioning(
+                targetDir = pathProvider.dacLayerDir,
+                component = "dac_layer",
+                version = spec.version
+            )
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.DAC_LAYER,
+                    stageLabel = "DAC 图形层就绪",
+                    componentPercent = 100,
+                    overallPercent = (stepBase + stepSpan).coerceIn(0, 100)
+                )
+            )
+        } finally {
+            if (cachedArchive.exists()) cachedArchive.delete()
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    private fun replaceDirectoryAtomically(stagingDir: File, targetDir: File) {
+        targetDir.parentFile?.mkdirs()
+        val backupDir = File(targetDir.parentFile, "${targetDir.name}.bak_${System.currentTimeMillis()}")
+        var backedUp = false
+        try {
+            if (targetDir.exists()) {
+                if (targetDir.renameTo(backupDir)) {
+                    backedUp = true
+                } else {
+                    targetDir.deleteRecursively()
+                }
+            }
+            if (!stagingDir.renameTo(targetDir)) {
+                stagingDir.copyRecursively(targetDir, overwrite = true)
+            }
+            if (backedUp && backupDir.exists()) {
+                backupDir.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            if (backedUp && backupDir.exists()) {
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                backupDir.renameTo(targetDir)
+            }
+            throw t
+        }
+    }
+
     companion object {
         private const val TAG = "AICL_PROVISIONER"
         const val READY_MARKER_NAME = ".ready"
@@ -399,7 +644,7 @@ class RuntimeAutoProvisioner(
         fun queryAvailableSpaceBytes(targetDir: File): Long {
             val probeDir = generateSequence(targetDir) { it.parentFile }.firstOrNull { it.exists() } ?: targetDir
             val statFsBytes = runCatching { StatFs(probeDir.absolutePath).availableBytes }.getOrNull()
-            if (statFsBytes != null && statFsBytes >= 0L) {
+            if (statFsBytes != null && statFsBytes > 0L) {
                 return statFsBytes
             }
             return probeDir.usableSpace
@@ -538,7 +783,11 @@ class RuntimeProvisionerModule(
         RuntimeAutoProvisioner(
             pathProvider = pathProvider,
             buildMode = buildMode,
-            onProvisionCompleted = onProvisionCompleted
+            onProvisionCompleted = onProvisionCompleted,
+            backendPreferenceProvider = {
+                SettingsManager.globalInstance?.current?.runtimeBackend
+                    ?: RuntimeBackendPreference.BIONIC_AICR
+            }
         )
     }
 

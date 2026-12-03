@@ -25,6 +25,7 @@ import com.aliceincradle.launcher.data.AppLanguage
 import com.aliceincradle.launcher.data.AppSettingsSnapshot
 import com.aliceincradle.launcher.data.AppUpdateChecker
 import com.aliceincradle.launcher.data.EnvVarValidationResult
+import com.aliceincradle.launcher.data.RuntimeBackendPreference
 import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.data.ThemeMode
 import com.aliceincradle.launcher.data.CatalogCategory
@@ -57,6 +58,7 @@ import com.aliceincradle.launcher.runtime.CatalogSourceRouter
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.EnvironmentManager
 import com.aliceincradle.launcher.runtime.EnvironmentResetResult
+import com.aliceincradle.launcher.runtime.BionicAicrGameRuntimeBackend
 import com.aliceincradle.launcher.runtime.FexWineGameRuntimeBackend
 import com.aliceincradle.launcher.runtime.ComponentReadinessSnapshot
 import com.aliceincradle.launcher.runtime.ComponentReadinessState
@@ -128,7 +130,7 @@ enum class MoreDestination {
 
 data class VersionOverviewState(
     val gameVersion: String = "未安装",
-    val wineVersion: String = "hangover-11.16",
+    val wineVersion: String = "proton-11.0-3-20261201 (Bionic)",
     val dxvkVersion: String = "v3.2",
     val fexVersion: String = "ARM64EC / FEX-2611.1",
     val modFrameworkVersion: String = "AICP",
@@ -1967,7 +1969,13 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
 
+        val preferredBackendId = when (activeSettingsManager.current.runtimeBackend) {
+            RuntimeBackendPreference.BIONIC_AICR -> BionicAicrGameRuntimeBackend.BACKEND_ID
+            RuntimeBackendPreference.PROOT_FEX -> FexWineGameRuntimeBackend.BACKEND_ID
+        }
         val backend = gameRuntimeBackendOverride
+            ?: GameRuntimeBackendRegistry.listBackends()
+                .firstOrNull { it.backendId == preferredBackendId && it.isAvailable() }
             ?: (AppCapabilities.registry.resolve(CapabilityType.GAME_RUNTIME) as? GameRuntimeProvider)?.backend()
             ?: GameRuntimeBackendRegistry.resolveBestBackend()
         if (backend == null) {
@@ -2575,6 +2583,13 @@ class MainViewModel @JvmOverloads constructor(
         _settings.value = activeSettingsManager.current
     }
 
+    fun setRuntimeBackend(backend: RuntimeBackendPreference) {
+        activeSettingsManager.setRuntimeBackend(backend)
+        _settings.value = activeSettingsManager.current
+        refreshEnvironmentReadiness()
+        refreshVersionOverview()
+    }
+
     fun setDeveloperOptionsEnabled(enabled: Boolean) {
         activeSettingsManager.setDeveloperOptionsEnabled(enabled)
         _settings.value = activeSettingsManager.current
@@ -2711,11 +2726,15 @@ class MainViewModel @JvmOverloads constructor(
             val updState = _uiState.value.aboutPage.updateState
             val hasUpdate = updState.phase == UpdateCheckPhase.UPDATE_AVAILABLE
             val cloudTag = updState.latestVersionLabel?.takeIf { it.isNotBlank() } ?: cloudAicp
+            val effectiveWineVersion = when (activeSettingsManager.current.runtimeBackend) {
+                RuntimeBackendPreference.BIONIC_AICR -> "${manifest.bionicWine.version} (Bionic)"
+                RuntimeBackendPreference.PROOT_FEX -> "${manifest.wine.version} (PRoot)"
+            }
             _uiState.update { state ->
                 state.copy(
                     versionOverview = state.versionOverview.copy(
                         gameVersion = detectedGameVer,
-                        wineVersion = manifest.wine.version,
+                        wineVersion = effectiveWineVersion,
                         dxvkVersion = manifest.dxvk.version,
                         fexVersion = "ARM64EC / FEX-2611.1",
                         modFrameworkVersion = "AICP",
