@@ -99,6 +99,10 @@ class BionicAicrGameRuntimeBackend(
         }
         val effectiveWineDebug = effectiveExtraEnv["WINEDEBUG"]?.takeIf { it.isNotBlank() } ?: "err+all,fixme-all"
         request.onLog("[BIONIC][ENV] WINEDEBUG=$effectiveWineDebug (extraEnvKeys=${effectiveExtraEnv.keys.joinToString(",")})")
+        val bionicReadyVer = RuntimeAutoProvisioner.readReadyMarkerVersion(pathProvider.bionicWineDir) ?: "missing"
+        val fexReadyVer = RuntimeAutoProvisioner.readReadyMarkerVersion(pathProvider.depsFexDir) ?: "missing"
+        val dacReadyVer = RuntimeAutoProvisioner.readReadyMarkerVersion(pathProvider.dacLayerDir) ?: "missing"
+        request.onLog("[BIONIC][DEPS] bionic_wine=$bionicReadyVer fex=$fexReadyVer dac_layer=$dacReadyVer")
 
         val probeMode = effectiveExtraEnv[FexWineGameRuntimeBackend.ENV_WINE_PROBE]
             ?.trim()

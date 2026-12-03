@@ -839,19 +839,22 @@ class RuntimeAutoProvisioner(
             return finalFile
         }
 
-        fun isReadyMarkerValid(targetDir: File, expectedVersion: String? = null): Boolean {
+        fun readReadyMarkerVersion(targetDir: File): String? {
             val marker = File(targetDir, READY_MARKER_NAME)
-            if (!marker.isFile) return false
+            if (!marker.isFile) return null
             val props = Properties()
             return try {
                 marker.inputStream().use { props.load(it) }
-                val version = props.getProperty("version")?.trim().orEmpty()
-                if (version.isEmpty()) return false
-                expectedVersion.isNullOrBlank() || version == expectedVersion.trim()
+                props.getProperty("version")?.trim()?.takeIf { it.isNotEmpty() }
             } catch (t: Throwable) {
                 AppLogger.w(TAG, "Failed reading ready marker ${marker.absolutePath}", t)
-                false
+                null
             }
+        }
+
+        fun isReadyMarkerValid(targetDir: File, expectedVersion: String? = null): Boolean {
+            val version = readReadyMarkerVersion(targetDir) ?: return false
+            return expectedVersion.isNullOrBlank() || version == expectedVersion.trim()
         }
 
         /**

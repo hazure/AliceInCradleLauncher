@@ -237,6 +237,11 @@ class BionicRuntimeProvisioningAndBackendTest {
                 writeText("#!/bin/sh\n")
                 setExecutable(true, false)
             }
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.bionicWineDir, "the412-v19-proton-11.0-3", "bionic_wine")
+            paths.depsFexDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
+            paths.dacLayerDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
             paths.depsFexDir.mkdirs()
             File(paths.depsFexDir, "libarm64ecfex.dll").writeBytes(byteArrayOf(0x4D, 0x5A))
 
@@ -315,6 +320,11 @@ class BionicRuntimeProvisioningAndBackendTest {
                 writeText("#!/bin/sh\n")
                 setExecutable(true, false)
             }
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.bionicWineDir, "the412-v19-proton-11.0-3", "bionic_wine")
+            paths.depsFexDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
+            paths.dacLayerDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
 
             var capturedExtraEnv: org.json.JSONObject? = null
             val fakeClient = AicrClient(
@@ -360,6 +370,15 @@ class BionicRuntimeProvisioningAndBackendTest {
                 "Bionic launch logs must report effective WINEDEBUG",
                 logs.any { it.contains("[BIONIC][ENV] WINEDEBUG=+loaddll,+seh") }
             )
+            assertTrue(
+                "Bionic launch logs must report [BIONIC][DEPS] ready marker versions",
+                logs.any {
+                    it.contains("[BIONIC][DEPS]") &&
+                        it.contains("bionic_wine=the412-v19-proton-11.0-3") &&
+                        it.contains("fex=FEXCore-2611.1-PPA") &&
+                        it.contains("dac_layer=r14-b4-ndk-r27c-api28")
+                }
+            )
         } finally {
             SettingsManager.globalInstance = previousGlobalSettings
             root.deleteRecursively()
@@ -387,6 +406,11 @@ class BionicRuntimeProvisioningAndBackendTest {
                 writeText("#!/bin/sh\n")
                 setExecutable(true, false)
             }
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.bionicWineDir, "the412-v19-proton-11.0-3", "bionic_wine")
+            paths.depsFexDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "FEXCore-2611.1-PPA", "wine-fex-dlls")
+            paths.dacLayerDir.mkdirs()
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.dacLayerDir, "r14-b4-ndk-r27c-api28", "dac_layer")
 
             var capturedCfg: org.json.JSONObject? = null
             val fakeClient = AicrClient(
