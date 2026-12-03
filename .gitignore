@@ -13,15 +13,20 @@ __pycache__/
 *.swp
 *~
 *.exe
+*.tmp
+.cache/
 
-# Acceptance logs
+# Acceptance logs & build artifacts
 out/
+*.apk
 
 # Keystores
 *.keystore
 
-# Internal rules (untracked)
+# Internal rules & local agent mappings (untracked)
 PROJECT_RULES.md
+AGENTS/
+.agents/
 
 # Test download artifacts
 client/android/app/downloads/
