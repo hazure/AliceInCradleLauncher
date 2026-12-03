@@ -43,7 +43,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             )
             assertTrue(
                 "${spec.id} should pin explicit release tag",
-                spec.primaryUrl.contains("/releases/download/wine-bionic-arm64-proton-11.0-3-r14/")
+                spec.primaryUrl.contains("/releases/download/wine-bionic-arm64-the412-v19-r14/")
             )
             assertTrue("${spec.id} must provide mirrors", spec.mirrorUrls.isNotEmpty())
             assertEquals("${spec.id} SHA-256 must be 64 hex chars", 64, spec.expectedSha256.length)
@@ -190,7 +190,7 @@ class BionicRuntimeProvisioningAndBackendTest {
         assertEquals(RuntimeBackendPreference.BIONIC_AICR, vm.settings.value.runtimeBackend)
         vm.refreshVersionOverview()
         assertEquals(
-            "proton-11.0-3-20261201 (Bionic)",
+            "the412-v19-proton-11.0-3 (Bionic)",
             vm.uiState.value.versionOverview.wineVersion
         )
 
@@ -205,7 +205,7 @@ class BionicRuntimeProvisioningAndBackendTest {
         // Switch back to Bionic + AICR
         vm.setRuntimeBackend(RuntimeBackendPreference.BIONIC_AICR)
         assertEquals(
-            "proton-11.0-3-20261201 (Bionic)",
+            "the412-v19-proton-11.0-3 (Bionic)",
             vm.uiState.value.versionOverview.wineVersion
         )
     }

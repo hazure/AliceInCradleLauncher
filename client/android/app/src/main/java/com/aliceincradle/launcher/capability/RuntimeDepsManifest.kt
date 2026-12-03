@@ -115,16 +115,16 @@ object RuntimeDepsManifestRepository {
 
     fun defaultBionicWineSpec(): DependencyAssetSpec = DependencyAssetSpec(
         id = "bionic_wine",
-        displayName = "Bionic ARM64EC Wine 运行时 (Proton 11.0-3)",
-        version = "proton-11.0-3-20261201",
+        displayName = "Bionic ARM64EC Wine 运行时 (The412Banner v19 Proton 11.0-3)",
+        version = "the412-v19-proton-11.0-3",
         archiveName = "wine-bionic-arm64.tar.gz",
-        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/wine-bionic-arm64.tar.gz",
         mirrorUrls = listOf(
-            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz",
-            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/wine-bionic-arm64.tar.gz"
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/wine-bionic-arm64.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/wine-bionic-arm64.tar.gz"
         ),
-        expectedSha256 = "db9d130823ef90a9764d8feac7916ad5f12a496839dc637ff463e274f5868f2a",
-        sizeBytes = 158349057L
+        expectedSha256 = "09aa17c8af4198be486d1a8fa70cd99d98245c7b095947cd8c9ebf1733dbeba1",
+        sizeBytes = 184451793L
     )
 
     fun defaultDacLayerSpec(): DependencyAssetSpec = DependencyAssetSpec(
@@ -132,13 +132,13 @@ object RuntimeDepsManifestRepository {
         displayName = "Bionic 原生 DAC Vulkan Layer (NDK r27c)",
         version = "r14-b4-ndk-r27c-api28",
         archiveName = "aicl-dac-arm64.tar.gz",
-        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz",
         mirrorUrls = listOf(
-            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz",
-            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-proton-11.0-3-r14/aicl-dac-arm64.tar.gz"
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/aicl-dac-arm64.tar.gz"
         ),
-        expectedSha256 = "b3b7e3483fbbc29849bf7182d314fb2da1c1bbc50f5fda15ef7c9405b056ee46",
-        sizeBytes = 9775L
+        expectedSha256 = "5903b64e2d3e49c963100f1f03b3a6b790f0508b9ba3b97118879a9a1b1f13e5",
+        sizeBytes = 9773L
     )
 
     fun defaultFexDllsSpec(): DependencyAssetSpec = DependencyAssetSpec(

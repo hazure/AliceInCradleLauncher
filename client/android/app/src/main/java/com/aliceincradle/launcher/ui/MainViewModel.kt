@@ -130,7 +130,7 @@ enum class MoreDestination {
 
 data class VersionOverviewState(
     val gameVersion: String = "未安装",
-    val wineVersion: String = "proton-11.0-3-20261201 (Bionic)",
+    val wineVersion: String = "the412-v19-proton-11.0-3 (Bionic)",
     val dxvkVersion: String = "v3.2",
     val fexVersion: String = "ARM64EC / FEX-2611.1",
     val modFrameworkVersion: String = "AICP",
