@@ -276,7 +276,13 @@ class BionicAicrGameRuntimeBackend(
         var extracted = 0
         var skipped = 0
         var present = 0
-        for (libName in StoragePathProvider.BIONIC_EXTRA_LIB_FILES) {
+        val libNames = pathProvider.listBundledAssets(StoragePathProvider.BIONIC_EXTRA_LIBS_ASSET_DIR)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains('/') && !it.contains("..") }
+            .ifEmpty { StoragePathProvider.BIONIC_EXTRA_LIB_FILES }
+            .distinct()
+            .sorted()
+        for (libName in libNames) {
             val destFile = File(targetDir, libName)
             val assetPath = "${StoragePathProvider.BIONIC_EXTRA_LIBS_ASSET_DIR}/$libName"
             val stream = pathProvider.openBundledAsset(assetPath)

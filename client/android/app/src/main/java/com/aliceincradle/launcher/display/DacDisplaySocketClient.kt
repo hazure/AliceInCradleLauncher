@@ -37,6 +37,7 @@ data class DacDisplayControlMessage(
     val height: Int = 0,
     val format: String = "RGBA8888",
     val stride: Int = 0,
+    val offset: Int = 0,
     val hasFd: Boolean = false,
     val message: String = ""
 ) {
@@ -47,6 +48,7 @@ data class DacDisplayControlMessage(
         const val TYPE_SURFACE_RESIZE = "surface_resize"
         const val TYPE_FRAME_PRESENTED = "frame_presented"
         const val TYPE_FRAME_PRESENT = "frame_present"
+        const val TYPE_SHM_FRAME = "shm_frame"
         const val TYPE_SURFACE_DESTROYED = "surface_destroyed"
         const val TYPE_ACK = "ack"
         const val TYPE_ERROR = "error"
@@ -70,6 +72,7 @@ data class DacDisplayControlMessage(
                     height = obj.optInt("height", 0),
                     format = obj.optString("format", "RGBA8888"),
                     stride = obj.optInt("stride", 0),
+                    offset = obj.optInt("offset", 0),
                     hasFd = hasFd,
                     message = obj.optString("message", "")
                 )

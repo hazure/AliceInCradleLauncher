@@ -39,7 +39,8 @@ class StoragePathProvider(
     private val cacheDirProvider: () -> File,
     private val externalFilesDirProvider: () -> File? = { null },
     private val nativeLibraryDirProvider: () -> File? = { null },
-    private val assetOpener: ((String) -> InputStream?)? = null
+    private val assetOpener: ((String) -> InputStream?)? = null,
+    private val assetLister: ((String) -> List<String>)? = null
 ) {
     constructor(context: Context) : this(
         filesDirProvider = { context.applicationContext.filesDir },
@@ -56,6 +57,11 @@ class StoragePathProvider(
         },
         assetOpener = { assetPath ->
             kotlin.runCatching { context.applicationContext.assets.open(assetPath) }.getOrNull()
+        },
+        assetLister = { assetDir ->
+            kotlin.runCatching {
+                context.applicationContext.assets.list(assetDir)?.toList().orEmpty()
+            }.getOrDefault(emptyList())
         }
     )
 
@@ -124,6 +130,8 @@ class StoragePathProvider(
     }
 
     fun openBundledAsset(assetPath: String): InputStream? = assetOpener?.invoke(assetPath)
+
+    fun listBundledAssets(assetDir: String): List<String> = assetLister?.invoke(assetDir).orEmpty()
     val aicpDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), AICP_DIR), "AICP")
     val aicpManifestsDir: File get() = ensureReadableWritableDir(File(aicpDir, MANIFESTS_DIR), "AICP/manifests")
     val externalAicpManifestsDir: File? get() = externalFilesDirProvider()?.let { File(File(it, AICP_DIR), MANIFESTS_DIR) }
@@ -303,7 +311,7 @@ class StoragePathProvider(
         const val BIONIC_WINEPREFIX_DIR = "wineprefix_bionic"
         const val EXTRA_LIBS_DIR = "extra_libs"
         const val BIONIC_EXTRA_LIBS_ASSET_DIR = "bionic_extra_libs"
-        val BIONIC_EXTRA_LIB_FILES: List<String> = listOf("libxml2.so.16", "libz.so.1")
+        val BIONIC_EXTRA_LIB_FILES: List<String> = listOf("libbz2.so.1.0", "libxml2.so.16", "libz.so.1")
         const val RUNTIME_CONFIG_NAME = "runtime_env.json"
         const val AICP_DIR = "aicp"
         const val MANIFESTS_DIR = "manifests"

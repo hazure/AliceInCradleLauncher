@@ -18,7 +18,9 @@ class DacDisplayFrameSource(
     private val sessionId: String,
     private val ahbPresenter: AhbNativeSurfacePresenter? = null,
     private val onStatsChanged: (DacDisplayStats) -> Unit = {},
-    private val autoConnect: Boolean = true
+    private val autoConnect: Boolean = true,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val fdCloser: (FileDescriptor) -> Unit = { fd -> DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd)) }
 ) : DisplayFrameSource, ShmFdFrameConsumer {
 
     private data class FrameSnapshot(
@@ -32,6 +34,8 @@ class DacDisplayFrameSource(
     private val lock = Any()
     private val latestSnapshot = AtomicReference<FrameSnapshot?>(null)
     private val frameAvailableListener = AtomicReference<(() -> Unit)?>(null)
+    @Volatile
+    private var lastAhbFrameTimestampMs: Long = 0L
     private var currentInfo: DisplayFrameInfo? = null
     private var directReadBuffer: ByteBuffer? = null
     private var stats = DacDisplayStats()
@@ -77,32 +81,49 @@ class DacDisplayFrameSource(
         val w = message.width.takeIf { it > 0 } ?: synchronized(lock) { currentInfo?.width ?: 0 }
         val h = message.height.takeIf { it > 0 } ?: synchronized(lock) { currentInfo?.height ?: 0 }
         if (w <= 0 || h <= 0) {
-            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
+            fdCloser(fd)
             return false
         }
 
-        if (ahbPresenter != null && ahbPresenter.presentAhbFd(fd, w, h, message.format)) {
-            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
-            updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h) }
+        val isShmFrame = message.type.equals(DacDisplayControlMessage.TYPE_SHM_FRAME, ignoreCase = true)
+
+        if (!isShmFrame && ahbPresenter != null && ahbPresenter.presentAhbFd(fd, w, h, message.format)) {
+            lastAhbFrameTimestampMs = clockMs()
+            latestSnapshot.set(null)
+            fdCloser(fd)
+            updateStats { it.copy(frameCount = it.frameCount + 1L, width = w, height = h, lastError = null) }
             notifyFrameAvailable()
             return true
         }
 
+        if (isShmFrame) {
+            val lastAhb = lastAhbFrameTimestampMs
+            if (lastAhb > 0L && (clockMs() - lastAhb) < AHB_PRIORITY_WINDOW_MS) {
+                fdCloser(fd)
+                return false
+            }
+        }
+
         val strideBytes = if (message.stride >= w * 4) message.stride else w * 4
+        val pixelOffsetLong = message.offset.coerceAtLeast(0).toLong()
         val requiredBytesLong = strideBytes.toLong() * h.toLong()
         if (requiredBytesLong <= 0L || requiredBytesLong > MAX_FRAME_BYTES) {
-            DacDisplaySocketClient.closeAncillaryFds(arrayOf(fd))
+            fdCloser(fd)
             return false
         }
         val requiredBytes = requiredBytesLong.toInt()
-        val isBgra = message.format.equals("BGRA8888", ignoreCase = true)
+        // Wayland WL_SHM_FORMAT_ARGB8888 / WL_SHM_FORMAT_XRGB8888 on little-endian ARM64
+        // store pixels in memory as [B, G, R, A/X], identical to BGRA8888.
+        val isBgraByteOrder = message.format.equals("BGRA8888", ignoreCase = true) ||
+            message.format.equals("ARGB8888", ignoreCase = true) ||
+            message.format.equals("XRGB8888", ignoreCase = true)
 
         return try {
             FileInputStream(fd).use { fis ->
                 val channel = fis.channel
                 val size = runCatching { channel.size() }.getOrDefault(-1L)
-                if (size < requiredBytesLong) {
-                    val errMsg = "Unmappable or truncated frame FD (size=$size, required=$requiredBytesLong)"
+                if (size < pixelOffsetLong + requiredBytesLong) {
+                    val errMsg = "Unmappable or truncated frame FD (size=$size, required=${pixelOffsetLong + requiredBytesLong})"
                     AppLogger.w(TAG, errMsg)
                     updateStats { it.copy(lastError = errMsg) }
                     return false
@@ -118,7 +139,7 @@ class DacDisplayFrameSource(
                 }
                 readBuf.clear()
                 readBuf.limit(requiredBytes)
-                var filePos = 0L
+                var filePos = pixelOffsetLong
                 while (readBuf.hasRemaining()) {
                     val n = channel.read(readBuf, filePos)
                     if (n <= 0) break
@@ -138,11 +159,11 @@ class DacDisplayFrameSource(
                         val b0 = readBuf.get(pxOff).toInt() and 0xFF
                         val b1 = readBuf.get(pxOff + 1).toInt() and 0xFF
                         val b2 = readBuf.get(pxOff + 2).toInt() and 0xFF
-                        decoded[dstIdx++] = if (isBgra) {
-                            // BGRA8888 bytes [B, G, R, A] -> Android ARGB_8888 0xFFRRGGBB
+                        decoded[dstIdx++] = if (isBgraByteOrder) {
+                            // Little-endian BGRA8888 / Wayland ARGB8888 / XRGB8888 [B, G, R, A/X] -> Android 0xFFRRGGBB
                             (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
                         } else {
-                            // RGBA8888 bytes [R, G, B, A] -> Android ARGB_8888 0xFFRRGGBB
+                            // RGBA8888 bytes [R, G, B, A] -> Android 0xFFRRGGBB
                             (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
                         }
                     }
@@ -153,7 +174,7 @@ class DacDisplayFrameSource(
                     height = h,
                     bitsPerPixel = 32,
                     bytesPerLine = strideBytes,
-                    pixelOffset = 0L
+                    pixelOffset = pixelOffsetLong
                 )
                 synchronized(lock) {
                     currentInfo = info
@@ -193,7 +214,8 @@ class DacDisplayFrameSource(
         }
         updateStats { prev ->
             val nextFrames = if ((msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENTED ||
-                    msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENT) && !msg.hasFd
+                    msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENT ||
+                    msg.type == DacDisplayControlMessage.TYPE_SHM_FRAME) && !msg.hasFd
             ) {
                 prev.frameCount + 1L
             } else {
@@ -208,7 +230,8 @@ class DacDisplayFrameSource(
             )
         }
         if (msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENTED ||
-            msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENT
+            msg.type == DacDisplayControlMessage.TYPE_FRAME_PRESENT ||
+            msg.type == DacDisplayControlMessage.TYPE_SHM_FRAME
         ) {
             notifyFrameAvailable()
         }
@@ -237,5 +260,6 @@ class DacDisplayFrameSource(
     companion object {
         private const val TAG = "AICL_DAC_FRAME_SRC"
         private const val MAX_FRAME_BYTES = 64L * 1024L * 1024L
+        const val AHB_PRIORITY_WINDOW_MS = 500L
     }
 }
