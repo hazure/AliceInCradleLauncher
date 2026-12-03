@@ -51,7 +51,8 @@ class BionicRuntimeProvisioningAndBackendTest {
         }
         val fex = manifest.fexDlls
         assertTrue(fex.primaryUrl.startsWith("https://"))
-        assertTrue(fex.primaryUrl.contains("/releases/download/hangover-11.16/hangover_11.16_dlls.tar"))
+        assertTrue(fex.primaryUrl.contains("/releases/download/wine-bionic-arm64-the412-v19-r14/fexcore-bionic-arm64.tar.gz"))
+        assertEquals("FEXCore-2611.1-PPA", fex.version)
         assertEquals(64, fex.expectedSha256.length)
         assertTrue(fex.extractAllowList.containsAll(listOf("libarm64ecfex.dll", "libwow64fex.dll")))
     }
@@ -92,12 +93,17 @@ class BionicRuntimeProvisioningAndBackendTest {
                     "VkLayer_aicl_dac.json" to """{"file_format_version":"1.0.0"}""".toByteArray()
                 )
             )
-            val fexDllsTar = buildTar(
+            val fexDllsTarGz = buildTarGz(
                 linkedMapOf(
-                    "usr/lib/aarch64-linux-gnu/wine/aarch64-windows/libarm64ecfex.dll" to "MZ-ARM64EC".toByteArray(),
-                    "usr/lib/aarch64-linux-gnu/wine/aarch64-windows/libwow64fex.dll" to "MZ-WOW64".toByteArray()
+                    "libarm64ecfex.dll" to "MZ-FEXCORE-2611.1-ARM64EC".toByteArray(),
+                    "libwow64fex.dll" to "MZ-FEXCORE-2611.1-WOW64".toByteArray()
                 )
             )
+            // Seed stale hangover-11.16 deps/fex to prove version bump invalidates .ready and forces overwrite
+            paths.depsFexDir.mkdirs()
+            File(paths.depsFexDir, "libarm64ecfex.dll").writeBytes("MZ-OLD-HANGOVER".toByteArray())
+            File(paths.depsFexDir, "libwow64fex.dll").writeBytes("MZ-OLD-HANGOVER".toByteArray())
+            RuntimeAutoProvisioner.writeAtomicReadyMarker(paths.depsFexDir, "hangover-11.16", "wine-fex-dlls")
 
             val defaultManifest = RuntimeDepsManifestRepository.defaultManifest()
             val testManifest = RuntimeDepsManifest(
@@ -115,8 +121,8 @@ class BionicRuntimeProvisioningAndBackendTest {
                     sizeBytes = dacTarGz.size.toLong()
                 ),
                 fexDlls = defaultManifest.fexDlls.copy(
-                    expectedSha256 = sha256Hex(fexDllsTar),
-                    sizeBytes = fexDllsTar.size.toLong()
+                    expectedSha256 = sha256Hex(fexDllsTarGz),
+                    sizeBytes = fexDllsTarGz.size.toLong()
                 )
             )
 
@@ -131,7 +137,7 @@ class BionicRuntimeProvisioningAndBackendTest {
                     val payload = when {
                         url.endsWith("wine-bionic-arm64.tar.gz") -> bionicTarGz
                         url.endsWith("aicl-dac-arm64.tar.gz") -> dacTarGz
-                        url.endsWith("hangover_11.16_dlls.tar") -> fexDllsTar
+                        url.endsWith("fexcore-bionic-arm64.tar.gz") -> fexDllsTarGz
                         else -> error("Unexpected download URL in Bionic mode: $url")
                     }
                     return HttpStreamResponse(

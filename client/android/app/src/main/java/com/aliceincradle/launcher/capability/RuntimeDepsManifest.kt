@@ -143,16 +143,16 @@ object RuntimeDepsManifestRepository {
 
     fun defaultFexDllsSpec(): DependencyAssetSpec = DependencyAssetSpec(
         id = "wine-fex-dlls",
-        displayName = "FEX ARM64EC/WoW64 转译模块",
-        version = "hangover-11.16",
-        archiveName = "hangover_11.16_dlls.tar",
-        primaryUrl = "https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar",
+        displayName = "FEXCore ARM64EC/WoW64 转译模块 (The412Banner 2611.1-PPA)",
+        version = "FEXCore-2611.1-PPA",
+        archiveName = "fexcore-bionic-arm64.tar.gz",
+        primaryUrl = "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/fexcore-bionic-arm64.tar.gz",
         mirrorUrls = listOf(
-            "https://ghfast.top/https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar",
-            "https://gh-proxy.com/https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
+            "https://ghfast.top/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/fexcore-bionic-arm64.tar.gz",
+            "https://gh-proxy.com/https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/fexcore-bionic-arm64.tar.gz"
         ),
-        expectedSha256 = "645bcdf861db157b9057854c98797cedb477a00723429a1b996450dfb28fc6d2",
-        sizeBytes = 30126080L,
+        expectedSha256 = "07acea4c7ea914fbefe54be0858fa4a4f9d8e6ca93766bd02168af1c36656ffb",
+        sizeBytes = 2779940L,
         extractAllowList = listOf("libarm64ecfex.dll", "libwow64fex.dll")
     )
 

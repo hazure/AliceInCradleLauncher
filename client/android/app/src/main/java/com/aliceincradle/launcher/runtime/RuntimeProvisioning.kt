@@ -99,26 +99,26 @@ object EnvironmentReadinessChecker {
             )
         }
 
-    fun isFexDllsReady(pathProvider: StoragePathProvider): Boolean {
+    fun isFexDllsReady(pathProvider: StoragePathProvider, expectedVersion: String? = null): Boolean {
         val dir = pathProvider.depsFexDir
         if (!dir.isDirectory) return false
         val hasArm64Ec = File(dir, "libarm64ecfex.dll").isFile
         val hasWow64 = File(dir, "libwow64fex.dll").isFile
-        return hasArm64Ec && hasWow64 && RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+        return hasArm64Ec && hasWow64 && RuntimeAutoProvisioner.isReadyMarkerValid(dir, expectedVersion)
     }
 
-    fun isBionicWineReady(pathProvider: StoragePathProvider): Boolean {
+    fun isBionicWineReady(pathProvider: StoragePathProvider, expectedVersion: String? = null): Boolean {
         val dir = pathProvider.bionicWineDir
         return File(dir, "bin/wine").isFile &&
             File(dir, "bin/wineserver").isFile &&
-            RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+            RuntimeAutoProvisioner.isReadyMarkerValid(dir, expectedVersion)
     }
 
-    fun isDacLayerReady(pathProvider: StoragePathProvider): Boolean {
+    fun isDacLayerReady(pathProvider: StoragePathProvider, expectedVersion: String? = null): Boolean {
         val dir = pathProvider.dacLayerDir
         return pathProvider.dacLayerLibraryFile.isFile &&
             pathProvider.dacLayerManifestFile.isFile &&
-            RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+            RuntimeAutoProvisioner.isReadyMarkerValid(dir, expectedVersion)
     }
 
     fun check(
@@ -188,7 +188,7 @@ object EnvironmentReadinessChecker {
 
         val snapshots = when (backendPreference) {
             RuntimeBackendPreference.BIONIC_AICR -> {
-                val bionicReady = isBionicWineReady(pathProvider)
+                val bionicReady = isBionicWineReady(pathProvider, manifest.bionicWine.version)
                 val bionicSnapshot = if (bionicReady) {
                     ComponentReadinessSnapshot(
                         id = RuntimeComponentId.BIONIC_WINE,
@@ -202,7 +202,7 @@ object EnvironmentReadinessChecker {
                         detail = "未初始化 (${manifest.bionicWine.version})"
                     )
                 }
-                val fexReady = isFexDllsReady(pathProvider)
+                val fexReady = isFexDllsReady(pathProvider, manifest.fexDlls.version)
                 val fexSnapshot = if (fexReady) {
                     ComponentReadinessSnapshot(
                         id = RuntimeComponentId.FEX_DLLS,
@@ -216,7 +216,7 @@ object EnvironmentReadinessChecker {
                         detail = "未初始化 (${manifest.fexDlls.version})"
                     )
                 }
-                val dacReady = isDacLayerReady(pathProvider)
+                val dacReady = isDacLayerReady(pathProvider, manifest.dacLayer.version)
                 val dacSnapshot = if (dacReady) {
                     ComponentReadinessSnapshot(
                         id = RuntimeComponentId.DAC_LAYER,
