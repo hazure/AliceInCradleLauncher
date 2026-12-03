@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -70,6 +71,7 @@ data class GameDisplayLaunchParams(
 class GameDisplayActivity : ComponentActivity() {
 
     private val currentViewport = AtomicReference(DisplayViewportRect(0f, 0f, 1280f, 720f))
+    private val activeTouchClientRef = AtomicReference<DacTouchInputClient?>(null)
     private val launchParamsState = mutableStateOf(GameDisplayLaunchParams())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,7 +91,9 @@ class GameDisplayActivity : ComponentActivity() {
                 }
             }
             DisposableEffect(touchClient) {
+                activeTouchClientRef.set(touchClient)
                 onDispose {
+                    activeTouchClientRef.compareAndSet(touchClient, null)
                     runCatching { touchClient?.close() }.onFailure { t ->
                         AppLogger.w(TAG, "Error closing DacTouchInputClient", t)
                     }
@@ -129,6 +133,25 @@ class GameDisplayActivity : ComponentActivity() {
         if (hasFocus) {
             enableImmersiveFullscreen()
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_BACK &&
+            code != KeyEvent.KEYCODE_HOME &&
+            code != KeyEvent.KEYCODE_VOLUME_UP &&
+            code != KeyEvent.KEYCODE_VOLUME_DOWN &&
+            code != KeyEvent.KEYCODE_VOLUME_MUTE &&
+            code != KeyEvent.KEYCODE_POWER
+        ) {
+            val client = activeTouchClientRef.get()
+            val mapped = DacInputEvent.fromKeyEvent(event, launchParamsState.value.sessionId)
+            if (client != null && mapped != null) {
+                client.enqueue(mapped)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun enableImmersiveFullscreen() {
