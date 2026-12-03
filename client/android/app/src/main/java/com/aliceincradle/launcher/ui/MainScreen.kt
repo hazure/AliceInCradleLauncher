@@ -83,6 +83,7 @@ import com.aliceincradle.launcher.display.GameDisplayRenderer
 import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.CloudPatchEntry
 import com.aliceincradle.launcher.runtime.OverallEnvironmentState
+import com.aliceincradle.launcher.runtime.RuntimeDisplayDescriptor
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1051,8 +1052,11 @@ private fun RuntimeLogConsoleDialog(
                         }
                     )
                     if (!hasRenderedFrame) {
+                        val isDacMode = !state.displaySocketPath.isNullOrBlank() ||
+                            state.displayKind == RuntimeDisplayDescriptor.KIND_BIONIC_DAC
                         val hint = when {
                             !state.isDisplayActive && !isActive -> "游戏画面未运行（可查看下方日志或关闭窗口）"
+                            isDacMode -> "正在等待 Bionic DAC 帧缓冲..."
                             state.framebufferPath.isNullOrBlank() -> "正在初始化 Xvfb 共享内存帧缓冲..."
                             else -> "等待 Xvfb 画面输出..."
                         }

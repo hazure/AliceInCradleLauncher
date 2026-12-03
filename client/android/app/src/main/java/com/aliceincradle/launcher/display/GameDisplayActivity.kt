@@ -300,8 +300,8 @@ private fun GameDisplayScreen(
         if (!hasRenderedFrame) {
             val waitText = when {
                 displaySocketPath.isNotBlank() ->
-                    "DAC 通道 (${dacStats.state.name}): ${dacStats.lastMessageType.ifBlank { displaySocketPath }} (frames=${dacStats.frameCount})"
-                framebufferPath.isNotBlank() -> "正在连接帧缓冲: $framebufferPath"
+                    "正在等待 Bionic DAC 帧缓冲... (${dacStats.state.name}, frames=${dacStats.frameCount})"
+                framebufferPath.isNotBlank() -> "正在连接 Xvfb 帧缓冲: $framebufferPath"
                 else -> "未指定显示源路径"
             }
             Text(
