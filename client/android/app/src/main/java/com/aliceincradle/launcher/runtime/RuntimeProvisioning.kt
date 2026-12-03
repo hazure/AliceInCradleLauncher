@@ -32,6 +32,7 @@ enum class RuntimeComponentId(val displayName: String) {
     WINE("Wine 运行时"),
     DXVK("DXVK 图形库"),
     BIONIC_WINE("Bionic Wine 运行时"),
+    FEX_DLLS("FEX ARM64EC 转译模块"),
     DAC_LAYER("DAC 图形层")
 }
 
@@ -87,6 +88,7 @@ object EnvironmentReadinessChecker {
             RuntimeBackendPreference.BIONIC_AICR -> listOf(
                 RuntimeComponentId.AICP,
                 RuntimeComponentId.BIONIC_WINE,
+                RuntimeComponentId.FEX_DLLS,
                 RuntimeComponentId.DAC_LAYER,
                 RuntimeComponentId.DXVK
             )
@@ -96,6 +98,14 @@ object EnvironmentReadinessChecker {
                 RuntimeComponentId.DXVK
             )
         }
+
+    fun isFexDllsReady(pathProvider: StoragePathProvider): Boolean {
+        val dir = pathProvider.depsFexDir
+        if (!dir.isDirectory) return false
+        val hasArm64Ec = File(dir, "libarm64ecfex.dll").isFile
+        val hasWow64 = File(dir, "libwow64fex.dll").isFile
+        return hasArm64Ec && hasWow64 && RuntimeAutoProvisioner.isReadyMarkerValid(dir)
+    }
 
     fun isBionicWineReady(pathProvider: StoragePathProvider): Boolean {
         val dir = pathProvider.bionicWineDir
@@ -192,6 +202,20 @@ object EnvironmentReadinessChecker {
                         detail = "未初始化 (${manifest.bionicWine.version})"
                     )
                 }
+                val fexReady = isFexDllsReady(pathProvider)
+                val fexSnapshot = if (fexReady) {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.FEX_DLLS,
+                        state = ComponentReadinessState.READY,
+                        detail = "已就绪 (${manifest.fexDlls.version})"
+                    )
+                } else {
+                    ComponentReadinessSnapshot(
+                        id = RuntimeComponentId.FEX_DLLS,
+                        state = ComponentReadinessState.UNINITIALIZED,
+                        detail = "未初始化 (${manifest.fexDlls.version})"
+                    )
+                }
                 val dacReady = isDacLayerReady(pathProvider)
                 val dacSnapshot = if (dacReady) {
                     ComponentReadinessSnapshot(
@@ -206,7 +230,7 @@ object EnvironmentReadinessChecker {
                         detail = "未初始化 (${manifest.dacLayer.version})"
                     )
                 }
-                listOf(aicpSnapshot, bionicSnapshot, dacSnapshot, dxvkSnapshot)
+                listOf(aicpSnapshot, bionicSnapshot, fexSnapshot, dacSnapshot, dxvkSnapshot)
             }
             RuntimeBackendPreference.PROOT_FEX -> listOf(aicpSnapshot, wineSnapshot, dxvkSnapshot)
         }
@@ -284,6 +308,7 @@ class RuntimeAutoProvisioner(
                         RuntimeComponentId.WINE -> provisionWine(manifest, stepBase, stepSpan, onProgress)
                         RuntimeComponentId.DXVK -> provisionDxvk(manifest, stepBase, stepSpan, onProgress)
                         RuntimeComponentId.BIONIC_WINE -> provisionBionicWine(manifest, stepBase, stepSpan, onProgress)
+                        RuntimeComponentId.FEX_DLLS -> provisionFexDlls(manifest, stepBase, stepSpan, onProgress)
                         RuntimeComponentId.DAC_LAYER -> provisionDacLayer(manifest, stepBase, stepSpan, onProgress)
                     }
                 } catch (ce: CancellationException) {
@@ -539,6 +564,91 @@ class RuntimeAutoProvisioner(
             )
         } finally {
             if (cachedArchive.exists()) cachedArchive.delete()
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun provisionFexDlls(
+        manifest: RuntimeDepsManifest,
+        stepBase: Int,
+        stepSpan: Int,
+        onProgress: (ProvisionProgressUpdate) -> Unit
+    ) {
+        val spec = manifest.fexDlls
+        val cachedArchive = File(pathProvider.depsCacheDir, spec.archiveName)
+        val rawExtractDir = File(pathProvider.depsCacheDir, "fex_dlls_raw_${System.currentTimeMillis()}")
+        val stagingDir = File(pathProvider.depsCacheDir, "fex_dlls_stage_${System.currentTimeMillis()}")
+        val requiredDlls = spec.extractAllowList.ifEmpty { listOf("libarm64ecfex.dll", "libwow64fex.dll") }
+        try {
+            if (spec.sizeBytes > 0L) {
+                requireAvailableSpace(pathProvider.depsDir, spec.sizeBytes)
+            }
+            downloader.download(
+                spec = spec,
+                targetFile = cachedArchive,
+                onProgress = { dl ->
+                    val compPct = (dl.percent * 80) / 100
+                    val overall = (stepBase + (compPct * stepSpan) / 100).coerceIn(0, 100)
+                    onProgress(
+                        ProvisionProgressUpdate(
+                            activeComponent = RuntimeComponentId.FEX_DLLS,
+                            stageLabel = "正在下载 FEX ARM64EC 转译模块 (${dl.percent}%)",
+                            componentPercent = compPct,
+                            overallPercent = overall,
+                            detail = dl.activeUrl
+                        )
+                    )
+                }
+            )
+            coroutineContext.ensureActive()
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.FEX_DLLS,
+                    stageLabel = "正在提取 FEX ARM64EC/WoW64 DLL...",
+                    componentPercent = 90,
+                    overallPercent = (stepBase + (90 * stepSpan) / 100).coerceIn(0, 100),
+                    detail = cachedArchive.name
+                )
+            )
+            if (rawExtractDir.exists()) rawExtractDir.deleteRecursively()
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            rawExtractDir.mkdirs()
+            stagingDir.mkdirs()
+
+            WineRuntimeExtractor.extractTarOrTarGz(cachedArchive, rawExtractDir)
+
+            val wantedLower = requiredDlls.associateBy { it.lowercase() }
+            val copied = mutableSetOf<String>()
+            rawExtractDir.walkTopDown().forEach { candidate ->
+                if (!candidate.isFile) return@forEach
+                val canonical = wantedLower[candidate.name.lowercase()] ?: return@forEach
+                if (canonical !in copied) {
+                    candidate.copyTo(File(stagingDir, canonical), overwrite = true)
+                    copied += canonical
+                }
+            }
+            val missing = requiredDlls.filterNot { it in copied }
+            if (missing.isNotEmpty()) {
+                throw IOException("FEX 转译模块归档缺少必需 DLL (${missing.joinToString(", ")}): ${spec.archiveName}")
+            }
+
+            replaceDirectoryAtomically(stagingDir, pathProvider.depsFexDir)
+            finalizeOverlayProvisioning(
+                targetDir = pathProvider.depsFexDir,
+                component = "wine-fex-dlls",
+                version = spec.version
+            )
+            onProgress(
+                ProvisionProgressUpdate(
+                    activeComponent = RuntimeComponentId.FEX_DLLS,
+                    stageLabel = "FEX ARM64EC 转译模块就绪",
+                    componentPercent = 100,
+                    overallPercent = (stepBase + stepSpan).coerceIn(0, 100)
+                )
+            )
+        } finally {
+            if (cachedArchive.exists()) cachedArchive.delete()
+            if (rawExtractDir.exists()) rawExtractDir.deleteRecursively()
             if (stagingDir.exists()) stagingDir.deleteRecursively()
         }
     }

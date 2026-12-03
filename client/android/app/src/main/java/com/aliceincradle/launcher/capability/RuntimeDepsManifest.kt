@@ -39,7 +39,8 @@ data class RuntimeDepsManifest(
     val dxvk: DependencyAssetSpec,
     val miniLibs: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultMiniLibsSpec(),
     val bionicWine: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultBionicWineSpec(),
-    val dacLayer: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultDacLayerSpec()
+    val dacLayer: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultDacLayerSpec(),
+    val fexDlls: DependencyAssetSpec = RuntimeDepsManifestRepository.defaultFexDllsSpec()
 )
 
 /**
@@ -94,7 +95,8 @@ object RuntimeDepsManifestRepository {
         ),
         miniLibs = defaultMiniLibsSpec(),
         bionicWine = defaultBionicWineSpec(),
-        dacLayer = defaultDacLayerSpec()
+        dacLayer = defaultDacLayerSpec(),
+        fexDlls = defaultFexDllsSpec()
     )
 
     fun defaultMiniLibsSpec(): DependencyAssetSpec = DependencyAssetSpec(
@@ -139,6 +141,21 @@ object RuntimeDepsManifestRepository {
         sizeBytes = 9775L
     )
 
+    fun defaultFexDllsSpec(): DependencyAssetSpec = DependencyAssetSpec(
+        id = "wine-fex-dlls",
+        displayName = "FEX ARM64EC/WoW64 转译模块",
+        version = "hangover-11.16",
+        archiveName = "hangover_11.16_dlls.tar",
+        primaryUrl = "https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar",
+        mirrorUrls = listOf(
+            "https://ghfast.top/https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar",
+            "https://gh-proxy.com/https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
+        ),
+        expectedSha256 = "645bcdf861db157b9057854c98797cedb477a00723429a1b996450dfb28fc6d2",
+        sizeBytes = 30126080L,
+        extractAllowList = listOf("libarm64ecfex.dll", "libwow64fex.dll")
+    )
+
     fun load(overrideFile: File?): RuntimeDepsManifest {
         val fallback = defaultManifest()
         if (overrideFile == null || !overrideFile.isFile) return fallback
@@ -170,7 +187,8 @@ object RuntimeDepsManifestRepository {
                 dxvk = mergeSpec(byId["dxvk"], fallback.dxvk),
                 miniLibs = mergeSpec(byId["mini-libs"], fallback.miniLibs),
                 bionicWine = mergeSpec(byId["bionic_wine"], fallback.bionicWine),
-                dacLayer = mergeSpec(byId["dac_layer"], fallback.dacLayer)
+                dacLayer = mergeSpec(byId["dac_layer"], fallback.dacLayer),
+                fexDlls = mergeSpec(byId["wine-fex-dlls"], fallback.fexDlls)
             )
         } catch (t: Throwable) {
             AppLogger.w(TAG, "Failed parsing deps manifest JSON; using defaults", t)

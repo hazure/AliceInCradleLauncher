@@ -49,6 +49,11 @@ class BionicRuntimeProvisioningAndBackendTest {
             assertEquals("${spec.id} SHA-256 must be 64 hex chars", 64, spec.expectedSha256.length)
             assertTrue("${spec.id} sizeBytes must be positive", spec.sizeBytes > 0L)
         }
+        val fex = manifest.fexDlls
+        assertTrue(fex.primaryUrl.startsWith("https://"))
+        assertTrue(fex.primaryUrl.contains("/releases/download/hangover-11.16/hangover_11.16_dlls.tar"))
+        assertEquals(64, fex.expectedSha256.length)
+        assertTrue(fex.extractAllowList.containsAll(listOf("libarm64ecfex.dll", "libwow64fex.dll")))
     }
 
     @Test
@@ -87,6 +92,12 @@ class BionicRuntimeProvisioningAndBackendTest {
                     "VkLayer_aicl_dac.json" to """{"file_format_version":"1.0.0"}""".toByteArray()
                 )
             )
+            val fexDllsTar = buildTar(
+                linkedMapOf(
+                    "usr/lib/aarch64-linux-gnu/wine/aarch64-windows/libarm64ecfex.dll" to "MZ-ARM64EC".toByteArray(),
+                    "usr/lib/aarch64-linux-gnu/wine/aarch64-windows/libwow64fex.dll" to "MZ-WOW64".toByteArray()
+                )
+            )
 
             val defaultManifest = RuntimeDepsManifestRepository.defaultManifest()
             val testManifest = RuntimeDepsManifest(
@@ -102,6 +113,10 @@ class BionicRuntimeProvisioningAndBackendTest {
                 dacLayer = defaultManifest.dacLayer.copy(
                     expectedSha256 = sha256Hex(dacTarGz),
                     sizeBytes = dacTarGz.size.toLong()
+                ),
+                fexDlls = defaultManifest.fexDlls.copy(
+                    expectedSha256 = sha256Hex(fexDllsTar),
+                    sizeBytes = fexDllsTar.size.toLong()
                 )
             )
 
@@ -116,6 +131,7 @@ class BionicRuntimeProvisioningAndBackendTest {
                     val payload = when {
                         url.endsWith("wine-bionic-arm64.tar.gz") -> bionicTarGz
                         url.endsWith("aicl-dac-arm64.tar.gz") -> dacTarGz
+                        url.endsWith("hangover_11.16_dlls.tar") -> fexDllsTar
                         else -> error("Unexpected download URL in Bionic mode: $url")
                     }
                     return HttpStreamResponse(
@@ -137,7 +153,7 @@ class BionicRuntimeProvisioningAndBackendTest {
 
             val before = provisioner.checkReadiness()
             assertEquals(
-                listOf(RuntimeComponentId.BIONIC_WINE, RuntimeComponentId.DAC_LAYER),
+                listOf(RuntimeComponentId.BIONIC_WINE, RuntimeComponentId.FEX_DLLS, RuntimeComponentId.DAC_LAYER),
                 before.missingComponents
             )
             assertFalse(RuntimeComponentId.WINE in before.missingComponents)
@@ -147,12 +163,15 @@ class BionicRuntimeProvisioningAndBackendTest {
             assertTrue(File(paths.bionicWineDir, "bin/wine").canExecute())
             assertTrue(File(paths.bionicWineDir, "bin/wineserver").canExecute())
             assertTrue(RuntimeAutoProvisioner.isReadyMarkerValid(paths.bionicWineDir, testManifest.bionicWine.version))
+            assertTrue(File(paths.depsFexDir, "libarm64ecfex.dll").isFile)
+            assertTrue(File(paths.depsFexDir, "libwow64fex.dll").isFile)
+            assertTrue(RuntimeAutoProvisioner.isReadyMarkerValid(paths.depsFexDir, testManifest.fexDlls.version))
             assertTrue(paths.dacLayerLibraryFile.canExecute())
             assertTrue(paths.dacLayerManifestFile.isFile)
             assertTrue(RuntimeAutoProvisioner.isReadyMarkerValid(paths.dacLayerDir, testManifest.dacLayer.version))
             assertTrue(
                 "Must never download 209MB PRoot hangover archive in Bionic mode",
-                requestedUrls.none { it.contains("hangover") || it.contains("proot") }
+                requestedUrls.none { it.contains("proot") }
             )
         } finally {
             root.deleteRecursively()
@@ -212,6 +231,8 @@ class BionicRuntimeProvisioningAndBackendTest {
                 writeText("#!/bin/sh\n")
                 setExecutable(true, false)
             }
+            paths.depsFexDir.mkdirs()
+            File(paths.depsFexDir, "libarm64ecfex.dll").writeBytes(byteArrayOf(0x4D, 0x5A))
 
             assertEquals("wineprefix", paths.winePrefixDir.name)
             assertEquals("wineprefix_bionic", paths.bionicWinePrefixDir.name)
@@ -222,6 +243,7 @@ class BionicRuntimeProvisioningAndBackendTest {
 
             var capturedLaunchCmd: List<String>? = null
             var capturedConfigPrefix: String? = null
+            var capturedConfigFexRootfs: String? = null
             val fakeClient = AicrClient(
                 pathProvider = paths,
                 ioDispatcher = Dispatchers.Unconfined,
@@ -230,8 +252,9 @@ class BionicRuntimeProvisioningAndBackendTest {
                         capturedLaunchCmd = cmd
                         val cfgIdx = cmd.indexOf("--config")
                         if (cfgIdx >= 0 && cfgIdx + 1 < cmd.size) {
-                            val cfgText = File(cmd[cfgIdx + 1]).readText(StandardCharsets.UTF_8)
-                            capturedConfigPrefix = org.json.JSONObject(cfgText).optString("winePrefixDir", "")
+                            val cfgObj = org.json.JSONObject(File(cmd[cfgIdx + 1]).readText(StandardCharsets.UTF_8))
+                            capturedConfigPrefix = cfgObj.optString("winePrefixDir", "")
+                            capturedConfigFexRootfs = cfgObj.optString("fexRootfs", "")
                         }
                     }
                     ProcessBuilder("/system/bin/sh", "-c", "echo '{\"schemaVersion\":1,\"command\":\"launch\",\"event\":\"result\",\"success\":true}'").start()
@@ -252,6 +275,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             )
             assertTrue("launch command should pass --config", capturedLaunchCmd?.contains("--config") == true)
             assertEquals(paths.bionicWinePrefixDir.absolutePath, capturedConfigPrefix)
+            assertEquals(paths.depsFexDir.absolutePath, capturedConfigFexRootfs)
         } finally {
             root.deleteRecursively()
         }
@@ -262,7 +286,7 @@ class BionicRuntimeProvisioningAndBackendTest {
             .digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
-    private fun buildTarGz(entries: Map<String, ByteArray>): ByteArray {
+    private fun buildTar(entries: Map<String, ByteArray>): ByteArray {
         val tarOut = ByteArrayOutputStream()
         for ((name, data) in entries) {
             val header = ByteArray(512)
@@ -287,8 +311,12 @@ class BionicRuntimeProvisioningAndBackendTest {
             if (pad > 0) tarOut.write(ByteArray(pad))
         }
         tarOut.write(ByteArray(1024))
+        return tarOut.toByteArray()
+    }
+
+    private fun buildTarGz(entries: Map<String, ByteArray>): ByteArray {
         val gzOut = ByteArrayOutputStream()
-        GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
+        GZIPOutputStream(gzOut).use { it.write(buildTar(entries)) }
         return gzOut.toByteArray()
     }
 

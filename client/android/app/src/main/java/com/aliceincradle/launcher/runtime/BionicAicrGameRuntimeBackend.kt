@@ -99,7 +99,8 @@ class BionicAicrGameRuntimeBackend(
             gameRootDir = request.gameRootDir.absolutePath,
             executablePath = request.executableFile.absolutePath,
             dxvkDir = validDxvkDir?.absolutePath,
-            fexRootfs = request.envOverrides["FEX_ROOTFS"]?.takeIf { it.isNotBlank() },
+            fexRootfs = request.envOverrides["FEX_ROOTFS"]?.takeIf { it.isNotBlank() }
+                ?: pathProvider.depsFexDir.takeIf { it.isDirectory }?.absolutePath,
             extraEnv = request.envOverrides,
             pidFilePath = pidFile.absolutePath
         )
