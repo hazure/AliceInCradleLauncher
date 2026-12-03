@@ -2074,11 +2074,18 @@ class MainViewModel @JvmOverloads constructor(
                         appendRuntimeLog("[UNITY] 启动 10 秒后未在 WINEPREFIX 下检测到非空 Player.log")
                     }
                 }
+                val mergedEnvOverrides = LinkedHashMap<String, String>()
+                activeSettingsManager.current.toEffectiveEnvMap().forEach { (k, v) ->
+                    if (k.isNotBlank() && k !in SettingsManager.PROTECTED_ENV_KEYS) {
+                        mergedEnvOverrides[k] = v
+                    }
+                }
+                mergedEnvOverrides.putAll(envOverrides)
                 val result = backend.launch(
                     RuntimeLaunchRequest(
                         gameRootDir = resolvedGameDir,
                         executableFile = resolvedExe,
-                        envOverrides = envOverrides,
+                        envOverrides = mergedEnvOverrides,
                         onLog = { line -> appendRuntimeLog(line) },
                         onDisplayStateChanged = { descriptor ->
                             if (descriptor.winePrefixDir != null) {

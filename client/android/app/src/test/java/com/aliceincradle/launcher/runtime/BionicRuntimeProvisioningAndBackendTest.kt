@@ -281,6 +281,85 @@ class BionicRuntimeProvisioningAndBackendTest {
         }
     }
 
+    @Test
+    fun `bionic backend forwards custom non-protected env vars including WINEDEBUG into config JSON and logs it`() = runBlocking {
+        val root = Files.createTempDirectory("aicl_bionic_env_fwd_").toFile()
+        val previousGlobalSettings = SettingsManager.globalInstance
+        try {
+            val settings = SettingsManager(prefs = null)
+            settings.putEnvVar("WINEDEBUG", "+loaddll,+seh")
+            settings.putEnvVar("HODLL", "libarm64ecfex.dll")
+            settings.setShowDxvkHud(true)
+            SettingsManager.globalInstance = settings
+
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val nativeLibDir = File(root, "nativeLibs").apply { mkdirs() }
+            File(nativeLibDir, StoragePathProvider.AICR_NATIVE_LIB_NAME).apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+            val paths = StoragePathProvider(
+                filesDirProvider = { filesDir },
+                cacheDirProvider = { cacheDir },
+                nativeLibraryDirProvider = { nativeLibDir }
+            )
+            File(paths.bionicWineDir, "bin").mkdirs()
+            File(paths.bionicWineDir, "bin/wine").apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+
+            var capturedExtraEnv: org.json.JSONObject? = null
+            val fakeClient = AicrClient(
+                pathProvider = paths,
+                ioDispatcher = Dispatchers.Unconfined,
+                processFactory = { cmd, _ ->
+                    if (cmd.contains("launch")) {
+                        val cfgIdx = cmd.indexOf("--config")
+                        if (cfgIdx >= 0 && cfgIdx + 1 < cmd.size) {
+                            val cfgObj = org.json.JSONObject(File(cmd[cfgIdx + 1]).readText(StandardCharsets.UTF_8))
+                            capturedExtraEnv = cfgObj.optJSONObject("extraEnv")
+                        }
+                    }
+                    ProcessBuilder("/system/bin/sh", "-c", "echo '{\"schemaVersion\":1,\"command\":\"launch\",\"event\":\"result\",\"success\":true}'").start()
+                }
+            )
+            val backend = BionicAicrGameRuntimeBackend(
+                pathProvider = paths,
+                aicrClient = fakeClient,
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            val gameDir = File(root, "game").apply { mkdirs() }
+            val exeFile = File(gameDir, "AliceInCradle.exe").apply { writeBytes(byteArrayOf(0x4D, 0x5A)) }
+            val logs = mutableListOf<String>()
+            backend.launch(
+                RuntimeLaunchRequest(
+                    gameRootDir = gameDir,
+                    executableFile = exeFile,
+                    envOverrides = mapOf(
+                        "LD_PRELOAD" to "/evil/protected.so",
+                        "CUSTOM_FLAG" to "1"
+                    ),
+                    onLog = { logs += it }
+                )
+            )
+            assertTrue("extraEnv must be written to --config JSON", capturedExtraEnv != null)
+            assertEquals("+loaddll,+seh", capturedExtraEnv!!.optString("WINEDEBUG"))
+            assertEquals("libarm64ecfex.dll", capturedExtraEnv!!.optString("HODLL"))
+            assertEquals("1", capturedExtraEnv!!.optString("CUSTOM_FLAG"))
+            assertTrue(capturedExtraEnv!!.optString("DXVK_HUD").isNotBlank())
+            assertFalse("protected LD_PRELOAD must not be forwarded", capturedExtraEnv!!.has("LD_PRELOAD"))
+            assertTrue(
+                "Bionic launch logs must report effective WINEDEBUG",
+                logs.any { it.contains("[BIONIC][ENV] WINEDEBUG=+loaddll,+seh") }
+            )
+        } finally {
+            SettingsManager.globalInstance = previousGlobalSettings
+            root.deleteRecursively()
+        }
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256")
             .digest(bytes)

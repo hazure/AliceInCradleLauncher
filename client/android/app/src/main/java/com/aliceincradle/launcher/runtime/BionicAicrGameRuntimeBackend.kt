@@ -3,6 +3,7 @@ package com.aliceincradle.launcher.runtime
 import com.aliceincradle.launcher.capability.CapabilityType
 import com.aliceincradle.launcher.capability.GameRuntimeProvider
 import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.data.SettingsManager
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.util.UUID
@@ -85,6 +86,20 @@ class BionicAicrGameRuntimeBackend(
         val targetWidth = request.envOverrides["AICL_DAC_WIDTH"]?.toIntOrNull() ?: DEFAULT_DISPLAY_WIDTH
         val targetHeight = request.envOverrides["AICL_DAC_HEIGHT"]?.toIntOrNull() ?: DEFAULT_DISPLAY_HEIGHT
 
+        val effectiveExtraEnv = LinkedHashMap<String, String>()
+        SettingsManager.globalInstance?.current?.toEffectiveEnvMap()?.forEach { (k, v) ->
+            if (k.isNotBlank() && k !in SettingsManager.PROTECTED_ENV_KEYS) {
+                effectiveExtraEnv[k] = v
+            }
+        }
+        request.envOverrides.forEach { (k, v) ->
+            if (k.isNotBlank() && k !in SettingsManager.PROTECTED_ENV_KEYS) {
+                effectiveExtraEnv[k] = v
+            }
+        }
+        val effectiveWineDebug = effectiveExtraEnv["WINEDEBUG"]?.takeIf { it.isNotBlank() } ?: "err+all,fixme-all"
+        request.onLog("[BIONIC][ENV] WINEDEBUG=$effectiveWineDebug (extraEnvKeys=${effectiveExtraEnv.keys.joinToString(",")})")
+
         val sessionConfig = AicrSessionConfig(
             sessionId = sessionId,
             displayBackend = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC,
@@ -101,7 +116,7 @@ class BionicAicrGameRuntimeBackend(
             dxvkDir = validDxvkDir?.absolutePath,
             fexRootfs = request.envOverrides["FEX_ROOTFS"]?.takeIf { it.isNotBlank() }
                 ?: pathProvider.depsFexDir.takeIf { it.isDirectory }?.absolutePath,
-            extraEnv = request.envOverrides,
+            extraEnv = effectiveExtraEnv,
             pidFilePath = pidFile.absolutePath
         )
         val writtenConfigFile = runCatching {
