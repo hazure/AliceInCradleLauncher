@@ -18,17 +18,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -50,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.CapabilityType
@@ -58,13 +68,13 @@ import com.aliceincradle.launcher.capability.CaptureEngineProvider
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.ManualShortCodeState
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.runtime.DiscoveredGameCandidate
 import kotlin.coroutines.cancellation.CancellationException
 
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val acquisitionState by viewModel.acquisitionState.collectAsState()
-    val editionName by AppCapabilities.editionName.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -198,7 +208,6 @@ fun MainScreen(viewModel: MainViewModel) {
                         homeState = uiState.homePage,
                         gameRuntime = uiState.gameRuntime,
                         settings = uiState.settings,
-                        editionName = editionName,
                         onAction = { actionId -> viewModel.dispatchHomeAction(actionId) },
                         onOpenFullscreenDisplay = {
                             viewModel.openFullscreenGameDisplay()?.let { intent ->
@@ -348,6 +357,14 @@ fun MainScreen(viewModel: MainViewModel) {
         )
     }
 
+    if (uiState.pendingGameChoices.isNotEmpty()) {
+        GameLaunchChooserDialog(
+            candidates = uiState.pendingGameChoices,
+            onSelect = { candidate -> viewModel.selectGameCandidateToLaunch(candidate) },
+            onDismiss = { viewModel.dismissGameLaunchChooser() }
+        )
+    }
+
     uiState.popupDialog?.let { popup ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissPopupDialog() },
@@ -447,4 +464,101 @@ private fun ManualShortCodeDialog(
             }
         }
     )
+}
+
+@Composable
+private fun GameLaunchChooserDialog(
+    candidates: List<DiscoveredGameCandidate>,
+    onSelect: (DiscoveredGameCandidate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("game_launch_picker_dialog"),
+        title = { Text(text = "选择要启动的游戏目录") },
+        text = {
+            GameLaunchChooserList(
+                candidates = candidates,
+                onSelect = onSelect
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("game_launch_picker_cancel")
+            ) {
+                Text(text = "取消")
+            }
+        }
+    )
+}
+
+@Composable
+internal fun GameLaunchChooserList(
+    candidates: List<DiscoveredGameCandidate>,
+    onSelect: (DiscoveredGameCandidate) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 320.dp)
+            .verticalScroll(rememberScrollState())
+            .testTag("game_launch_picker_list"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "在 Games 目录下检测到 ${candidates.size} 个可用游戏本体，请选择本次要启动的目录：",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        candidates.forEachIndexed { index, candidate ->
+            OutlinedCard(
+                onClick = { onSelect(candidate) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("game_launch_choice_$index")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = candidate.dirName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = candidate.executableRelativePath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "启动 ${candidate.dirName}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
 }

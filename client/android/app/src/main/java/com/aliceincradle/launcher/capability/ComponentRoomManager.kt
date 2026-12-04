@@ -47,6 +47,12 @@ data class RoomScanSummary(
     val rejectedNotices: List<String> = emptyList(),
     val hashMismatchNotices: List<String> = emptyList()
 ) {
+    val primaryLayout: ComponentLayoutDescriptor?
+        get() = loadedLayouts.firstOrNull()
+
+    val hasLoadedComponent: Boolean
+        get() = loadedLayouts.isNotEmpty()
+
     val aicpLayout: ComponentLayoutDescriptor?
         get() = loadedLayouts.firstOrNull { it.componentId.equals("aicp", ignoreCase = true) }
 

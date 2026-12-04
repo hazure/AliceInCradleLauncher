@@ -71,14 +71,22 @@ class SlimUiLayoutTest {
             assertTrue(composeRule.onAllNodesWithContentDescription("下载").fetchSemanticsNodes().isNotEmpty())
             assertTrue(composeRule.onAllNodesWithContentDescription("更多").fetchSemanticsNodes().isNotEmpty())
 
-            // Uninstalled AICP state: Home renders AICL own status/config card + guidance (NO embedded downloader / log page)
+            // Unmounted component state: Home renders ONLY AICL basic info/config card + guidance (NO telemetry card, NO version/about strip, NO embedded downloader / log page)
             composeRule.onNodeWithTag("home_screen_container").assertExists()
-            composeRule.onNodeWithTag("home_telemetry_card").assertExists()
+            composeRule.onNodeWithTag("home_telemetry_card").assertDoesNotExist()
             composeRule.onNodeWithTag("home_aicl_self_card").assertExists()
             composeRule.onNodeWithTag("home_aicp_install_guidance").assertExists()
             composeRule.onNodeWithTag("home_action_rail").assertExists()
+            assertEquals(0, composeRule.onAllNodesWithText("启动器版本").fetchSemanticsNodes().size)
             composeRule.onNodeWithTag("runtime_log_console").assertDoesNotExist()
             composeRule.onNodeWithTag("download_search_field").assertDoesNotExist()
+
+            val selfBounds = composeRule.onNodeWithTag("home_aicl_self_card").getUnclippedBoundsInRoot()
+            val unmountedRailBounds = composeRule.onNodeWithTag("home_action_rail").getUnclippedBoundsInRoot()
+            assertTrue(
+                "AICL basic card must not overlap right action rail (${selfBounds.right} <= ${unmountedRailBounds.left})",
+                selfBounds.right <= unmountedRailBounds.left
+            )
 
             // Navigate via More icon -> Menu -> Settings (AICL switches + no hardcoded component toggles)
             composeRule.onNodeWithTag("nav_tab_more").performClick()
@@ -164,20 +172,19 @@ class SlimUiLayoutTest {
                 orderedCardTags
             )
 
-            // Switch back to Home and verify dynamically declared AICP card renders
+            // Switch back to Home and verify dynamically declared component card renders cleanly without telemetry card
             composeRule.onNodeWithTag("nav_tab_home").performClick()
             composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home_telemetry_card").assertDoesNotExist()
             composeRule.onNodeWithTag("home_aicp_declared_card").assertExists()
             composeRule.onNodeWithTag("home_action_launch_game").assertExists()
 
-            // Verify upper telemetry card spans wider than split status card (not globally squeezed by 82.dp)
-            val telemetryBounds = composeRule.onNodeWithTag("home_telemetry_card").getUnclippedBoundsInRoot()
             val declaredBounds = composeRule.onNodeWithTag("home_aicp_declared_card").getUnclippedBoundsInRoot()
             val railBounds = composeRule.onNodeWithTag("home_action_rail").getUnclippedBoundsInRoot()
             val navBounds = composeRule.onNodeWithTag("main_bottom_navigation").getUnclippedBoundsInRoot()
             assertTrue(
-                "Upper telemetry card must be wider than split status card (${telemetryBounds.right - telemetryBounds.left} vs ${declaredBounds.right - declaredBounds.left})",
-                (telemetryBounds.right - telemetryBounds.left) > (declaredBounds.right - declaredBounds.left) + 30.dp
+                "Declared component card must remain comfortably wide (${declaredBounds.right - declaredBounds.left})",
+                (declaredBounds.right - declaredBounds.left) >= 240.dp
             )
             assertTrue(
                 "Lower status card must not overlap right action rail (${declaredBounds.right} <= ${railBounds.left})",
