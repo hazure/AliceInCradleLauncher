@@ -36,6 +36,8 @@ class StoragePathProvider(
         get() = externalFilesDirProvider()?.takeIf { it.exists() || it.mkdirs() } ?: filesDirProvider()
     val gamesDir: File get() = ensureReadableWritableDir(File(gameBaseDir, GAMES_DIR), "Games")
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
+    val logsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, LOGS_DIR), "Logs")
+    val appLogFile: File get() = File(logsDir, APP_LOG_NAME)
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     val roomsRoot: File get() = ensureReadableWritableDir(File(filesDirProvider(), ROOMS_DIR), "Rooms")
@@ -180,6 +182,8 @@ class StoragePathProvider(
         const val CONFIG_DIR = "config"
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"
+        const val LOGS_DIR = "Logs"
+        const val APP_LOG_NAME = "aicl.log"
         const val INSTALLED_DIR = "installed"
         const val PAYLOAD_NAME = "payload.bin"
         const val META_NAME = "meta.properties"
