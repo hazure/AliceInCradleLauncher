@@ -254,7 +254,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     steps:
-      - name: Conditional auto-merge for dev and nocheck_dev
+      - name: Conditional auto-merge for dev
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
@@ -276,7 +276,7 @@ jobs:
               pr = data;
             }
 
-            if (!pr || pr.base.ref === 'main' || (pr.base.ref !== 'dev' && pr.base.ref !== 'nocheck_dev')) return;
+            if (!pr || pr.base.ref === 'main' || pr.base.ref !== 'dev') return;
             if (pr.state !== 'open' || pr.draft) return;
             if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) return;
 
