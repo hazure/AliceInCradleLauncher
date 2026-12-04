@@ -69,6 +69,8 @@ data class AicrSessionConfig(
     val fexRootfs: String? = null,
     val translator: String = TRANSLATOR_BOX64,
     val box64Dir: String? = null,
+    val componentManifestPath: String? = null,
+    val componentHashes: Map<String, String> = emptyMap(),
     val dxvkDlls: List<String> = emptyList(),
     val extraEnv: Map<String, String> = emptyMap(),
     val pidFilePath: String? = null
@@ -91,6 +93,14 @@ data class AicrSessionConfig(
         if (!fexRootfs.isNullOrBlank()) put("fexRootfs", fexRootfs)
         if (translator.isNotBlank()) put("translator", translator)
         if (!box64Dir.isNullOrBlank()) put("box64Dir", box64Dir)
+        if (!componentManifestPath.isNullOrBlank()) put("componentManifestPath", componentManifestPath)
+        if (componentHashes.isNotEmpty()) {
+            put("componentHashes", JSONObject().apply {
+                componentHashes.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                }
+            })
+        }
         if (dxvkDlls.isNotEmpty()) put("dxvkDlls", JSONArray(dxvkDlls))
         if (extraEnv.isNotEmpty()) {
             put("extraEnv", JSONObject().apply {
@@ -192,6 +202,7 @@ class AicrClient(
         dxvkDir: File? = null,
         translator: String = AicrSessionConfig.TRANSLATOR_BOX64,
         box64Dir: File? = null,
+        componentManifestFile: File? = null,
         pidFile: File? = null,
         extraEnv: Map<String, String> = emptyMap(),
         onEvent: (AicrNdjsonEvent) -> Unit = {},
@@ -236,6 +247,10 @@ class AicrClient(
                     add("--box64-dir")
                     add(box64Dir.absolutePath)
                 }
+                if (componentManifestFile != null) {
+                    add("--component-manifest")
+                    add(componentManifestFile.absolutePath)
+                }
                 if (pidFile != null) {
                     add("--pid-file")
                     add(pidFile.absolutePath)
@@ -243,6 +258,61 @@ class AicrClient(
             }
         }
         return exec(args, gameRootDir, onEvent, onLog, onProcessStarted, extraEnv)
+    }
+
+    suspend fun emitLayout(
+        outFile: File? = null,
+        manifestFile: File? = null,
+        onLog: (String) -> Unit = {}
+    ): AicrCommandResult {
+        val args = buildList {
+            add("layout")
+            add("--json")
+            if (outFile != null) {
+                add("--out")
+                add(outFile.absolutePath)
+            }
+            if (manifestFile != null) {
+                add("--manifest")
+                add(manifestFile.absolutePath)
+            }
+        }
+        return exec(args, outFile?.parentFile, {}, onLog)
+    }
+
+    suspend fun verifyComponents(
+        runtimeDir: File? = null,
+        dxvkDir: File? = null,
+        box64Dir: File? = null,
+        dacLayerDir: File? = null,
+        manifestFile: File? = null,
+        onLog: (String) -> Unit = {}
+    ): AicrCommandResult {
+        val args = buildList {
+            add("verify-components")
+            add("--json")
+            if (runtimeDir != null) {
+                add("--runtime-dir")
+                add(runtimeDir.absolutePath)
+            }
+            if (dxvkDir != null) {
+                add("--dxvk-dir")
+                add(dxvkDir.absolutePath)
+            }
+            if (box64Dir != null) {
+                add("--box64-dir")
+                add(box64Dir.absolutePath)
+            }
+            if (dacLayerDir != null) {
+                add("--dac-layer-dir")
+                add(dacLayerDir.absolutePath)
+            }
+            if (manifestFile != null) {
+                add("--component-manifest")
+                add(manifestFile.absolutePath)
+            }
+        }
+        return exec(args, runtimeDir, {}, onLog)
     }
 
     suspend fun stop(

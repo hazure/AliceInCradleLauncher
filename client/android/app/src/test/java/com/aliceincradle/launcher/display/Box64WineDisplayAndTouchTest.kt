@@ -182,12 +182,10 @@ class Box64WineDisplayAndTouchTest {
             GameRuntimeBackendRegistry.unregister(Box64WineRuntimeBackend.BACKEND_ID)
 
             val vm = MainViewModel(ioDispatcher = Dispatchers.Unconfined, autoFetchCatalog = false)
-            vm.openRuntimeConsole()
-            assertTrue(vm.uiState.value.gameRuntime.isConsoleOpen)
-            vm.toggleRuntimeLogPanel()
-            assertFalse(vm.uiState.value.gameRuntime.isLogPanelExpanded)
-            vm.dismissRuntimeConsole()
-            assertFalse(vm.uiState.value.gameRuntime.isConsoleOpen)
+            vm.showPopupDialog("测试弹窗", "检查交互弹窗")
+            assertNotNull(vm.uiState.value.popupDialog)
+            vm.dismissPopupDialog()
+            assertNull(vm.uiState.value.popupDialog)
             assertEquals(GameLaunchPhase.IDLE, vm.uiState.value.gameRuntime.phase)
         } finally {
             tmpDir.deleteRecursively()

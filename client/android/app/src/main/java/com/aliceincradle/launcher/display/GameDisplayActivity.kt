@@ -22,10 +22,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -349,23 +353,28 @@ private fun GameDisplayScreen(
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    TextButton(
+                    IconButton(
                         onClick = { showOverlayLogs = !showOverlayLogs },
                         modifier = Modifier.testTag("game_overlay_toggle_logs")
                     ) {
-                        Text(
-                            text = if (showOverlayLogs) "收起状态" else "状态",
-                            color = Color.White
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = if (showOverlayLogs) "收起状态" else "显示状态",
+                            tint = Color.White
                         )
                     }
-                    TextButton(
+                    IconButton(
                         onClick = onStopGame,
                         modifier = Modifier.testTag("game_overlay_stop_button")
                     ) {
-                        Text("停止", color = Color(0xFFFF8A80))
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = "停止游戏",
+                            tint = Color(0xFFFF8A80)
+                        )
                     }
                 }
             }

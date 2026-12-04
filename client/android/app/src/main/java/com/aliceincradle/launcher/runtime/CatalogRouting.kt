@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Environment
 import com.aliceincradle.launcher.bridge.ArchiveContainer
 import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
+import com.aliceincradle.launcher.capability.ComponentRoomManager
+import com.aliceincradle.launcher.capability.RoomLoadOutcome
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogSourceType
@@ -933,6 +935,23 @@ object CatalogInstallRouter {
                     strippedRootDir = manifest.strippedRootDir
                 )
                 finalDir = finalPlan.targetDir
+                if (item.categoryEnum == CatalogCategory.AICP) {
+                    val roomOutcome = ComponentRoomManager(storageProvider).provisionFromDirectory(
+                        componentId = item.id,
+                        displayName = item.title,
+                        sourceDir = staging,
+                        verifyHashes = false
+                    )
+                    when (roomOutcome) {
+                        is RoomLoadOutcome.Loaded -> Unit
+                        is RoomLoadOutcome.RejectedMissingLayout ->
+                            throw InstallVerificationException(roomOutcome.message)
+                        is RoomLoadOutcome.RejectedInvalidLayout ->
+                            throw InstallVerificationException(roomOutcome.message)
+                        is RoomLoadOutcome.RejectedHashMismatch ->
+                            throw InstallVerificationException(roomOutcome.message)
+                    }
+                }
                 swapDirectory(staging, finalPlan.targetDir)
                 PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
                 return finalPlan.targetDir
@@ -941,6 +960,11 @@ object CatalogInstallRouter {
                 staging.mkdirs()
                 val destFile = File(staging, payloadFile.name)
                 payloadFile.copyTo(destFile, overwrite = true)
+                if (item.categoryEnum == CatalogCategory.AICP) {
+                    throw InstallVerificationException(
+                        "组件「${item.title}」缺少自描述布局声明文件 (${CapabilityStoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
+                    )
+                }
                 finalDir = initialPlan.targetDir
                 swapDirectory(staging, initialPlan.targetDir)
                 PostInstallVerifier.verifyInstalledDir(initialPlan.targetDir)

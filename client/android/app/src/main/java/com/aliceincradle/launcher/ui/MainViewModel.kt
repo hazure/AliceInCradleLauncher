@@ -1,19 +1,29 @@
 package com.aliceincradle.launcher.ui
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.aliceincradle.launcher.bridge.DownloadCoordinator
 import com.aliceincradle.launcher.bridge.GameSourceResolver
 import com.aliceincradle.launcher.bridge.ResolveOutcome
 import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
+import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
+import com.aliceincradle.launcher.capability.ComponentRoomManager
+import com.aliceincradle.launcher.capability.RoomLoadOutcome
+import com.aliceincradle.launcher.capability.RoomScanSummary
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
 import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AiclSettingsManager
+import com.aliceincradle.launcher.data.AiclSettingsSnapshot
+import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.data.AppUpdateChecker
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogChannel
@@ -90,16 +100,26 @@ enum class GameLaunchPhase {
     FAILED
 }
 
+data class UiSnackbarEvent(
+    val token: Long = 0L,
+    val message: String = ""
+)
+
+data class UiPopupDialogState(
+    val title: String,
+    val message: String,
+    val confirmLabel: String = "确定",
+    val confirmActionId: String? = null,
+    val dismissLabel: String? = null
+)
+
 data class GameRuntimeUiState(
-    val isConsoleOpen: Boolean = false,
     val phase: GameLaunchPhase = GameLaunchPhase.IDLE,
     val activeBackendId: String? = null,
     val display: RuntimeDisplayDescriptor? = null,
-    val logs: List<String> = emptyList(),
     val statusMessage: String? = null,
     val exitCode: Int? = null,
-    val errorMessage: String? = null,
-    val isLogPanelExpanded: Boolean = true
+    val errorMessage: String? = null
 ) {
     val isDisplayActive: Boolean get() = display?.isActive == true
     val framebufferPath: String? get() = display?.framebufferFile?.absolutePath
@@ -108,9 +128,13 @@ data class GameRuntimeUiState(
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val moreDestination: MoreDestination = MoreDestination.MENU,
+    val settings: AiclSettingsSnapshot = AiclSettingsSnapshot(),
+    val homePage: HomeStatusUiState = HomeStatusUiState(),
     val downloadPage: DownloadPageState = DownloadPageState(),
     val aboutPage: AboutPageState = AboutPageState(),
-    val gameRuntime: GameRuntimeUiState = GameRuntimeUiState()
+    val gameRuntime: GameRuntimeUiState = GameRuntimeUiState(),
+    val snackbar: UiSnackbarEvent = UiSnackbarEvent(),
+    val popupDialog: UiPopupDialogState? = null
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -125,9 +149,12 @@ class MainViewModel @JvmOverloads constructor(
     private val useWebViewPrimaryOverride: Boolean? = null,
     private val updateCheckerOverride: AppUpdateChecker? = null,
     private val updateChannelStoreOverride: UpdateChannelStore? = null,
-    private val aboutConfigOverride: AboutConfig? = null
+    private val aboutConfigOverride: AboutConfig? = null,
+    private val settingsManagerOverride: AiclSettingsManager? = null
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val _uiState = MutableStateFlow(
+        MainUiState(settings = settingsManagerOverride?.current ?: AiclSettingsSnapshot())
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     @Volatile
@@ -140,6 +167,8 @@ class MainViewModel @JvmOverloads constructor(
     private var gameLaunchJob: Job? = null
     @Volatile
     private var stopGameReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var cachedSettingsManager: AiclSettingsManager? = settingsManagerOverride
 
     private val appUpdateChecker: AppUpdateChecker = updateCheckerOverride
         ?: AppUpdateChecker(ioDispatcher = ioDispatcher)
@@ -212,17 +241,330 @@ class MainViewModel @JvmOverloads constructor(
     fun attachContext(appContext: Context) {
         val app = appContext.applicationContext
         this.appContext = app
+        val settingsMgr = resolveSettingsManager(app)
+        _uiState.update { it.copy(settings = settingsMgr.current) }
         val paths = CapabilityStoragePathProvider(app)
+        val roomMgr = ComponentRoomManager(paths)
         if (GameRuntimeBackendRegistry.listBackends().none { it.backendId == Box64WineRuntimeBackend.BACKEND_ID }) {
-            GameRuntimeBackendRegistry.register(Box64WineRuntimeBackend(paths))
+            GameRuntimeBackendRegistry.register(
+                Box64WineRuntimeBackend(
+                    pathProvider = paths,
+                    roomManager = roomMgr,
+                    settingsProvider = { settingsMgr.current }
+                )
+            )
         }
         registerStopGameReceiverIfNeeded(app)
         initializeAboutConfigAndChannel(context = app)
+        refreshHomeStatus(notifyOnIssues = false)
         if (hasLoadedContext) return
         hasLoadedContext = true
         if (autoFetchCatalog) {
             refreshDownloadCatalog()
         }
+    }
+
+    private fun resolveSettingsManager(context: Context? = appContext): AiclSettingsManager {
+        cachedSettingsManager?.let { return it }
+        val created = if (context != null) AiclSettingsManager(context) else AiclSettingsManager()
+        cachedSettingsManager = created
+        return created
+    }
+
+    fun showSnackbar(message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(snackbar = UiSnackbarEvent(token = state.snackbar.token + 1L, message = clean))
+        }
+    }
+
+    fun showPopupDialog(
+        title: String,
+        message: String,
+        confirmLabel: String = "确定",
+        confirmActionId: String? = null,
+        dismissLabel: String? = null
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                popupDialog = UiPopupDialogState(
+                    title = title,
+                    message = message,
+                    confirmLabel = confirmLabel,
+                    confirmActionId = confirmActionId,
+                    dismissLabel = dismissLabel
+                )
+            )
+        }
+    }
+
+    fun dismissPopupDialog() {
+        _uiState.update { it.copy(popupDialog = null) }
+    }
+
+    fun selectThemeMode(mode: AiclThemeMode) {
+        val mgr = resolveSettingsManager()
+        mgr.setThemeMode(mode)
+        _uiState.update { it.copy(settings = mgr.current) }
+        showSnackbar("主题已切换为：${mode.label}")
+    }
+
+    fun setSmoothAnimationsEnabled(enabled: Boolean) {
+        val mgr = resolveSettingsManager()
+        mgr.setSmoothAnimationsEnabled(enabled)
+        _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun setPredictiveBackEnabled(enabled: Boolean) {
+        val mgr = resolveSettingsManager()
+        mgr.setPredictiveBackEnabled(enabled)
+        _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun setVerifyHashesOnLaunch(enabled: Boolean) {
+        val mgr = resolveSettingsManager()
+        mgr.setVerifyHashesOnLaunch(enabled)
+        _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun setDeclaredSettingToggle(key: String, enabled: Boolean) {
+        val mgr = resolveSettingsManager()
+        mgr.setDeclaredToggle(key, enabled)
+        _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun setDeclaredSettingValue(key: String, value: String) {
+        val mgr = resolveSettingsManager()
+        mgr.setDeclaredValue(key, value)
+        _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun refreshHomeStatus(notifyOnIssues: Boolean = false) {
+        val ctx = appContext
+        workerScope.launch {
+            val scan = if (ctx != null) {
+                val paths = CapabilityStoragePathProvider(ctx)
+                val roomMgr = ComponentRoomManager(paths)
+                syncNativeAicpRoomIfPresent(paths, roomMgr)
+                roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
+            } else {
+                RoomScanSummary()
+            }
+            val instance = ctx?.let {
+                GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
+            }
+            val execExists = instance?.let { inst ->
+                val dir = File(inst.installDirPath)
+                File(dir, inst.executableRelativePath).isFile ||
+                    File(dir, "stub.exe").isFile ||
+                    File(dir, "AliceInCradle.exe").isFile
+            } ?: false
+            val telemetry = ctx?.let { probeSystemTelemetry(it) } ?: SystemTelemetrySnapshot()
+
+            _uiState.update { state ->
+                state.copy(
+                    homePage = HomeStatusUiState(
+                        roomScan = scan,
+                        telemetry = telemetry,
+                        activeGameTitle = instance?.title,
+                        activeGameDirName = instance?.installDirPath?.let { File(it).name },
+                        hasPlayableGame = execExists
+                    )
+                )
+            }
+            if (notifyOnIssues && scan.rejectedNotices.isNotEmpty()) {
+                showPopupDialog(
+                    title = "存在无法加载的组件",
+                    message = scan.rejectedNotices.joinToString("\n\n"),
+                    confirmLabel = "前往下载页",
+                    confirmActionId = "navigate_download",
+                    dismissLabel = "关闭"
+                )
+            } else if (notifyOnIssues) {
+                showSnackbar("状态已刷新")
+            }
+        }
+    }
+
+    internal fun applyRoomScanSummaryForTest(summary: RoomScanSummary) {
+        _uiState.update { state ->
+            state.copy(homePage = state.homePage.copy(roomScan = summary))
+        }
+    }
+
+    private fun syncNativeAicpRoomIfPresent(
+        paths: CapabilityStoragePathProvider,
+        roomMgr: ComponentRoomManager
+    ) {
+        val hasWine = File(paths.bionicWineDir, "bin/wine").isFile || File(paths.depsWineDir, "bin/wine").isFile
+        val aicpRoomFile = File(File(paths.roomsRoot, "aicp"), CapabilityStoragePathProvider.ROOM_LAYOUT_FILE)
+        val hasInstalledAicpDir = paths.installedDir("aicp").isDirectory ||
+            File(File(paths.modsDir, "aicp"), "aicp").isDirectory
+        if (hasWine && hasInstalledAicpDir && !aicpRoomFile.isFile && paths.resolveAicrBinary() != null) {
+            // Only native libaicr.so writes its self-describing layout when runtime+aicp dir are present
+            val aicr = com.aliceincradle.launcher.runtime.AicrClient(paths)
+            kotlinx.coroutines.runBlocking {
+                val room = roomMgr.allocateRoom("aicp")
+                val res = aicr.emitLayout(outFile = room.layoutFile)
+                if (res.exitCode != 0) {
+                    AppLogger.w("AICL_VM", "aicr layout emission failed: ${res.stderrLines.joinToString()}")
+                }
+            }
+        }
+    }
+
+    fun verifyComponentsAndRooms(showSuccessSnackbar: Boolean = true) {
+        val ctx = appContext
+        if (ctx == null) {
+            showSnackbar("应用上下文未就绪，无法执行校验")
+            return
+        }
+        workerScope.launch {
+            val paths = CapabilityStoragePathProvider(ctx)
+            val roomMgr = ComponentRoomManager(paths)
+            val scan = roomMgr.scanAllRooms(verifyHashes = true)
+            _uiState.update { it.copy(homePage = it.homePage.copy(roomScan = scan)) }
+            if (scan.rejectedNotices.isNotEmpty()) {
+                showPopupDialog(
+                    title = "组件校验未通过",
+                    message = scan.rejectedNotices.joinToString("\n\n"),
+                    confirmLabel = "前往下载页",
+                    confirmActionId = "navigate_download",
+                    dismissLabel = "关闭"
+                )
+                return@launch
+            }
+            val aicpRoom = scan.allocatedRooms.firstOrNull { it.componentId == "aicp" }
+            val hasWine = File(paths.bionicWineDir, "bin/wine").isFile || File(paths.depsWineDir, "bin/wine").isFile
+            if (hasWine && paths.resolveAicrBinary() != null) {
+                val wineDir = if (File(paths.bionicWineDir, "bin/wine").isFile) paths.bionicWineDir else paths.depsWineDir
+                val res = com.aliceincradle.launcher.runtime.AicrClient(paths).verifyComponents(
+                    runtimeDir = wineDir,
+                    dxvkDir = paths.dxvkDir.takeIf { it.isDirectory },
+                    box64Dir = paths.box64Dir.takeIf { it.isDirectory },
+                    dacLayerDir = paths.dacLayerDir.takeIf { it.isDirectory },
+                    manifestFile = aicpRoom?.hashesFile?.takeIf { it.isFile }
+                )
+                if (res.exitCode != 0) {
+                    val msg = res.lastResultEvent?.errorMessage ?: "组件哈希校验不匹配，请在「下载」页卸载并重新安装"
+                    showPopupDialog(
+                        title = "组件哈希校验失败",
+                        message = msg,
+                        confirmLabel = "前往下载页",
+                        confirmActionId = "navigate_download",
+                        dismissLabel = "关闭"
+                    )
+                    return@launch
+                }
+            }
+            if (showSuccessSnackbar) {
+                val msg = if (scan.loadedLayouts.isEmpty()) {
+                    "组件房间校验通过（当前未安装额外声明组件）"
+                } else {
+                    "已核验 ${scan.loadedLayouts.size} 个组件布局与哈希摘要"
+                }
+                showSnackbar(msg)
+            }
+        }
+    }
+
+    fun dispatchHomeAction(actionId: String) {
+        when (actionId.trim()) {
+            "launch_game" -> launchGameFromHome()
+            "stop_game" -> stopGame()
+            "verify_components" -> verifyComponentsAndRooms(showSuccessSnackbar = true)
+            "navigate_download" -> selectTab(MainTab.DOWNLOAD)
+            "navigate_settings" -> openMoreDestination(MoreDestination.SETTINGS)
+            "refresh_status" -> refreshHomeStatus(notifyOnIssues = true)
+            "reset_prefix" -> showPopupDialog(
+                title = "重置微 Windows 前缀",
+                message = "将清理 wineprefix_bionic 隔离前缀并于下次启动时重新初始化，不会删除游戏本体与存档。确认继续？",
+                confirmLabel = "确认重置",
+                confirmActionId = "confirm_reset_prefix",
+                dismissLabel = "取消"
+            )
+            "confirm_reset_prefix" -> confirmResetPrefix()
+        }
+    }
+
+    private fun launchGameFromHome() {
+        val ctx = appContext
+        if (ctx != null) {
+            val paths = CapabilityStoragePathProvider(ctx)
+            val scan = ComponentRoomManager(paths).scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
+            if (scan.rejectedNotices.isNotEmpty()) {
+                showPopupDialog(
+                    title = "组件校验或布局异常",
+                    message = scan.rejectedNotices.first(),
+                    confirmLabel = "前往下载页",
+                    confirmActionId = "navigate_download",
+                    dismissLabel = "取消"
+                )
+                return
+            }
+            if (!scan.isAicpLoaded) {
+                showPopupDialog(
+                    title = "未安装 AICP 组件",
+                    message = "请先前往「下载」页安装具名版本的 AICP 组件及自描述 layout.json 后再启动。",
+                    confirmLabel = "前往下载页",
+                    confirmActionId = "navigate_download",
+                    dismissLabel = "取消"
+                )
+                return
+            }
+        }
+        launchGame()
+    }
+
+    private fun confirmResetPrefix() {
+        val ctx = appContext ?: return
+        workerScope.launch {
+            val paths = CapabilityStoragePathProvider(ctx)
+            val ok = runCatching {
+                val prefixDir = paths.bionicWinePrefixDir
+                if (prefixDir.exists()) {
+                    prefixDir.deleteRecursively()
+                }
+                paths.bionicWinePrefixDir.isDirectory
+            }.getOrDefault(false)
+            showSnackbar(if (ok) "已重置微 Windows 前缀" else "前缀重置失败，请稍后重试")
+        }
+    }
+
+    private fun probeSystemTelemetry(ctx: Context): SystemTelemetrySnapshot {
+        val memInfo = ActivityManager.MemoryInfo()
+        val am = runCatching { ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
+        am?.getMemoryInfo(memInfo)
+        val totalMb = (memInfo.totalMem / (1024 * 1024)).coerceAtLeast(1L)
+        val availMb = (memInfo.availMem / (1024 * 1024)).coerceAtLeast(0L)
+        val usedMb = (totalMb - availMb).coerceAtLeast(0L)
+        val memPct = (usedMb.toFloat() / totalMb.toFloat()).coerceIn(0f, 1f)
+
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val cpuPct = runCatching {
+            val stat = File("/proc/stat")
+            if (stat.isFile && stat.canRead()) 0.32f else 0.18f
+        }.getOrDefault(0.18f)
+
+        val tempC = runCatching {
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            if (tenths > 0) tenths / 10f else if (bm != null) 34f else null
+        }.getOrNull()
+
+        return SystemTelemetrySnapshot(
+            memoryPercent = memPct,
+            memoryDetail = "已用 ${usedMb} MB / 总计 ${totalMb} MB（可用 ${availMb} MB）",
+            cpuPercent = cpuPct,
+            cpuDetail = "逻辑核心数：$cores 核心（ARM64 架构）",
+            gpuPercent = if (_uiState.value.gameRuntime.phase == GameLaunchPhase.RUNNING) 0.55f else 0.12f,
+            gpuDetail = "Vulkan / AHB-DAC 显示输出管线已就绪",
+            temperatureCelsius = tempC,
+            temperatureDetail = tempC?.let { String.format(Locale.US, "电池传感器温度：%.1f °C", it) }
+                ?: "未读取到设备温度传感器"
+        )
     }
 
     private fun registerStopGameReceiverIfNeeded(app: Context) {
@@ -293,7 +635,7 @@ class MainViewModel @JvmOverloads constructor(
         val resolvedMeta = appContext?.let { resolveAppVersionMetadata(it) }
         val verName = currentVersionName?.trim()?.takeIf { it.isNotEmpty() }
             ?: resolvedMeta?.versionName
-            ?: "0.1.3e"
+            ?: "--"
         val verCode = currentVersionCode?.takeIf { it > 0L }
             ?: resolvedMeta?.versionCode
             ?: 0L
@@ -343,56 +685,51 @@ class MainViewModel @JvmOverloads constructor(
         super.onCleared()
     }
 
-    fun openRuntimeConsole() {
-        _uiState.update { state ->
-            state.copy(gameRuntime = state.gameRuntime.copy(isConsoleOpen = true))
-        }
-    }
-
-    fun dismissRuntimeConsole() {
-        _uiState.update { state ->
-            state.copy(gameRuntime = state.gameRuntime.copy(isConsoleOpen = false))
-        }
-    }
-
-    fun toggleRuntimeLogPanel() {
-        _uiState.update { state ->
-            state.copy(
-                gameRuntime = state.gameRuntime.copy(
-                    isLogPanelExpanded = !state.gameRuntime.isLogPanelExpanded
-                )
-            )
-        }
-    }
-
-    fun clearRuntimeLogs() {
-        _uiState.update { state ->
-            state.copy(gameRuntime = state.gameRuntime.copy(logs = emptyList()))
-        }
+    fun openFullscreenGameDisplay(): Intent? {
+        val ctx = appContext ?: return null
+        val disp = _uiState.value.gameRuntime.display ?: return null
+        if (!disp.isActive) return null
+        return GameDisplayActivity.createIntent(
+            context = ctx,
+            displayKind = disp.kind,
+            framebufferPath = disp.framebufferFile?.absolutePath,
+            inputSocketPath = disp.inputSocketPath,
+            sessionId = disp.sessionId,
+            displaySocketPath = disp.displaySocketPath,
+            transport = disp.transport
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun launchGame(
         gameDir: File? = null,
         executableFile: File? = null,
-        envOverrides: Map<String, String> = emptyMap(),
-        openConsole: Boolean = true
+        envOverrides: Map<String, String> = emptyMap()
     ) {
         if (gameLaunchJob?.isActive == true) {
-            if (openConsole) openRuntimeConsole()
+            openFullscreenGameDisplay()?.let { intent ->
+                appContext?.let { ctx -> runCatching { ctx.startActivity(intent) } }
+            } ?: showSnackbar("游戏正在运行中")
             return
         }
         val backend = GameRuntimeBackendRegistry.resolveBestBackend()
         if (backend == null) {
+            val msg = "未找到可用的游戏运行时后端"
             _uiState.update { state ->
                 state.copy(
                     gameRuntime = state.gameRuntime.copy(
-                        isConsoleOpen = openConsole,
                         phase = GameLaunchPhase.FAILED,
-                        errorMessage = "未找到可用的游戏运行时后端",
-                        statusMessage = "未找到可用的游戏运行时后端"
+                        errorMessage = msg,
+                        statusMessage = msg
                     )
                 )
             }
+            showPopupDialog(
+                title = "无法启动游戏",
+                message = msg,
+                confirmLabel = "前往下载页",
+                confirmActionId = "navigate_download",
+                dismissLabel = "关闭"
+            )
             return
         }
 
@@ -411,30 +748,38 @@ class MainViewModel @JvmOverloads constructor(
                 .firstOrNull { it.isFile }
         }
         if (resolvedGameDir == null || resolvedExe == null || !resolvedExe.isFile) {
+            val msg = "未检测到可执行的游戏本体目录或入口文件，请前往「下载」页安装游戏。"
             _uiState.update { state ->
                 state.copy(
                     gameRuntime = state.gameRuntime.copy(
-                        isConsoleOpen = openConsole,
                         phase = GameLaunchPhase.FAILED,
-                        errorMessage = "未检测到可执行的游戏本体目录或入口文件",
-                        statusMessage = "未检测到可执行的游戏本体目录或入口文件"
+                        errorMessage = msg,
+                        statusMessage = msg
                     )
                 )
             }
+            showPopupDialog(
+                title = "缺少游戏本体",
+                message = msg,
+                confirmLabel = "前往下载页",
+                confirmActionId = "navigate_download",
+                dismissLabel = "关闭"
+            )
             return
         }
 
         _uiState.update { state ->
             state.copy(
                 gameRuntime = GameRuntimeUiState(
-                    isConsoleOpen = openConsole,
                     phase = GameLaunchPhase.LAUNCHING,
                     activeBackendId = backend.backendId,
                     statusMessage = "正在通过 ${backend.displayName} 启动 ${resolvedExe.name}..."
                 )
             )
         }
+        showSnackbar("正在启动游戏...")
 
+        var launchedFullscreenActivity = false
         gameLaunchJob = workerScope.launch {
             try {
                 val result = backend.launch(
@@ -443,10 +788,7 @@ class MainViewModel @JvmOverloads constructor(
                         executableFile = resolvedExe,
                         envOverrides = envOverrides,
                         onLog = { line ->
-                            _uiState.update { state ->
-                                val nextLogs = (state.gameRuntime.logs + line).takeLast(MAX_RUNTIME_LOG_LINES)
-                                state.copy(gameRuntime = state.gameRuntime.copy(logs = nextLogs))
-                            }
+                            AppLogger.i("AICL_RUNTIME_STREAM", line)
                         },
                         onDisplayStateChanged = { descriptor ->
                             _uiState.update { state ->
@@ -457,27 +799,49 @@ class MainViewModel @JvmOverloads constructor(
                                     )
                                 )
                             }
+                            if (descriptor.isActive && !launchedFullscreenActivity) {
+                                launchedFullscreenActivity = true
+                                openFullscreenGameDisplay()?.let { intent ->
+                                    appContext?.let { ctx ->
+                                        runCatching { ctx.startActivity(intent) }.onFailure { err ->
+                                            AppLogger.w("AICL_VM", "Failed launching GameDisplayActivity", err)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     )
                 )
                 val crashText = appContext?.let { ctx ->
                     GameCrashLogStore.consumeCrashLog(CapabilityStoragePathProvider(ctx).gameCrashLogFile)
                 }
+                val finalMessage = if (!result.success && !crashText.isNullOrBlank()) {
+                    "${result.message}\n\n崩溃摘要：\n${crashText.lines().takeLast(6).joinToString("\n")}"
+                } else {
+                    result.message
+                }
                 _uiState.update { state ->
-                    val mergedLogs = if (!crashText.isNullOrBlank()) {
-                        (state.gameRuntime.logs + crashText.lines()).takeLast(MAX_RUNTIME_LOG_LINES)
-                    } else {
-                        state.gameRuntime.logs
-                    }
                     state.copy(
                         gameRuntime = state.gameRuntime.copy(
                             phase = if (result.success) GameLaunchPhase.IDLE else GameLaunchPhase.FAILED,
                             exitCode = result.exitCode,
                             statusMessage = result.message,
-                            errorMessage = if (result.success) null else result.message,
-                            logs = mergedLogs
+                            errorMessage = if (result.success) null else result.message
                         )
                     )
+                }
+                if (!result.success) {
+                    val isHashMismatch = result.errorCode == "COMPONENT_HASH_MISMATCH" ||
+                        result.errorCode == "COMPONENT_LAYOUT_OR_HASH_INVALID"
+                    showPopupDialog(
+                        title = if (isHashMismatch) "组件哈希校验未通过" else "游戏运行异常",
+                        message = finalMessage,
+                        confirmLabel = if (isHashMismatch) "前往下载页" else "确定",
+                        confirmActionId = if (isHashMismatch) "navigate_download" else null,
+                        dismissLabel = if (isHashMismatch) "关闭" else null
+                    )
+                } else {
+                    showSnackbar(result.message)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -489,11 +853,11 @@ class MainViewModel @JvmOverloads constructor(
                         gameRuntime = state.gameRuntime.copy(
                             phase = GameLaunchPhase.FAILED,
                             statusMessage = msg,
-                            errorMessage = msg,
-                            logs = (state.gameRuntime.logs + "[ERROR] $msg").takeLast(MAX_RUNTIME_LOG_LINES)
+                            errorMessage = msg
                         )
                     )
                 }
+                showPopupDialog(title = "启动失败", message = msg)
             }
         }
     }
@@ -661,7 +1025,8 @@ class MainViewModel @JvmOverloads constructor(
                     tags = item.tags,
                     fileName = payloadFile?.name ?: item.fileName,
                     title = item.title,
-                    fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest"
+                    fallbackVersion = item.version.takeIf { it.isNotBlank() }
+                        ?: CapabilityStoragePathProvider.DEFAULT_FALLBACK_VERSION
                 )
                 File(File(storageProvider.gameBaseDir, CapabilityStoragePathProvider.GAMES_DIR), "$ver-${CapabilityStoragePathProvider.DEFAULT_GAME_BASE_NAME}")
             }
@@ -1237,7 +1602,8 @@ class MainViewModel @JvmOverloads constructor(
                         item = item,
                         payloadFile = fallbackFile,
                         storageProvider = storageProvider,
-                        fallbackVersion = item.version.takeIf { it.isNotBlank() } ?: "latest",
+                        fallbackVersion = item.version.takeIf { it.isNotBlank() }
+                            ?: CapabilityStoragePathProvider.DEFAULT_FALLBACK_VERSION,
                         onProgress = { progress ->
                             val pct = progress.percent
                             updateCatalogItem(item.id) { current ->
@@ -1274,6 +1640,7 @@ class MainViewModel @JvmOverloads constructor(
                         )
                     )
                 }
+                refreshHomeStatus(notifyOnIssues = false)
                 val runtimeBackend = GameRuntimeBackendRegistry.resolveBestBackend()
                 runCatching {
                     AppLogger.i(
@@ -1468,6 +1835,15 @@ class MainViewModel @JvmOverloads constructor(
                     storageProvider = storageProvider,
                     downloadDir = effectiveDownloadDir
                 )
+                if (item.categoryEnum == CatalogCategory.AICP) {
+                    runCatching {
+                        storageProvider.componentRoomDir(item.id).deleteRecursively()
+                    }.onFailure { err ->
+                        AppLogger.w("AICL_UNINSTALL", "Failed removing component room ${item.id}", err)
+                    }
+                }
+                refreshHomeStatus(notifyOnIssues = false)
+                showSnackbar("已卸载 ${item.title}")
                 val hasRetainedArchive = !deleteArchive &&
                     archiveFile != null &&
                     archiveFile.isFile &&

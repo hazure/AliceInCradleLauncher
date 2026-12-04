@@ -1,6 +1,5 @@
 package com.aliceincradle.launcher.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,21 +23,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.InstallMobile
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -93,6 +102,7 @@ fun DownloadScreen(
     onDismissDetail: () -> Unit,
     onOpenManualShortCode: () -> Unit = {},
     onUninstallClick: (DownloadCatalogItem) -> Unit = {},
+    onShowSnackbar: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -160,29 +170,37 @@ fun DownloadScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
+                        FilledTonalIconButton(
                             onClick = onRefreshCatalog,
                             modifier = Modifier.testTag("download_retry_catalog_button")
                         ) {
-                            Text(text = "重试", maxLines = 1)
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "重试"
+                            )
                         }
-                        OutlinedButton(
+                        OutlinedIconButton(
                             onClick = onOpenCienFallback,
                             modifier = Modifier.testTag("download_cien_fallback_button")
                         ) {
-                            Text(text = "前往官方 ci-en 发布页", maxLines = 1)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = "前往官方 ci-en 发布页"
+                            )
                         }
-                        OutlinedButton(
+                        OutlinedIconButton(
                             onClick = onOpenManualShortCode,
                             modifier = Modifier.testTag("download_manual_shortcode_button")
                         ) {
-                            Text(text = "手动填入短码", maxLines = 1)
+                            Icon(
+                                imageVector = Icons.Outlined.Key,
+                                contentDescription = "手动填入短码"
+                            )
                         }
                     }
                 }
@@ -245,6 +263,7 @@ fun DownloadScreen(
         DownloadCatalogDetailDialog(
             item = detailItem,
             onOpenExternalUrl = onOpenExternalUrl,
+            onShowSnackbar = onShowSnackbar,
             onDismiss = onDismissDetail
         )
     }
@@ -473,17 +492,17 @@ internal fun DownloadCatalogRowCard(
                             progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
+                        IconButton(
                             onClick = { onCancelDownload(item.id) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .heightIn(min = 28.dp)
+                                .size(32.dp)
                                 .testTag("download_cancel_${item.id}")
                         ) {
-                            Text(
-                                text = "取消",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "取消下载",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -516,11 +535,10 @@ internal fun DownloadCatalogRowCard(
                     )
                 }
 
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val canInstallDownloaded = item.status == DownloadContentStatus.DOWNLOADED && !item.localFilePath.isNullOrBlank()
                     val canUninstall = item.isInstalled && !item.installedPath.isNullOrBlank()
@@ -530,19 +548,22 @@ internal fun DownloadCatalogRowCard(
                             item.status == DownloadContentStatus.FAILED ||
                             canInstallDownloaded
                         )
-                    val actionLabel = when {
-                        item.isInstalling -> "安装中 ${item.installProgressPercent}%"
-                        canUninstall -> "已安装"
-                        item.status == DownloadContentStatus.DOWNLOADED -> if (canInstallDownloaded) "安装/查看" else "已下载"
-                        item.status == DownloadContentStatus.QUEUED -> "排队中"
-                        item.status == DownloadContentStatus.DOWNLOADING -> "下载中 ${item.progressPercent}%"
-                        item.status == DownloadContentStatus.FAILED -> "重试"
-                        item.status == DownloadContentStatus.DISABLED -> "不可用"
+                    val (actionIcon, actionLabel) = when {
+                        item.isInstalling -> Icons.Outlined.InstallMobile to "安装中 ${item.installProgressPercent}%"
+                        canUninstall -> Icons.Filled.CheckCircle to "已安装"
+                        item.status == DownloadContentStatus.DOWNLOADED ->
+                            (if (canInstallDownloaded) Icons.Outlined.InstallMobile else Icons.Filled.Check) to
+                                (if (canInstallDownloaded) "安装" else "已下载")
+                        item.status == DownloadContentStatus.QUEUED -> Icons.Default.Download to "排队中"
+                        item.status == DownloadContentStatus.DOWNLOADING -> Icons.Default.Download to "下载中 ${item.progressPercent}%"
+                        item.status == DownloadContentStatus.FAILED -> Icons.Default.Refresh to "重试"
+                        item.status == DownloadContentStatus.DISABLED -> Icons.Default.Block to "不可用"
                         routeStrategy == SourceDownloadStrategy.EXTERNAL_NETDISK_PAGE ->
-                            if (item.sourceTypeEnum == CatalogSourceType.NETDISK) "前往网盘" else "前往发布页"
-                        else -> "下载"
+                            Icons.AutoMirrored.Outlined.OpenInNew to
+                                if (item.sourceTypeEnum == CatalogSourceType.NETDISK) "前往网盘" else "前往发布页"
+                        else -> Icons.Default.Download to "下载"
                     }
-                    OutlinedButton(
+                    FilledTonalIconButton(
                         onClick = {
                             if (canInstallDownloaded) {
                                 onOpenDownloadedFile(item)
@@ -551,50 +572,53 @@ internal fun DownloadCatalogRowCard(
                             }
                         },
                         enabled = actionEnabled,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 32.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("download_action_${item.id}")
                     ) {
-                        Text(
-                            text = actionLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1
+                        Icon(
+                            imageVector = actionIcon,
+                            contentDescription = actionLabel,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     if (canUninstall) {
-                        OutlinedButton(
+                        OutlinedIconButton(
                             onClick = { onUninstallClick(item) },
                             enabled = !item.isInstalling,
-                            colors = ButtonDefaults.outlinedButtonColors(
+                            colors = IconButtonDefaults.outlinedIconButtonColors(
                                 contentColor = MaterialTheme.colorScheme.error
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                             modifier = Modifier
-                                .heightIn(min = 32.dp)
+                                .size(36.dp)
                                 .testTag("download_uninstall_${item.id}")
                         ) {
-                            Text(
-                                text = "卸载",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "卸载",
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    TextButton(
+                    IconButton(
                         onClick = { onDetailClick(item) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 32.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("download_detail_${item.id}")
                     ) {
-                        Text(
-                            text = "查看详情",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "查看详情",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
                         text = item.sizeLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -606,6 +630,7 @@ internal fun DownloadCatalogRowCard(
 internal fun DownloadCatalogDetailDialog(
     item: DownloadCatalogItem,
     onOpenExternalUrl: (String) -> Unit,
+    onShowSnackbar: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -619,12 +644,19 @@ internal fun DownloadCatalogDetailDialog(
         text = {
             DownloadCatalogDetailBody(
                 item = item,
-                onOpenExternalUrl = onOpenExternalUrl
+                onOpenExternalUrl = onOpenExternalUrl,
+                onShowSnackbar = onShowSnackbar
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "关闭")
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("download_detail_close_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "关闭"
+                )
             }
         }
     )
@@ -790,10 +822,10 @@ private fun UninstallOptionRow(
 @Composable
 internal fun DownloadCatalogDetailBody(
     item: DownloadCatalogItem,
-    onOpenExternalUrl: (String) -> Unit
+    onOpenExternalUrl: (String) -> Unit,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
     val summaryText = item.summary.ifBlank { item.description }
     Column(
         modifier = Modifier
@@ -836,13 +868,17 @@ internal fun DownloadCatalogDetailBody(
                 modifier = Modifier.weight(1f)
             )
             if (!item.sha256.isNullOrBlank()) {
-                TextButton(
+                IconButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(item.sha256))
-                        Toast.makeText(context, "已复制 SHA-256", Toast.LENGTH_SHORT).show()
-                    }
+                        onShowSnackbar("已复制 SHA-256")
+                    },
+                    modifier = Modifier.testTag("download_detail_copy_sha_button")
                 ) {
-                    Text("复制哈希")
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "复制哈希"
+                    )
                 }
             }
         }
@@ -855,11 +891,19 @@ internal fun DownloadCatalogDetailBody(
         }
         val sourcePageUrl = item.sourceUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         if (sourcePageUrl != null) {
-            OutlinedButton(
-                onClick = { onOpenExternalUrl(sourcePageUrl) },
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
             ) {
-                Text("打开来源页")
+                FilledTonalIconButton(
+                    onClick = { onOpenExternalUrl(sourcePageUrl) },
+                    modifier = Modifier.testTag("download_detail_open_source_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = "打开来源页"
+                    )
+                }
             }
         }
     }

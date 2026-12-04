@@ -1,6 +1,9 @@
 package com.aliceincradle.launcher.runtime
 
+import com.aliceincradle.launcher.capability.ComponentRoomManager
+import com.aliceincradle.launcher.capability.RoomLoadOutcome
 import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.data.AiclSettingsSnapshot
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,6 +17,8 @@ import kotlinx.coroutines.runBlocking
 class Box64WineRuntimeBackend(
     private val pathProvider: StoragePathProvider,
     private val aicrClient: AicrClient = AicrClient(pathProvider),
+    private val roomManager: ComponentRoomManager = ComponentRoomManager(pathProvider),
+    private val settingsProvider: () -> AiclSettingsSnapshot? = { null },
     private val wineDirResolver: (StoragePathProvider) -> File? = { paths ->
         when {
             File(paths.bionicWineDir, "bin/wine").isFile -> paths.bionicWineDir
@@ -50,6 +55,13 @@ class Box64WineRuntimeBackend(
         val pidFile = pathProvider.dacPidFile(sessionId).absolutePath
 
         val mergedEnv = LinkedHashMap<String, String>(DEFAULT_BOX64_ENV)
+        val settings = settingsProvider()
+        val scan = runCatching { roomManager.scanAllRooms(verifyHashes = false) }.getOrNull()
+        if (settings != null && scan != null) {
+            settings.resolveEnvOverrides(scan.loadedLayouts).forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) mergedEnv[k] = v
+            }
+        }
         request.envOverrides.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) {
                 mergedEnv[k.trim()] = v
@@ -58,6 +70,16 @@ class Box64WineRuntimeBackend(
         val box64Dir = pathProvider.box64Dir.takeIf { it.isDirectory }
         val dxvkDir = pathProvider.dxvkDir.takeIf { it.isDirectory }
         val dacLayerDir = pathProvider.dacLayerDir.takeIf { it.isDirectory }
+        val aicpLayout = scan?.aicpLayout
+        val componentHashes = if (aicpLayout != null) {
+            roomManager.collectExpectedFileHashes(aicpLayout)
+        } else {
+            emptyMap()
+        }
+        val hashesFile = scan?.allocatedRooms
+            ?.firstOrNull { it.componentId.equals("aicp", ignoreCase = true) }
+            ?.hashesFile
+            ?.takeIf { it.isFile }
 
         return AicrSessionConfig(
             sessionId = sessionId,
@@ -75,6 +97,8 @@ class Box64WineRuntimeBackend(
             dxvkDir = dxvkDir?.absolutePath,
             translator = AicrSessionConfig.TRANSLATOR_BOX64,
             box64Dir = box64Dir?.absolutePath,
+            componentManifestPath = hashesFile?.absolutePath,
+            componentHashes = componentHashes,
             extraEnv = mergedEnv,
             pidFilePath = pidFile
         )
@@ -95,6 +119,38 @@ class Box64WineRuntimeBackend(
                 message = "未检测到可用的 Wine 运行时目录（deps/bionic_wine 或 deps/wine）",
                 errorCode = "WINE_RUNTIME_MISSING"
             )
+
+        val verifyHashes = settingsProvider()?.verifyHashesOnLaunch ?: true
+        val roomScan = roomManager.scanAllRooms(verifyHashes = verifyHashes)
+        if (roomScan.hashMismatchNotices.isNotEmpty()) {
+            return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = roomScan.hashMismatchNotices.first(),
+                errorCode = "COMPONENT_HASH_MISMATCH"
+            )
+        }
+        if (roomScan.rejectedNotices.isNotEmpty() && !roomScan.isAicpLoaded) {
+            return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = roomScan.rejectedNotices.first(),
+                errorCode = "COMPONENT_LAYOUT_OR_HASH_INVALID"
+            )
+        }
+        if (verifyHashes) {
+            for (layout in roomScan.loadedLayouts) {
+                val mismatch = roomManager.verifyComponentSpecsOnDisk(layout)
+                if (mismatch != null) {
+                    return RuntimeLaunchResult(
+                        success = false,
+                        backendId = backendId,
+                        message = mismatch.message,
+                        errorCode = "COMPONENT_HASH_MISMATCH"
+                    )
+                }
+            }
+        }
 
         if (!running.compareAndSet(false, true)) {
             return RuntimeLaunchResult(
@@ -143,6 +199,7 @@ class Box64WineRuntimeBackend(
                 dxvkDir = sessionConfig.dxvkDir?.let(::File),
                 translator = AicrSessionConfig.TRANSLATOR_BOX64,
                 box64Dir = sessionConfig.box64Dir?.let(::File),
+                componentManifestFile = sessionConfig.componentManifestPath?.let(::File),
                 pidFile = pidFile,
                 extraEnv = sessionConfig.extraEnv,
                 onEvent = { ev ->
@@ -227,6 +284,7 @@ class Box64WineRuntimeBackend(
             "BOX64_DYNAREC_BIGBLOCK" to "1",
             "BOX64_DYNAREC_SAFEFLAGS" to "1",
             "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_MMAP32" to "1",
             "BOX64_LOG" to "0",
             "BOX64_NOBANNER" to "1"
         )

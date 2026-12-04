@@ -85,14 +85,14 @@ class T46ComposeCardTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("无图标模组").assertExists()
             composeRule.onNodeWithText("Logo").assertDoesNotExist()
-            composeRule.onNodeWithText("下载").assertExists().performClick()
+            composeRule.onNodeWithTag("download_action_mod-no-icon").assertExists().performClick()
             assertEquals("mod-no-icon", downloadTriggeredId)
 
-            composeRule.onNodeWithText("查看详情").assertExists().performClick()
+            composeRule.onNodeWithTag("download_detail_mod-no-icon").assertExists().performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("软件版权：MIT").assertExists()
-            composeRule.onNodeWithText("复制哈希").assertExists()
-            composeRule.onNodeWithText("打开来源页").assertExists().performClick()
+            composeRule.onNodeWithTag("download_detail_copy_sha_button").assertExists()
+            composeRule.onNodeWithTag("download_detail_open_source_button").assertExists().performClick()
             assertEquals("https://github.com/example/no-icon-mod", openedSourceUrl)
         } finally {
             controller.pause().stop().destroy()
@@ -147,7 +147,7 @@ class T46ComposeCardTest {
                 }
             }
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("已安装").assertExists()
+            composeRule.onNodeWithTag("download_action_aic-win-latest").assertExists()
             composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertExists().performClick()
             composeRule.waitForIdle()
 
@@ -159,14 +159,14 @@ class T46ComposeCardTest {
             composeRule.onNodeWithText("确认卸载").performClick()
             assertTrue(confirmClicked)
 
-            // Transition 1: kept archive -> "安装/查看" and no "卸载" button
+            // Transition 1: kept archive -> install icon enabled and no uninstall button
             dialogState.value = UninstallDialogState()
             cardState.value = installedItem.copy(isInstalled = false, installedPath = null)
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("安装/查看").assertExists()
+            composeRule.onNodeWithTag("download_action_aic-win-latest").assertExists()
             composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertDoesNotExist()
 
-            // Transition 2: deleted archive -> "下载" and no "卸载" button
+            // Transition 2: deleted archive -> download icon and no uninstall button
             cardState.value = installedItem.copy(
                 status = DownloadContentStatus.AVAILABLE,
                 localFilePath = null,
@@ -174,7 +174,7 @@ class T46ComposeCardTest {
                 installedPath = null
             )
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("下载").assertExists()
+            composeRule.onNodeWithTag("download_action_aic-win-latest").assertExists()
             composeRule.onNodeWithTag("download_uninstall_aic-win-latest").assertDoesNotExist()
         } finally {
             controller.pause().stop().destroy()
