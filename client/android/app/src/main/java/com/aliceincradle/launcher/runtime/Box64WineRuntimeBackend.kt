@@ -59,9 +59,11 @@ class Box64WineRuntimeBackend(
 
         val mergedEnv = LinkedHashMap<String, String>(DEFAULT_BOX64_ENV)
         val settings = settingsProvider()
-        val scan = runCatching { roomManager.scanAllRooms(verifyHashes = false) }.getOrNull()
-        if (settings != null && scan != null) {
-            settings.resolveEnvOverrides(scan.loadedLayouts).forEach { (k, v) ->
+        val scan = runCatching { roomManager.scanAllRooms(verifyHashes = false) }
+            .onFailure { err -> AppLogger.w(TAG, "Failed scanning component rooms for env overrides", err) }
+            .getOrNull()
+        if (settings != null) {
+            settings.resolveEnvOverrides(scan?.loadedLayouts.orEmpty()).forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) mergedEnv[k] = v
             }
         }

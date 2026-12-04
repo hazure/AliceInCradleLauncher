@@ -20,6 +20,7 @@ import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilitySt
 import com.aliceincradle.launcher.data.AboutConfig
 import com.aliceincradle.launcher.data.AboutConfigRepository
 import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AiclLogLevel
 import com.aliceincradle.launcher.data.AiclSettingsManager
 import com.aliceincradle.launcher.data.AiclSettingsSnapshot
 import com.aliceincradle.launcher.data.AiclThemeMode
@@ -47,6 +48,8 @@ import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.display.GameCrashLogStore
 import com.aliceincradle.launcher.display.GameDisplayActivity
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.logging.LogExportHelper
+import com.aliceincradle.launcher.logging.RotatingFileLogSink
 import com.aliceincradle.launcher.runtime.Box64WineRuntimeBackend
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
@@ -247,6 +250,8 @@ class MainViewModel @JvmOverloads constructor(
         val settingsMgr = resolveSettingsManager(app)
         _uiState.update { it.copy(settings = settingsMgr.current) }
         val paths = CapabilityStoragePathProvider(app)
+        AppLogger.registerSink(RotatingFileLogSink(paths.appLogFile))
+        AppLogger.applyConfig(AppLogger.config.copy(minLevel = settingsMgr.current.logLevel.appLogLevel))
         val roomMgr = ComponentRoomManager(paths)
         // Always register Box64WineRuntimeBackend with live settingsProvider so declared toggles/choices take effect.
         GameRuntimeBackendRegistry.register(
@@ -328,6 +333,45 @@ class MainViewModel @JvmOverloads constructor(
         val mgr = resolveSettingsManager()
         mgr.setVerifyHashesOnLaunch(enabled)
         _uiState.update { it.copy(settings = mgr.current) }
+    }
+
+    fun selectLogLevel(level: AiclLogLevel) {
+        val mgr = resolveSettingsManager()
+        mgr.setLogLevel(level)
+        AppLogger.applyConfig(AppLogger.config.copy(minLevel = level.appLogLevel))
+        _uiState.update { it.copy(settings = mgr.current) }
+        showSnackbar("日志级别已设为 ${level.label} (WINEDEBUG=${level.wineDebugValue})")
+    }
+
+    fun selectLogLevelByName(rawLevel: String) {
+        selectLogLevel(AiclLogLevel.fromKey(rawLevel))
+    }
+
+    fun upsertCustomEnvVar(rawKey: String, rawValue: String): Result<Pair<String, String>> {
+        val mgr = resolveSettingsManager()
+        val res = mgr.upsertCustomEnvVar(rawKey, rawValue)
+        res.onSuccess { (k, _) ->
+            _uiState.update { it.copy(settings = mgr.current) }
+            showSnackbar("已保存环境变量：$k")
+        }.onFailure { err ->
+            showSnackbar(err.message ?: "环境变量格式无效")
+        }
+        return res
+    }
+
+    fun removeCustomEnvVar(key: String) {
+        val mgr = resolveSettingsManager()
+        if (mgr.removeCustomEnvVar(key)) {
+            _uiState.update { it.copy(settings = mgr.current) }
+            showSnackbar("已移除环境变量：$key")
+        }
+    }
+
+    fun listExportableLogFiles(): List<File> {
+        val ctx = appContext ?: return emptyList()
+        val paths = CapabilityStoragePathProvider(ctx)
+        LogExportHelper.ensureCurrentLogFile(paths, _uiState.value.settings.logLevel.label)
+        return LogExportHelper.listExportableLogFiles(paths)
     }
 
     fun setDeclaredSettingToggle(key: String, enabled: Boolean) {

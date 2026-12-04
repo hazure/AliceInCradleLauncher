@@ -1,8 +1,11 @@
 package com.aliceincradle.launcher.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -14,6 +17,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,17 +42,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.outlined.Animation
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -70,10 +79,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -91,6 +103,7 @@ import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
 import com.aliceincradle.launcher.capability.LayoutSettingItem
 import com.aliceincradle.launcher.capability.RoomScanSummary
 import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AiclLogLevel
 import com.aliceincradle.launcher.data.AiclSettingsSnapshot
 import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.data.AppVersionComparator
@@ -98,7 +111,10 @@ import com.aliceincradle.launcher.data.RepositoryInfoConfig
 import com.aliceincradle.launcher.data.UpdateChannelConfig
 import com.aliceincradle.launcher.data.UpdateCheckPhase
 import com.aliceincradle.launcher.data.UpdateCheckState
+import com.aliceincradle.launcher.data.formatFileSize
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.logging.LogExportHelper
+import java.io.File
 
 internal data class MoreMenuItem(
     val id: String,
@@ -198,6 +214,10 @@ internal fun MoreScreen(
     onToggleSmoothAnimations: (Boolean) -> Unit = {},
     onTogglePredictiveBack: (Boolean) -> Unit = {},
     onToggleVerifyHashes: (Boolean) -> Unit = {},
+    onSelectLogLevel: (AiclLogLevel) -> Unit = {},
+    onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>> = { k, v -> Result.success(k to v) },
+    onRemoveCustomEnvVar: (String) -> Unit = {},
+    onListExportableLogFiles: () -> List<File> = { emptyList() },
     onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
     onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
     onComponentAction: (String) -> Unit = {},
@@ -236,9 +256,14 @@ internal fun MoreScreen(
                 onToggleSmoothAnimations = onToggleSmoothAnimations,
                 onTogglePredictiveBack = onTogglePredictiveBack,
                 onToggleVerifyHashes = onToggleVerifyHashes,
+                onSelectLogLevel = onSelectLogLevel,
+                onUpsertCustomEnvVar = onUpsertCustomEnvVar,
+                onRemoveCustomEnvVar = onRemoveCustomEnvVar,
+                onListExportableLogFiles = onListExportableLogFiles,
                 onSetDeclaredToggle = onSetDeclaredToggle,
                 onSetDeclaredValue = onSetDeclaredValue,
                 onComponentAction = onComponentAction,
+                onShowSnackbar = onShowSnackbar,
                 onBack = onBack,
                 modifier = Modifier.fillMaxSize()
             )
@@ -418,9 +443,14 @@ internal fun MoreSettingsSubScreen(
     onToggleSmoothAnimations: (Boolean) -> Unit = {},
     onTogglePredictiveBack: (Boolean) -> Unit = {},
     onToggleVerifyHashes: (Boolean) -> Unit = {},
+    onSelectLogLevel: (AiclLogLevel) -> Unit = {},
+    onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>> = { k, v -> Result.success(k to v) },
+    onRemoveCustomEnvVar: (String) -> Unit = {},
+    onListExportableLogFiles: () -> List<File> = { emptyList() },
     onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
     onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
     onComponentAction: (String) -> Unit = {},
+    onShowSnackbar: (String) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -510,6 +540,16 @@ internal fun MoreSettingsSubScreen(
                 }
             }
 
+            // 1.5 Log File Level, Native Log Export & Custom Environment Variables
+            LoggingAndCustomEnvSettingsCard(
+                settings = settings,
+                onSelectLogLevel = onSelectLogLevel,
+                onUpsertCustomEnvVar = onUpsertCustomEnvVar,
+                onRemoveCustomEnvVar = onRemoveCustomEnvVar,
+                onListExportableLogFiles = onListExportableLogFiles,
+                onShowSnackbar = onShowSnackbar
+            )
+
             // 2. Dynamic Component Rooms & Self-Describing Settings
             if (roomScan.loadedLayouts.isEmpty()) {
                 OutlinedCard(
@@ -564,6 +604,385 @@ internal fun MoreSettingsSubScreen(
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(72.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LoggingAndCustomEnvSettingsCard(
+    settings: AiclSettingsSnapshot,
+    onSelectLogLevel: (AiclLogLevel) -> Unit,
+    onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>>,
+    onRemoveCustomEnvVar: (String) -> Unit,
+    onListExportableLogFiles: () -> List<File>,
+    onShowSnackbar: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var envKeyDraft by remember { mutableStateOf("") }
+    var envValueDraft by remember { mutableStateOf("") }
+    var envValidationError by remember { mutableStateOf<String?>(null) }
+
+    val availableLogs = remember(settings.logLevel) { onListExportableLogFiles() }
+    var selectedLogIndex by remember(availableLogs) { mutableStateOf(0) }
+    val selectedLogFile = availableLogs.getOrNull(selectedLogIndex) ?: availableLogs.firstOrNull()
+    var pendingSaveLogFile by remember { mutableStateOf<File?>(null) }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { targetUri ->
+        val src = pendingSaveLogFile
+        pendingSaveLogFile = null
+        if (targetUri == null) {
+            return@rememberLauncherForActivityResult
+        }
+        if (src == null) {
+            onShowSnackbar("未找到待导出的日志文件")
+            return@rememberLauncherForActivityResult
+        }
+        LogExportHelper.writeLogFileToUri(context, src, targetUri)
+            .onSuccess { bytes ->
+                onShowSnackbar("日志已导出 (${formatFileSize(bytes)})")
+            }
+            .onFailure { err ->
+                onShowSnackbar(err.message ?: "日志导出失败")
+            }
+    }
+
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_logging_env_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.BugReport,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "日志文件级别与导出",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AiclLogLevel.entries.forEach { level ->
+                    FilterChip(
+                        selected = settings.logLevel == level,
+                        onClick = { onSelectLogLevel(level) },
+                        label = { Text(level.label, maxLines = 1) },
+                        modifier = Modifier.testTag("settings_log_level_${level.key}")
+                    )
+                }
+            }
+            Text(
+                text = "${settings.logLevel.description} · WINEDEBUG=${settings.logLevel.wineDebugValue}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings_log_winedebug_hint")
+            )
+
+            if (availableLogs.size > 1) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    availableLogs.forEachIndexed { idx, file ->
+                        FilterChip(
+                            selected = idx == selectedLogIndex,
+                            onClick = { selectedLogIndex = idx },
+                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("settings_log_file_chip_$idx")
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = selectedLogFile?.name ?: "aicl.log",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = selectedLogFile?.let { "当前可选日志 · ${formatFileSize(it.length())}" }
+                            ?: "导出时将自动生成当前运行日志快照",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = {
+                        val freshLogs = onListExportableLogFiles()
+                        val target = selectedLogFile?.takeIf { it.isFile } ?: freshLogs.firstOrNull()
+                        if (target == null) {
+                            onShowSnackbar("暂无可导出的日志文件")
+                            return@FilledTonalIconButton
+                        }
+                        pendingSaveLogFile = target
+                        try {
+                            createDocLauncher.launch(target.name)
+                        } catch (e: ActivityNotFoundException) {
+                            pendingSaveLogFile = null
+                            AppLogger.w("AICL_LOG_EXPORT", "No document provider for ACTION_CREATE_DOCUMENT", e)
+                            onShowSnackbar("未找到系统文件保存组件")
+                        } catch (e: SecurityException) {
+                            pendingSaveLogFile = null
+                            AppLogger.w("AICL_LOG_EXPORT", "Permission error launching document saver", e)
+                            onShowSnackbar("无权限调用系统文件保存组件")
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_log_export_save")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SaveAlt,
+                        contentDescription = "另存为日志文件"
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = {
+                        val freshLogs = onListExportableLogFiles()
+                        val target = selectedLogFile?.takeIf { it.isFile } ?: freshLogs.firstOrNull()
+                        if (target == null) {
+                            onShowSnackbar("暂无可分享的日志文件")
+                            return@FilledTonalIconButton
+                        }
+                        LogExportHelper.buildShareLogIntent(context, target)
+                            .onSuccess { chooserIntent ->
+                                try {
+                                    context.startActivity(chooserIntent)
+                                } catch (e: ActivityNotFoundException) {
+                                    AppLogger.w("AICL_LOG_EXPORT", "No share target for ACTION_SEND", e)
+                                    onShowSnackbar("未找到可接收日志的应用")
+                                } catch (e: SecurityException) {
+                                    AppLogger.w("AICL_LOG_EXPORT", "SecurityException starting ACTION_SEND", e)
+                                    onShowSnackbar("无权限分享日志文件")
+                                }
+                            }
+                            .onFailure { err ->
+                                onShowSnackbar(err.message ?: "无法准备日志分享")
+                            }
+                    },
+                    modifier = Modifier.testTag("settings_log_export_share")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "分享日志文件"
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Code,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "自定义环境变量",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = "启动 Box64 + Wine 时注入自定义键值（支持覆盖 WINEDEBUG、DXVK_*、BOX64_* 等，禁止危险或遗留变量）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactOutlinedInput(
+                    value = envKeyDraft,
+                    onValueChange = {
+                        envKeyDraft = it
+                        envValidationError = null
+                    },
+                    placeholder = "变量名 (如 DXVK_HUD)",
+                    inputTag = "settings_env_key_input",
+                    modifier = Modifier.weight(0.46f)
+                )
+                CompactOutlinedInput(
+                    value = envValueDraft,
+                    onValueChange = {
+                        envValueDraft = it
+                        envValidationError = null
+                    },
+                    placeholder = "变量值 (如 fps)",
+                    inputTag = "settings_env_value_input",
+                    modifier = Modifier.weight(0.54f)
+                )
+                FilledTonalIconButton(
+                    onClick = {
+                        onUpsertCustomEnvVar(envKeyDraft, envValueDraft)
+                            .onSuccess {
+                                envKeyDraft = ""
+                                envValueDraft = ""
+                                envValidationError = null
+                            }
+                            .onFailure { err ->
+                                envValidationError = err.message ?: "环境变量格式无效"
+                            }
+                    },
+                    modifier = Modifier.testTag("settings_env_add_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "添加或更新环境变量"
+                    )
+                }
+            }
+
+            envValidationError?.let { errText ->
+                Text(
+                    text = errText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("settings_env_error_text")
+                )
+            }
+
+            if (settings.customEnvVars.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    settings.customEnvVars.forEach { (key, value) ->
+                        OutlinedCard(
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_env_row_$key")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            envKeyDraft = key
+                                            envValueDraft = value
+                                            envValidationError = null
+                                        }
+                                ) {
+                                    Text(
+                                        text = key,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = value,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveCustomEnvVar(key) },
+                                    modifier = Modifier.testTag("settings_env_delete_$key")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "删除环境变量 $key",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactOutlinedInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    inputTag: String,
+    modifier: Modifier = Modifier
+) {
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.heightIn(min = 44.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = placeholderColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = textColor,
+                    fontFamily = FontFamily.Monospace
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(inputTag)
+            )
         }
     }
 }
