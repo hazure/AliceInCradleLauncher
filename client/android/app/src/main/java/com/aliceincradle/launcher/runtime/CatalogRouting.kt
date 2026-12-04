@@ -1153,6 +1153,8 @@ object CatalogInstallRouter {
         val initialPlan = resolvePlan(item, storageProvider, payloadFile, fallbackVersion)
         val staging = initialPlan.stagingDir.apply { deleteRecursively() }
         var finalDir: File? = null
+        val hydratedDepDirs = mutableListOf<File>()
+        var provisionedRoomDir: File? = null
         try {
             if (isArchive) {
                 val extractor = CatalogExtractorRegistry.resolveForFile(payloadFile)
@@ -1169,6 +1171,7 @@ object CatalogInstallRouter {
                 finalDir = finalPlan.targetDir
                 val isRuntimeDepArchive = item.categoryEnum == CatalogCategory.AICP &&
                     isKnownRuntimeDepId(item.id)
+                var relocatedUnifiedDeps = false
                 if (item.categoryEnum == CatalogCategory.AICP && !isRuntimeDepArchive) {
                     val roomMgr = ComponentRoomManager(storageProvider)
                     var roomOutcome = roomMgr.provisionFromDirectory(
@@ -1194,8 +1197,8 @@ object CatalogInstallRouter {
                             )
                         }
                     }
-                    when (roomOutcome) {
-                        is RoomLoadOutcome.Loaded -> Unit
+                    val loadedOutcome = when (roomOutcome) {
+                        is RoomLoadOutcome.Loaded -> roomOutcome
                         is RoomLoadOutcome.RejectedMissingLayout ->
                             throw InstallVerificationException(roomOutcome.message)
                         is RoomLoadOutcome.RejectedInvalidLayout ->
@@ -1203,9 +1206,28 @@ object CatalogInstallRouter {
                         is RoomLoadOutcome.RejectedHashMismatch ->
                             throw InstallVerificationException(roomOutcome.message)
                     }
+                    provisionedRoomDir = loadedOutcome.room.roomDir
+
+                    // Hydrate embedded non-visual runtime layers (deps/bionic_wine, deps/box64, deps/dxvk, deps/dac_layer)
+                    // or a root Wine runtime tree into storageProvider.depsDir, then strictly verify 64-hex SHA-256 on disk.
+                    val hydrated = hydrateUnifiedAicpBundleDeps(staging, storageProvider)
+                    if (hydrated.isNotEmpty()) {
+                        hydratedDepDirs.addAll(hydrated)
+                        relocatedUnifiedDeps = true
+                    }
+                    roomMgr.verifyComponentSpecsOnDisk(loadedOutcome.layout)?.let { mismatch ->
+                        throw InstallVerificationException(mismatch.message)
+                    }
                 }
                 swapDirectory(staging, finalPlan.targetDir)
-                PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
+                if (relocatedUnifiedDeps) {
+                    PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir)
+                    hydratedDepDirs.forEach { depDir ->
+                        PostInstallVerifier.verifyInstalledDir(depDir)
+                    }
+                } else {
+                    PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
+                }
                 return finalPlan.targetDir
             } else {
                 // Non-archive payload (e.g. .dll mod / driver binary / verified non-visual engine binary)
@@ -1251,8 +1273,70 @@ object CatalogInstallRouter {
         } catch (t: Throwable) {
             staging.deleteRecursively()
             finalDir?.deleteRecursively()
+            hydratedDepDirs.forEach { depDir ->
+                runCatching { depDir.deleteRecursively() }.onFailure { err ->
+                    AppLogger.w("AICL_INSTALL", "Failed rolling back hydrated dep ${depDir.name}", err)
+                }
+            }
+            provisionedRoomDir?.let { roomDir ->
+                runCatching { roomDir.deleteRecursively() }.onFailure { err ->
+                    AppLogger.w("AICL_INSTALL", "Failed rolling back component room ${roomDir.name}", err)
+                }
+            }
             throw t
         }
+    }
+
+    private fun hydrateUnifiedAicpBundleDeps(
+        staging: File,
+        storageProvider: CapabilityStoragePathProvider
+    ): List<File> {
+        val hydrated = mutableListOf<File>()
+        val embeddedDepsDir = File(staging, CapabilityStoragePathProvider.DEPS_DIR)
+        if (embeddedDepsDir.isDirectory) {
+            val mappings = listOf(
+                CapabilityStoragePathProvider.BIONIC_WINE_DIR to storageProvider.bionicWineDir,
+                CapabilityStoragePathProvider.WINE_DIR to storageProvider.depsWineDir,
+                CapabilityStoragePathProvider.BOX64_DIR to storageProvider.box64Dir,
+                CapabilityStoragePathProvider.DXVK_DIR to storageProvider.dxvkDir,
+                CapabilityStoragePathProvider.DAC_LAYER_DIR to storageProvider.dacLayerDir
+            )
+            for ((subName, targetDir) in mappings) {
+                val srcSub = File(embeddedDepsDir, subName)
+                if (srcSub.isDirectory && !srcSub.listFiles().isNullOrEmpty()) {
+                    swapDirectory(srcSub, targetDir)
+                    hydrated.add(targetDir)
+                }
+            }
+            if (embeddedDepsDir.listFiles().isNullOrEmpty()) {
+                embeddedDepsDir.delete()
+            }
+            return hydrated
+        }
+
+        // Single-archive Bionic Wine root bundle (bin/wine at archive root alongside materialized layout.json)
+        if (File(staging, "bin/wine").isFile) {
+            val tempWineStage = File(storageProvider.depsDir, ".staging_unified_bionic_wine")
+            if (tempWineStage.exists()) tempWineStage.deleteRecursively()
+            tempWineStage.mkdirs()
+            val children = staging.listFiles().orEmpty()
+            for (child in children) {
+                if (child.name == CapabilityStoragePathProvider.ROOM_LAYOUT_FILE ||
+                    child.name == CapabilityStoragePathProvider.AICR_NATIVE_LIB_NAME ||
+                    child.name == "SHA256SUMS.txt"
+                ) {
+                    continue
+                }
+                val dst = File(tempWineStage, child.name)
+                if (!child.renameTo(dst)) {
+                    child.copyRecursively(dst, overwrite = true)
+                    child.deleteRecursively()
+                }
+            }
+            swapDirectory(tempWineStage, storageProvider.bionicWineDir)
+            hydrated.add(storageProvider.bionicWineDir)
+        }
+        return hydrated
     }
 
     fun isSelfDescribingEnginePackage(item: DownloadCatalogItem): Boolean {
