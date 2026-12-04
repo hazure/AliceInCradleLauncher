@@ -427,6 +427,8 @@ class T46CatalogV2Test {
                   "version": "v0.1.0g",
                   "name": "AICP 核心兼容引擎",
                   "category": "AICP",
+                  "componentRole": "non_visual_engine",
+                  "requiredDependencies": ["aicp-bionic-wine@the412-v19-proton-11.0-3", "aicp-box64@hangover-11.16"],
                   "downloadUrl": "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/libaicr.so",
                   "sha256": "$sampleSha",
                   "sizeBytes": 2490520,
@@ -454,6 +456,12 @@ class T46CatalogV2Test {
         val validAicp = items[2]
         assertEquals(CatalogCategory.AICP, validAicp.categoryEnum)
         assertEquals("v0.1.0g", validAicp.version)
+        assertEquals("non_visual_engine", validAicp.componentRole)
+        assertTrue(validAicp.providesLayoutGeneration)
+        assertEquals(
+            listOf("aicp-bionic-wine@the412-v19-proton-11.0-3", "aicp-box64@hangover-11.16"),
+            validAicp.requiredDependencies
+        )
         assertEquals(DownloadContentStatus.AVAILABLE, validAicp.status)
         assertEquals(sampleSha, validAicp.sha256)
 

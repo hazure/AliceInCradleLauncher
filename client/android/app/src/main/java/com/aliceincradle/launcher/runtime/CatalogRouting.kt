@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Environment
 import com.aliceincradle.launcher.bridge.ArchiveContainer
 import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
+import com.aliceincradle.launcher.capability.ComponentRoom
 import com.aliceincradle.launcher.capability.ComponentRoomManager
 import com.aliceincradle.launcher.capability.RoomLoadOutcome
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
@@ -1123,12 +1124,21 @@ object CatalogInstallRouter {
         payloadFile: File,
         storageProvider: CapabilityStoragePathProvider,
         fallbackVersion: String? = null,
-        onProgress: (ExtractProgress) -> Unit = {}
+        onProgress: (ExtractProgress) -> Unit = {},
+        engineLayoutGenerator: ((ComponentRoom) -> Result<String>)? = null
     ): File {
         if (!payloadFile.isFile || !payloadFile.canRead()) {
             throw IOException("未找到已下载的文件: ${payloadFile.name}")
         }
         PostInstallVerifier.verifyArchiveSha256IfConfigured(payloadFile, item.sha256)
+        if (item.categoryEnum == CatalogCategory.AICP) {
+            if (item.version.isBlank() || item.version.equals("latest", ignoreCase = true)) {
+                throw InstallVerificationException("组件「${item.title}」必须声明具体版本号（严禁 latest）")
+            }
+            if (item.requiredDependencies.any { it.endsWith("@latest", ignoreCase = true) }) {
+                throw InstallVerificationException("组件「${item.title}」依赖声明禁止使用 latest 版本")
+            }
+        }
 
         val lowerName = payloadFile.name.lowercase(Locale.ROOT)
         val magic = ArchiveMagicDetector().detectContainer(payloadFile)
@@ -1160,12 +1170,30 @@ object CatalogInstallRouter {
                 val isRuntimeDepArchive = item.categoryEnum == CatalogCategory.AICP &&
                     isKnownRuntimeDepId(item.id)
                 if (item.categoryEnum == CatalogCategory.AICP && !isRuntimeDepArchive) {
-                    val roomOutcome = ComponentRoomManager(storageProvider).provisionFromDirectory(
+                    val roomMgr = ComponentRoomManager(storageProvider)
+                    var roomOutcome = roomMgr.provisionFromDirectory(
                         componentId = item.id,
                         displayName = item.title,
                         sourceDir = staging,
                         verifyHashes = false
                     )
+                    if (roomOutcome is RoomLoadOutcome.RejectedMissingLayout &&
+                        isSelfDescribingEnginePackage(item) &&
+                        engineLayoutGenerator != null
+                    ) {
+                        roomOutcome = roomMgr.materializeIntoRoom(
+                            componentId = item.id,
+                            displayName = item.title,
+                            generator = engineLayoutGenerator,
+                            verifyHashes = false
+                        )
+                        if (roomOutcome is RoomLoadOutcome.Loaded) {
+                            roomOutcome.room.layoutFile.copyTo(
+                                File(staging, CapabilityStoragePathProvider.ROOM_LAYOUT_FILE),
+                                overwrite = true
+                            )
+                        }
+                    }
                     when (roomOutcome) {
                         is RoomLoadOutcome.Loaded -> Unit
                         is RoomLoadOutcome.RejectedMissingLayout ->
@@ -1180,14 +1208,40 @@ object CatalogInstallRouter {
                 PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
                 return finalPlan.targetDir
             } else {
-                // Non-archive payload (e.g. .dll mod / installer / driver binary) -> place inside routed directory
+                // Non-archive payload (e.g. .dll mod / driver binary / verified non-visual engine binary)
                 staging.mkdirs()
                 val destFile = File(staging, payloadFile.name)
                 payloadFile.copyTo(destFile, overwrite = true)
+                if (lowerName.endsWith(".so") || lowerName == "aicr" || lowerName == "aicp") {
+                    destFile.setExecutable(true, false)
+                }
                 if (item.categoryEnum == CatalogCategory.AICP) {
-                    throw InstallVerificationException(
-                        "组件「${item.title}」缺少自描述布局声明文件 (${CapabilityStoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
-                    )
+                    if (isSelfDescribingEnginePackage(item) && engineLayoutGenerator != null) {
+                        val roomOutcome = ComponentRoomManager(storageProvider).materializeIntoRoom(
+                            componentId = item.id,
+                            displayName = item.title,
+                            generator = engineLayoutGenerator,
+                            verifyHashes = true
+                        )
+                        when (roomOutcome) {
+                            is RoomLoadOutcome.Loaded -> {
+                                roomOutcome.room.layoutFile.copyTo(
+                                    File(staging, CapabilityStoragePathProvider.ROOM_LAYOUT_FILE),
+                                    overwrite = true
+                                )
+                            }
+                            is RoomLoadOutcome.RejectedMissingLayout ->
+                                throw InstallVerificationException(roomOutcome.message)
+                            is RoomLoadOutcome.RejectedInvalidLayout ->
+                                throw InstallVerificationException(roomOutcome.message)
+                            is RoomLoadOutcome.RejectedHashMismatch ->
+                                throw InstallVerificationException(roomOutcome.message)
+                        }
+                    } else {
+                        throw InstallVerificationException(
+                            "组件「${item.title}」缺少自描述布局声明文件 (${CapabilityStoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
+                        )
+                    }
                 }
                 finalDir = initialPlan.targetDir
                 swapDirectory(staging, initialPlan.targetDir)
@@ -1199,6 +1253,12 @@ object CatalogInstallRouter {
             finalDir?.deleteRecursively()
             throw t
         }
+    }
+
+    fun isSelfDescribingEnginePackage(item: DownloadCatalogItem): Boolean {
+        if (item.categoryEnum != CatalogCategory.AICP) return false
+        return item.componentRole.equals("non_visual_engine", ignoreCase = true) ||
+            item.providesLayoutGeneration
     }
 
     fun isKnownRuntimeDepId(itemId: String): Boolean {

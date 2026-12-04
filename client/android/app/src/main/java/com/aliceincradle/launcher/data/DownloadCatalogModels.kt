@@ -143,7 +143,10 @@ data class DownloadCatalogItem(
     val isInstalling: Boolean = false,
     val installProgressPercent: Int = 0,
     val isInstalled: Boolean = false,
-    val installedPath: String? = null
+    val installedPath: String? = null,
+    val componentRole: String = "",
+    val requiredDependencies: List<String> = emptyList(),
+    val providesLayoutGeneration: Boolean = false
 )
 
 data class DownloadFilterState(

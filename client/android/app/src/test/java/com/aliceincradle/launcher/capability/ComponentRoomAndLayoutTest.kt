@@ -9,6 +9,7 @@ import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.runtime.Box64WineRuntimeBackend
+import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.PostInstallVerifier
 import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
 import com.aliceincradle.launcher.ui.MainViewModel
@@ -261,5 +262,84 @@ class ComponentRoomAndLayoutTest {
         val okRes = vm.installOrRouteItemWithStorage(validItem, paths, ctx)
         assertTrue("Expected AICP with valid layout.json to succeed: ${okRes.exceptionOrNull()?.message}", okRes.isSuccess)
         assertTrue(File(paths.roomsRoot, "aicp/layout.json").isFile)
+
+        // Declared non_visual_engine payload materializes layout.json cleanly, while undeclared bare .so fails
+        val soFile = tempFolder.newFile("libaicr.so").apply { writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+        val soSha = PostInstallVerifier.computeSha256Hex(soFile)
+        val bareItem = DownloadCatalogItem(
+            id = "aicp-bare",
+            title = "Bare Binary",
+            tags = emptyList(),
+            sizeLabel = "4 B",
+            status = DownloadContentStatus.DOWNLOADED,
+            version = "v0.1.0h",
+            categoryEnum = CatalogCategory.AICP,
+            sha256 = soSha,
+            componentRole = ""
+        )
+        var bareRejected = false
+        try {
+            CatalogInstallRouter.installItemPayload(bareItem, soFile, paths)
+        } catch (e: Exception) {
+            bareRejected = e.message?.contains("layout.json") == true
+        }
+        assertTrue("Isolated bare binary without engine role must still be rejected", bareRejected)
+
+        val engineItem = bareItem.copy(
+            id = "aicp-engine-gen",
+            title = "AICP Engine Package",
+            componentRole = ComponentLayerRole.NON_VISUAL_ENGINE.wireKey,
+            providesLayoutGeneration = true,
+            requiredDependencies = listOf("aicp-bionic-wine@the412-v19-proton-11.0-3")
+        )
+        val materializedDir = CatalogInstallRouter.installItemPayload(
+            item = engineItem,
+            payloadFile = soFile,
+            storageProvider = paths,
+            engineLayoutGenerator = { _ -> Result.success(validLayoutJson(version = "v0.1.0h", box64Hash = "a".repeat(64))) }
+        )
+        assertTrue(File(materializedDir, "layout.json").isFile)
+        assertTrue(File(paths.roomsRoot, "aicp-engine-gen/layout.json").isFile)
+
+        // Reject @latest in requiredDependencies
+        var latestDepRejected = false
+        try {
+            CatalogInstallRouter.installItemPayload(
+                item = engineItem.copy(requiredDependencies = listOf("aicp-bionic-wine@latest")),
+                payloadFile = soFile,
+                storageProvider = paths,
+                engineLayoutGenerator = { _ -> Result.success(validLayoutJson(version = "v0.1.0h")) }
+            )
+        } catch (e: Exception) {
+            latestDepRejected = e.message?.contains("latest") == true
+        }
+        assertTrue("Dependency declaring @latest must be rejected", latestDepRejected)
+
+        // Layer boundary & dependency parsing in ComponentLayoutParser
+        val parsedWithLayers = ComponentLayoutParser.parse(
+            """
+            {
+              "schemaVersion": 1,
+              "componentId": "aicp",
+              "componentRole": "non_visual_engine",
+              "displayName": "AICP",
+              "version": "v0.1.0h",
+              "translator": "box64",
+              "layerBoundary": {
+                "visualHostRole": "visual_host_ui_and_display",
+                "nonVisualCapabilities": ["box64_translation", "wine_runtime"]
+              },
+              "dependencies": [
+                {"id": "bionic_wine", "displayName": "Wine", "version": "the412-v19-proton-11.0-3", "role": "non_visual_runtime", "required": true}
+              ],
+              "components": [],
+              "home": {"title": "Box64+Wine", "subtitle": "", "statusFields": [], "actions": []},
+              "settings": {"groups": []}
+            }
+            """.trimIndent()
+        ).getOrThrow()
+        assertEquals(ComponentLayerRole.NON_VISUAL_ENGINE.wireKey, parsedWithLayers.componentRole)
+        assertEquals(ComponentLayerRole.VISUAL_HOST.wireKey, parsedWithLayers.layerBoundary?.visualHostRole)
+        assertEquals("the412-v19-proton-11.0-3", parsedWithLayers.dependencies.single().version)
     }
 }

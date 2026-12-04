@@ -12,6 +12,14 @@
       "fileName": "libaicr.so",
       "sizeBytes": 2490520,
       "sha256": "fc4e37b20143d666bf3f35579786ce70a1673841cb0d64cb299f38c5545847bc",
+      "componentRole": "non_visual_engine",
+      "providesLayoutGeneration": true,
+      "requiredDependencies": [
+        "aicp-bionic-wine@the412-v19-proton-11.0-3",
+        "aicp-box64@hangover-11.16",
+        "aicp-dxvk@v3.2",
+        "aicp-dac-layer@r14-b4-ndk-r27c-api28"
+      ],
       "enabled": true
     },
     {

@@ -14,6 +14,7 @@ import com.aliceincradle.launcher.bridge.ResolveOutcome
 import com.aliceincradle.launcher.bridge.ShortCodeCacheStore
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
+import com.aliceincradle.launcher.capability.ComponentRoom
 import com.aliceincradle.launcher.capability.ComponentRoomManager
 import com.aliceincradle.launcher.capability.RoomLoadOutcome
 import com.aliceincradle.launcher.capability.RoomScanSummary
@@ -1714,6 +1715,28 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             try {
+                val engineLayoutGenerator: ((ComponentRoom) -> Result<String>)? =
+                    if (CatalogInstallRouter.isSelfDescribingEnginePackage(item)) {
+                        { room ->
+                            val aicrBin = storageProvider.resolveAicrBinary()
+                            if (aicrBin == null) {
+                                Result.failure(IllegalStateException("缺少可执行原生布局生成器 (libaicr.so)"))
+                            } else {
+                                kotlinx.coroutines.runBlocking {
+                                    val res = com.aliceincradle.launcher.runtime.AicrClient(storageProvider)
+                                        .emitLayout(outFile = room.layoutFile)
+                                    if (res.exitCode != 0 || !room.layoutFile.isFile || room.layoutFile.length() == 0L) {
+                                        val err = res.stderrLines.joinToString().ifBlank { "exit=${res.exitCode}" }
+                                        Result.failure(IOException("原生布局生成失败: $err"))
+                                    } else {
+                                        runCatching { room.layoutFile.readText(Charsets.UTF_8) }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    }
                 val targetDir = withContext(ioDispatcher) {
                     CatalogInstallRouter.installItemPayload(
                         item = item,
@@ -1734,7 +1757,8 @@ class MainViewModel @JvmOverloads constructor(
                                     statusMessage = "正在安装 ${item.title}: $pct%"
                                 )
                             }
-                        }
+                        },
+                        engineLayoutGenerator = engineLayoutGenerator
                     )
                 }
 
@@ -1781,10 +1805,32 @@ class MainViewModel @JvmOverloads constructor(
                         errorMessage = null
                     )
                 }
+                if (item.categoryEnum == CatalogCategory.AICP) {
+                    val updatedAll = _uiState.value.downloadPage.allItems.map { entry ->
+                        reconcileItemDiskState(entry, downloadDir, storageProvider)
+                    }
+                    _uiState.update { st ->
+                        st.copy(
+                            downloadPage = st.downloadPage.copy(
+                                allItems = updatedAll,
+                                items = DownloadCatalogFilter.filterItems(updatedAll, st.downloadPage.filter)
+                            )
+                        )
+                    }
+                }
+                val missingDeps = collectMissingAicpDependencies(item, storageProvider)
+                val depHint = if (missingDeps.isNotEmpty()) {
+                    "\n待补全运行依赖：${missingDeps.joinToString("、")}"
+                } else {
+                    ""
+                }
                 val successMsg = if (isGameInstall) {
                     "游戏解压校验通过，已落盘至：${targetDir.absolutePath}"
                 } else {
-                    "资源校验通过，已安装至：${targetDir.absolutePath}"
+                    "资源校验通过，已安装至：${targetDir.absolutePath}$depHint"
+                }
+                if (missingDeps.isNotEmpty()) {
+                    showSnackbar("AICP 引擎已就绪，请继续安装依赖：${missingDeps.joinToString("、")}")
                 }
                 _acquisitionState.update { state ->
                     AcquisitionUiState(
@@ -1821,6 +1867,37 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 showSnackbar(errMsg)
                 Result.failure(t)
+            }
+        }
+    }
+
+    private fun collectMissingAicpDependencies(
+        item: DownloadCatalogItem,
+        storageProvider: CapabilityStoragePathProvider
+    ): List<String> {
+        if (item.requiredDependencies.isEmpty()) return emptyList()
+        return buildList {
+            for (depSpec in item.requiredDependencies) {
+                val depId = depSpec.substringBefore('@').trim()
+                val installed = when (depId.lowercase(Locale.ROOT)) {
+                    "aicp-bionic-wine", "bionic_wine" ->
+                        File(storageProvider.bionicWineDir, "bin/wine").isFile ||
+                            File(storageProvider.depsWineDir, "bin/wine").isFile
+                    "aicp-box64", "box64" -> File(storageProvider.box64Dir, "wowbox64.dll").isFile
+                    "aicp-dxvk", "dxvk" -> File(storageProvider.dxvkDir, "d3d11.dll").isFile
+                    "aicp-dac-layer", "dac_layer" -> File(storageProvider.dacLayerDir, "libaicl_dac.so").isFile
+                    else -> false
+                }
+                if (!installed) {
+                    val label = when (depId.lowercase(Locale.ROOT)) {
+                        "aicp-bionic-wine", "bionic_wine" -> "Wine 运行时"
+                        "aicp-box64", "box64" -> "Box64 转译器"
+                        "aicp-dxvk", "dxvk" -> "DXVK 图形库"
+                        "aicp-dac-layer", "dac_layer" -> "Native DAC Layer"
+                        else -> depId
+                    }
+                    add(label)
+                }
             }
         }
     }
