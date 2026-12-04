@@ -3,17 +3,22 @@ package com.aliceincradle.launcher.runtime
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aliceincradle.launcher.capability.ComponentLayerRole
 import com.aliceincradle.launcher.capability.StoragePathProvider as CapabilityStoragePathProvider
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogHttpClient
 import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
+import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.ui.MainViewModel
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -439,6 +444,200 @@ class BuiltinSevenZipAndUninstallTest {
         assertEquals(DownloadContentStatus.AVAILABLE, afterDeleteArchive.status)
         assertEquals(0, afterDeleteArchive.progressPercent)
         assertEquals(0L, afterDeleteArchive.downloadedBytes)
+    }
+
+    @Test
+    fun aicpUnifiedBundleAndRuntimeDepUninstallStaysUninstalledAfterCatalogRefresh() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val storage = CapabilityStoragePathProvider(ctx)
+        val dlDir = DownloadQueueManager.resolveDownloadDirectory(ctx)
+        // Clean sandbox state before test
+        listOf(
+            File(storage.roomsRoot, "aicp"),
+            File(File(storage.modsDir, "aicp"), "aicp"),
+            File(File(File(storage.filesRoot, CapabilityStoragePathProvider.MODS_DIR), "aicp"), "aicp"),
+            storage.installedDir("aicp"),
+            storage.bionicWineDir,
+            storage.depsWineDir,
+            storage.box64Dir,
+            storage.dxvkDir,
+            storage.dacLayerDir
+        ).forEach { if (it.exists()) it.deleteRecursively() }
+
+        val box64Bytes = "test-wowbox64-dll".toByteArray()
+        val box64Sha = sha256Of(box64Bytes)
+        val layoutJson = """
+            {
+              "schemaVersion": 1,
+              "componentId": "aicp",
+              "displayName": "AICP Box64 + Wine",
+              "version": "v0.1.0i",
+              "buildNumber": "18",
+              "translator": "box64",
+              "hashPolicy": {
+                "verifyOnLaunch": true,
+                "requireLayoutFile": true,
+                "onMismatch": "block_and_prompt_reinstall"
+              },
+              "components": [
+                {
+                  "id": "box64",
+                  "displayName": "Box64",
+                  "version": "hangover-11.16",
+                  "targetSubdir": "box64",
+                  "expectedFileHashes": {
+                    "wowbox64.dll": "$box64Sha"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val bundleFileName = "aicp-bundle-v0.1.0i-arm64.zip"
+        val bundleArchive = File(dlDir, bundleFileName)
+        ZipOutputStream(FileOutputStream(bundleArchive)).use { zos ->
+            zos.putNextEntry(ZipEntry("layout.json"))
+            zos.write(layoutJson.toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("deps/bionic_wine/bin/wine"))
+            zos.write("#!/bin/sh\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("deps/box64/wowbox64.dll"))
+            zos.write(box64Bytes)
+            zos.closeEntry()
+        }
+        val duplicateArchive = File(File(storage.filesRoot, "downloads").apply { mkdirs() }, bundleFileName)
+        if (duplicateArchive.canonicalPath != bundleArchive.canonicalPath) {
+            bundleArchive.copyTo(duplicateArchive, overwrite = true)
+        }
+        val bundleSha = PostInstallVerifier.computeSha256Hex(bundleArchive)
+
+        val catalogJson = """
+            {
+              "schemaVersion": 2,
+              "updatedAt": "2026-12-04T00:00:00Z",
+              "items": [
+                {
+                  "id": "aicp",
+                  "name": "AICP 兼容运行时组件包",
+                  "version": "v0.1.0i",
+                  "category": "AICP",
+                  "channel": "STABLE",
+                  "sourceType": "GITHUB",
+                  "originType": "ORIGINAL",
+                  "sourceUrl": "https://example.invalid/aicp",
+                  "downloadUrl": "https://example.invalid/$bundleFileName",
+                  "author": "hazure",
+                  "license": "MIT",
+                  "releaseDate": "2026-12-04",
+                  "sizeBytes": ${bundleArchive.length()},
+                  "sha256": "$bundleSha",
+                  "fileName": "$bundleFileName",
+                  "componentRole": "${ComponentLayerRole.NON_VISUAL_ENGINE.wireKey}",
+                  "providesLayoutGeneration": true
+                },
+                {
+                  "id": "aicp-bionic-wine",
+                  "name": "Bionic Wine",
+                  "version": "11.0",
+                  "category": "AICP",
+                  "channel": "STABLE",
+                  "sourceType": "GITHUB",
+                  "originType": "ORIGINAL",
+                  "sourceUrl": "https://example.invalid/wine",
+                  "downloadUrl": "https://example.invalid/wine-bionic-arm64.tar.gz",
+                  "author": "hazure",
+                  "license": "LGPL",
+                  "releaseDate": "2026-12-04",
+                  "sizeBytes": 64,
+                  "fileName": "wine-bionic-arm64.tar.gz"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val catalogCache = tempFolder.newFile("catalog_aicp_uninstall.json")
+        val vm = MainViewModel(
+            ioDispatcher = Dispatchers.Unconfined,
+            catalogFetcher = RemoteCatalogFetcher(
+                httpClient = CatalogHttpClient { catalogJson },
+                cacheFileProvider = { catalogCache }
+            ),
+            autoFetchCatalog = false
+        )
+        vm.attachContext(ctx)
+        vm.refreshDownloadCatalog()
+
+        val downloadedAicp = vm.uiState.value.downloadPage.allItems.first { it.id == "aicp" }
+        assertEquals(DownloadContentStatus.DOWNLOADED, downloadedAicp.status)
+
+        // Install unified AICP package -> populates rooms/aicp, Mods/aicp/aicp, and deps/*
+        val installRes = vm.installOrRouteItemWithStorage(downloadedAicp, storage, ctx)
+        assertTrue("Expected install success: ${installRes.exceptionOrNull()?.message}", installRes.isSuccess)
+        assertTrue(File(storage.roomsRoot, "aicp/layout.json").isFile)
+        assertTrue(File(File(storage.modsDir, "aicp"), "aicp/layout.json").isFile)
+        assertTrue(File(storage.bionicWineDir, "bin/wine").isFile)
+        assertTrue(File(storage.box64Dir, "wowbox64.dll").isFile)
+
+        val installedAicp = vm.uiState.value.downloadPage.allItems.first { it.id == "aicp" }
+        assertTrue(installedAicp.isInstalled)
+        assertNotNull(installedAicp.installedPath)
+
+        // Thorough delete (uninstall + deleteArchive=true)
+        val uninstallRes = vm.uninstallItemWithStorage(
+            item = installedAicp,
+            deleteArchive = true,
+            storageProvider = storage,
+            context = ctx,
+            downloadDir = dlDir
+        )
+        assertTrue("Expected uninstall success: ${uninstallRes.exceptionOrNull()?.message}", uninstallRes.isSuccess)
+        assertFalse("rooms/aicp must be removed", File(storage.roomsRoot, "aicp").exists())
+        assertFalse("Mods/aicp/aicp must be removed", File(File(storage.modsDir, "aicp"), "aicp").exists())
+        assertFalse("deps/bionic_wine must be removed", storage.bionicWineDir.exists())
+        assertFalse("deps/box64 must be removed", storage.box64Dir.exists())
+        assertFalse("primary archive must be removed", bundleArchive.exists())
+        assertFalse("duplicate archive must be removed", duplicateArchive.exists())
+
+        // Refresh catalog and home status -> card MUST stay uninstalled (AVAILABLE) and not resurrect!
+        vm.refreshDownloadCatalog()
+        vm.refreshHomeStatus(notifyOnIssues = false)
+
+        val afterRefreshAicp = vm.uiState.value.downloadPage.allItems.first { it.id == "aicp" }
+        assertFalse("aicp must NOT show installed after refresh", afterRefreshAicp.isInstalled)
+        assertNull(afterRefreshAicp.installedPath)
+        assertNull(afterRefreshAicp.localFilePath)
+        assertEquals(DownloadContentStatus.AVAILABLE, afterRefreshAicp.status)
+        assertFalse("rooms/aicp must NOT be re-created on refresh", File(storage.roomsRoot, "aicp").exists())
+
+        // Also verify standalone aicp-bionic-wine cleans BOTH deps/bionic_wine and fallback deps/wine
+        File(storage.bionicWineDir, "bin").mkdirs()
+        File(storage.bionicWineDir, "bin/wine").writeText("#!/bin/sh\n")
+        File(storage.depsWineDir, "bin").mkdirs()
+        File(storage.depsWineDir, "bin/wine").writeText("#!/bin/sh\n")
+        val wineArchive = File(dlDir, "wine-bionic-arm64.tar.gz").apply { writeBytes("wine-pkg".toByteArray()) }
+
+        vm.refreshDownloadCatalog()
+        val installedWine = vm.uiState.value.downloadPage.allItems.first { it.id == "aicp-bionic-wine" }
+        assertTrue(installedWine.isInstalled)
+
+        val wineUninstall = vm.uninstallItemWithStorage(
+            item = installedWine,
+            deleteArchive = true,
+            storageProvider = storage,
+            context = ctx,
+            downloadDir = dlDir
+        )
+        assertTrue(wineUninstall.isSuccess)
+        assertFalse(storage.bionicWineDir.exists())
+        assertFalse(storage.depsWineDir.exists())
+        assertFalse(wineArchive.exists())
+
+        vm.refreshDownloadCatalog()
+        val afterRefreshWine = vm.uiState.value.downloadPage.allItems.first { it.id == "aicp-bionic-wine" }
+        assertFalse("aicp-bionic-wine must NOT show installed after refresh", afterRefreshWine.isInstalled)
+        assertNull(afterRefreshWine.installedPath)
+        assertEquals(DownloadContentStatus.AVAILABLE, afterRefreshWine.status)
     }
 
     private fun crc32Of(bytes: ByteArray): Long = CRC32().apply { update(bytes) }.value

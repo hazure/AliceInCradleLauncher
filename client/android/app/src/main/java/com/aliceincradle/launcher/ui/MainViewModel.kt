@@ -60,6 +60,7 @@ import com.aliceincradle.launcher.runtime.GameScanResult
 import com.aliceincradle.launcher.runtime.InstalledGameInstance
 import com.aliceincradle.launcher.runtime.LaunchTargetConfig
 import com.aliceincradle.launcher.runtime.RuntimeDisplayDescriptor
+import com.aliceincradle.launcher.runtime.RuntimeFilePermissions
 import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
 import com.aliceincradle.launcher.runtime.SafeUninstallManager
 import com.aliceincradle.launcher.runtime.SafeUninstallResult
@@ -389,77 +390,80 @@ class MainViewModel @JvmOverloads constructor(
     fun refreshHomeStatus(notifyOnIssues: Boolean = false) {
         val ctx = appContext
         workerScope.launch {
-            var emitNotice: String? = null
-            var diskReadiness: Map<String, Boolean> = emptyMap()
-            val scan = if (ctx != null) {
-                val paths = CapabilityStoragePathProvider(ctx)
-                CatalogInstallRouter.migrateLegacyWineFromModsIfNeeded(paths)
-                val roomMgr = ComponentRoomManager(paths)
-                roomMgr.pruneEmptySkeletonRooms()
-                emitNotice = syncNativeAicpRoomIfPresent(paths, roomMgr)
-                val scanned = roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
-                diskReadiness = scanned.primaryLayout?.let { roomMgr.evaluateComponentDiskReadiness(it) }.orEmpty()
-                scanned
-            } else {
-                RoomScanSummary()
-            }
-            val combinedNotices = if (emitNotice != null) {
-                (scan.rejectedNotices + emitNotice).distinct()
-            } else {
-                scan.rejectedNotices
-            }
-            val effectiveScan = if (combinedNotices == scan.rejectedNotices) {
-                scan
-            } else {
-                scan.copy(rejectedNotices = combinedNotices)
-            }
-            val discoveredCandidates = ctx?.let { GameInstallScanner.discoverGameCandidates(it) }.orEmpty()
-            val instance = if (discoveredCandidates.size == 1 && ctx != null) {
-                val single = discoveredCandidates.first()
-                val existing = GameInstallScanner.loadActiveInstance(ctx)
-                val sameDir = existing != null && runCatching {
-                    File(existing.installDirPath).canonicalPath == single.installDir.canonicalPath
-                }.getOrDefault(existing.installDirPath == single.installDir.absolutePath)
-                if (sameDir && existing != null && File(single.installDir, existing.executableRelativePath).isFile) {
-                    existing
+            val effectiveScan = extractMutex.withLock {
+                var emitNotice: String? = null
+                var diskReadiness: Map<String, Boolean> = emptyMap()
+                val scan = if (ctx != null) {
+                    val paths = CapabilityStoragePathProvider(ctx)
+                    CatalogInstallRouter.migrateLegacyWineFromModsIfNeeded(paths)
+                    val roomMgr = ComponentRoomManager(paths)
+                    roomMgr.pruneEmptySkeletonRooms()
+                    emitNotice = syncNativeAicpRoomIfPresent(paths, roomMgr)
+                    val scanned = roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
+                    diskReadiness = scanned.primaryLayout?.let { roomMgr.evaluateComponentDiskReadiness(it) }.orEmpty()
+                    scanned
                 } else {
-                    InstalledGameInstance(
-                        itemId = existing?.itemId?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
-                        title = existing?.title?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
-                        installDirPath = single.installDir.absolutePath,
-                        executableRelativePath = single.executableRelativePath,
-                        installedAtMs = existing?.installedAtMs?.takeIf { sameDir && it > 0L } ?: System.currentTimeMillis()
-                    ).also { GameInstallScanner.saveActiveInstance(ctx, it) }
+                    RoomScanSummary()
                 }
-            } else {
-                ctx?.let {
-                    GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
+                val combinedNotices = if (emitNotice != null) {
+                    (scan.rejectedNotices + emitNotice).distinct()
+                } else {
+                    scan.rejectedNotices
                 }
-            }
-            val fallbackExecFound = instance?.let { inst ->
-                val dir = File(inst.installDirPath)
-                File(dir, inst.executableRelativePath).isFile ||
-                    GameInstallScanner.findPreferredExecutable(dir) is GameScanResult.Found
-            } ?: false
-            val hasPlayableGame = discoveredCandidates.isNotEmpty() || fallbackExecFound
-            val displayGameDir = when {
-                discoveredCandidates.size >= 2 -> "已发现 ${discoveredCandidates.size} 个游戏目录"
-                discoveredCandidates.size == 1 -> discoveredCandidates.first().dirName
-                hasPlayableGame -> instance?.installDirPath?.let { File(it).name }
-                else -> null
-            }
+                val resolvedScan = if (combinedNotices == scan.rejectedNotices) {
+                    scan
+                } else {
+                    scan.copy(rejectedNotices = combinedNotices)
+                }
+                val discoveredCandidates = ctx?.let { GameInstallScanner.discoverGameCandidates(it) }.orEmpty()
+                val instance = if (discoveredCandidates.size == 1 && ctx != null) {
+                    val single = discoveredCandidates.first()
+                    val existing = GameInstallScanner.loadActiveInstance(ctx)
+                    val sameDir = existing != null && runCatching {
+                        File(existing.installDirPath).canonicalPath == single.installDir.canonicalPath
+                    }.getOrDefault(existing.installDirPath == single.installDir.absolutePath)
+                    if (sameDir && existing != null && File(single.installDir, existing.executableRelativePath).isFile) {
+                        existing
+                    } else {
+                        InstalledGameInstance(
+                            itemId = existing?.itemId?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
+                            title = existing?.title?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
+                            installDirPath = single.installDir.absolutePath,
+                            executableRelativePath = single.executableRelativePath,
+                            installedAtMs = existing?.installedAtMs?.takeIf { sameDir && it > 0L } ?: System.currentTimeMillis()
+                        ).also { GameInstallScanner.saveActiveInstance(ctx, it) }
+                    }
+                } else {
+                    ctx?.let {
+                        GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
+                    }
+                }
+                val fallbackExecFound = instance?.let { inst ->
+                    val dir = File(inst.installDirPath)
+                    File(dir, inst.executableRelativePath).isFile ||
+                        GameInstallScanner.findPreferredExecutable(dir) is GameScanResult.Found
+                } ?: false
+                val hasPlayableGame = discoveredCandidates.isNotEmpty() || fallbackExecFound
+                val displayGameDir = when {
+                    discoveredCandidates.size >= 2 -> "已发现 ${discoveredCandidates.size} 个游戏目录"
+                    discoveredCandidates.size == 1 -> discoveredCandidates.first().dirName
+                    hasPlayableGame -> instance?.installDirPath?.let { File(it).name }
+                    else -> null
+                }
 
-            _uiState.update { state ->
-                state.copy(
-                    homePage = HomeStatusUiState(
-                        roomScan = effectiveScan,
-                        componentDiskReadiness = diskReadiness,
-                        activeGameTitle = instance?.title ?: discoveredCandidates.firstOrNull()?.dirName,
-                        activeGameDirName = displayGameDir,
-                        hasPlayableGame = hasPlayableGame,
-                        discoveredGameCount = discoveredCandidates.size
+                _uiState.update { state ->
+                    state.copy(
+                        homePage = HomeStatusUiState(
+                            roomScan = resolvedScan,
+                            componentDiskReadiness = diskReadiness,
+                            activeGameTitle = instance?.title ?: discoveredCandidates.firstOrNull()?.dirName,
+                            activeGameDirName = displayGameDir,
+                            hasPlayableGame = hasPlayableGame,
+                            discoveredGameCount = discoveredCandidates.size
+                        )
                     )
-                )
+                }
+                resolvedScan
             }
             if (notifyOnIssues && effectiveScan.rejectedNotices.isNotEmpty()) {
                 showPopupDialog(
@@ -1094,43 +1098,45 @@ class MainViewModel @JvmOverloads constructor(
             val result = catalogFetcher.fetchCatalog(downloadDir)
             val elapsedSec = (System.currentTimeMillis() - startMs).coerceAtLeast(1L) / 1000.0
             result.onSuccess { fetched ->
-                val storageProvider = appContext?.let { CapabilityStoragePathProvider(it) }
-                val mergedItems = if (appContext != null && fetched.none { it.categoryEnum == CatalogCategory.AICP }) {
-                    val bundled = loadBundledAicpCatalogFallback(appContext!!, downloadDir)
-                    val existingIds = fetched.mapTo(HashSet()) { it.id }
-                    fetched + bundled.filter { it.id !in existingIds }
-                } else {
-                    fetched
-                }
-                val reconciledItems = mergedItems.map { item ->
-                    reconcileItemDiskState(item, downloadDir, storageProvider)
-                }
-                appContext?.let { ctx ->
-                    val reconciledGame = GameInstallScanner.reconcileInstalledGame(ctx)
-                    if (reconciledGame != null) {
-                        val currentPhase = _acquisitionState.value.phase
-                        if (currentPhase == AcquisitionPhase.IDLE || currentPhase == AcquisitionPhase.GAME_NOT_FOUND) {
-                            _acquisitionState.value = _acquisitionState.value.copy(
-                                phase = AcquisitionPhase.READY,
-                                progressPercent = 100,
-                                statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
-                                resolvedGameDir = File(reconciledGame.installDirPath),
-                                showCompletionDialog = false
-                            )
+                extractMutex.withLock {
+                    val storageProvider = appContext?.let { CapabilityStoragePathProvider(it) }
+                    val mergedItems = if (appContext != null && fetched.none { it.categoryEnum == CatalogCategory.AICP }) {
+                        val bundled = loadBundledAicpCatalogFallback(appContext!!, downloadDir)
+                        val existingIds = fetched.mapTo(HashSet()) { it.id }
+                        fetched + bundled.filter { it.id !in existingIds }
+                    } else {
+                        fetched
+                    }
+                    val reconciledItems = mergedItems.map { item ->
+                        reconcileItemDiskState(item, downloadDir, storageProvider)
+                    }
+                    appContext?.let { ctx ->
+                        val reconciledGame = GameInstallScanner.reconcileInstalledGame(ctx)
+                        if (reconciledGame != null) {
+                            val currentPhase = _acquisitionState.value.phase
+                            if (currentPhase == AcquisitionPhase.IDLE || currentPhase == AcquisitionPhase.GAME_NOT_FOUND) {
+                                _acquisitionState.value = _acquisitionState.value.copy(
+                                    phase = AcquisitionPhase.READY,
+                                    progressPercent = 100,
+                                    statusMessage = "已从磁盘恢复游戏目录: ${File(reconciledGame.installDirPath).name}",
+                                    resolvedGameDir = File(reconciledGame.installDirPath),
+                                    showCompletionDialog = false
+                                )
+                            }
                         }
                     }
-                }
-                _uiState.update { state ->
-                    val filtered = DownloadCatalogFilter.filterItems(reconciledItems, state.downloadPage.filter)
-                    state.copy(
-                        downloadPage = state.downloadPage.copy(
-                            allItems = reconciledItems,
-                            items = filtered,
-                            isLoadingCatalog = false,
-                            catalogError = null,
-                            statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", reconciledItems.size, elapsedSec)
+                    _uiState.update { state ->
+                        val filtered = DownloadCatalogFilter.filterItems(reconciledItems, state.downloadPage.filter)
+                        state.copy(
+                            downloadPage = state.downloadPage.copy(
+                                allItems = reconciledItems,
+                                items = filtered,
+                                isLoadingCatalog = false,
+                                catalogError = null,
+                                statsText = String.format(Locale.US, "共 %d 个内容，耗时 %.2fs", reconciledItems.size, elapsedSec)
+                            )
                         )
-                    )
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -1808,7 +1814,7 @@ class MainViewModel @JvmOverloads constructor(
         storageProvider: CapabilityStoragePathProvider,
         context: Context? = appContext
     ): Result<File> {
-        return extractMutex.withLock {
+        val outcome = extractMutex.withLock {
             val downloadDir = DownloadQueueManager.resolveDownloadDirectory(context)
             val configuredFile = item.localFilePath?.takeIf { it.isNotBlank() }?.let(::File)
                 ?.takeIf { it.isFile && it.length() > 0L }
@@ -1923,7 +1929,6 @@ class MainViewModel @JvmOverloads constructor(
                         )
                     )
                 }
-                refreshHomeStatus(notifyOnIssues = false)
                 val runtimeBackend = GameRuntimeBackendRegistry.resolveBestBackend()
                 runCatching {
                     AppLogger.i(
@@ -2011,6 +2016,10 @@ class MainViewModel @JvmOverloads constructor(
                 Result.failure(t)
             }
         }
+        if (outcome.isSuccess) {
+            refreshHomeStatus(notifyOnIssues = false)
+        }
+        return outcome
     }
 
     private fun collectMissingAicpDependencies(
@@ -2142,7 +2151,7 @@ class MainViewModel @JvmOverloads constructor(
         context: Context? = appContext,
         downloadDir: File? = context?.let { DownloadQueueManager.resolveDownloadDirectory(it) }
     ): Result<SafeUninstallResult> {
-        return extractMutex.withLock {
+        val outcome = extractMutex.withLock {
             val installPath = item.installedPath?.takeIf { it.isNotBlank() }
                 ?: run {
                     _uiState.update { state ->
@@ -2172,44 +2181,35 @@ class MainViewModel @JvmOverloads constructor(
                     storageProvider = storageProvider,
                     downloadDir = effectiveDownloadDir
                 )
+                val sandboxRoots = SafeUninstallManager.resolveSandboxRoots(context, storageProvider)
+                val protectedRoots = SafeUninstallManager.resolveProtectedRoots(context, storageProvider, effectiveDownloadDir)
+
+                if (deleteArchive) {
+                    cleanupDuplicateArchivesInSandbox(
+                        item = item,
+                        primaryArchive = archiveFile,
+                        effectiveDownloadDir = effectiveDownloadDir,
+                        storageProvider = storageProvider,
+                        context = context,
+                        sandboxRoots = sandboxRoots,
+                        protectedRoots = protectedRoots
+                    )
+                }
+
                 if (item.categoryEnum == CatalogCategory.AICP) {
-                    runCatching {
-                        val safeId = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "")
-                        if (safeId.isNotEmpty()) {
-                            val roomDir = File(storageProvider.roomsRoot, safeId)
-                            if (roomDir.exists()) roomDir.deleteRecursively()
-                        }
-                    }.onFailure { err ->
-                        AppLogger.w("AICL_UNINSTALL", "Failed removing component room ${item.id}", err)
-                    }
-                    if (item.id.equals("aicp", ignoreCase = true)) {
-                        listOf(
-                            storageProvider.bionicWineDir,
-                            storageProvider.depsWineDir,
-                            storageProvider.box64Dir,
-                            storageProvider.dxvkDir,
-                            storageProvider.dacLayerDir
-                        ).forEach { depDir ->
-                            runCatching {
-                                if (depDir.exists()) depDir.deleteRecursively()
-                            }.onFailure { err ->
-                                AppLogger.w("AICL_UNINSTALL", "Failed removing unified AICP dep ${depDir.name}", err)
-                            }
-                        }
-                    } else {
-                        val wineGone = !File(storageProvider.bionicWineDir, "bin/wine").isFile &&
-                            !File(storageProvider.depsWineDir, "bin/wine").isFile
-                        if (CatalogInstallRouter.isKnownRuntimeDepId(item.id) && wineGone) {
-                            runCatching {
-                                val aicpRoom = File(storageProvider.roomsRoot, "aicp")
-                                if (aicpRoom.exists()) aicpRoom.deleteRecursively()
-                            }.onFailure { err ->
-                                AppLogger.w("AICL_UNINSTALL", "Failed removing aicp room after wine uninstall", err)
-                            }
-                        }
+                    cleanupAicpUninstallArtifacts(
+                        item = item,
+                        storageProvider = storageProvider,
+                        sandboxRoots = sandboxRoots,
+                        protectedRoots = protectedRoots
+                    )
+                } else if (context != null) {
+                    val active = GameInstallScanner.loadActiveInstance(context)
+                    if (active != null && active.itemId == item.id && !File(active.installDirPath).exists()) {
+                        GameInstallScanner.clearActiveInstance(context, active.installDirPath)
                     }
                 }
-                refreshHomeStatus(notifyOnIssues = false)
+
                 showSnackbar("已卸载 ${item.title}")
                 val hasRetainedArchive = !deleteArchive &&
                     archiveFile != null &&
@@ -2228,6 +2228,19 @@ class MainViewModel @JvmOverloads constructor(
                         installedPath = null,
                         errorMessage = null
                     )
+                }
+                if (item.categoryEnum == CatalogCategory.AICP) {
+                    val updatedAll = _uiState.value.downloadPage.allItems.map { entry ->
+                        reconcileItemDiskState(entry, effectiveDownloadDir, storageProvider)
+                    }
+                    _uiState.update { st ->
+                        st.copy(
+                            downloadPage = st.downloadPage.copy(
+                                allItems = updatedAll,
+                                items = DownloadCatalogFilter.filterItems(updatedAll, st.downloadPage.filter)
+                            )
+                        )
+                    }
                 }
                 _uiState.update { state ->
                     state.copy(
@@ -2271,6 +2284,132 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
                 Result.failure(t)
+            }
+        }
+        if (outcome.isSuccess) {
+            refreshHomeStatus(notifyOnIssues = false)
+        }
+        return outcome
+    }
+
+    private fun deleteSandboxDirOrThrow(
+        dir: File,
+        sandboxRoots: List<File>,
+        protectedRoots: List<File>,
+        label: String
+    ) {
+        if (!dir.exists()) return
+        val safeDir = SafeUninstallManager.assertPathWithinSandbox(
+            target = dir,
+            sandboxRoots = sandboxRoots,
+            protectedRoots = protectedRoots,
+            label = label
+        )
+        if (safeDir.exists() && (!safeDir.deleteRecursively() || safeDir.exists())) {
+            throw IOException("卸载失败：无法清理残留目录 ${safeDir.name}")
+        }
+    }
+
+    private fun cleanupAicpUninstallArtifacts(
+        item: DownloadCatalogItem,
+        storageProvider: CapabilityStoragePathProvider,
+        sandboxRoots: List<File>,
+        protectedRoots: List<File>
+    ) {
+        val safeId = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "")
+        if (safeId.isNotEmpty()) {
+            val companionDirs = listOf(
+                "组件房间" to File(storageProvider.roomsRoot, safeId),
+                "AICP组件目录" to File(File(storageProvider.modsDir, "aicp"), safeId),
+                "内部AICP组件目录" to File(File(File(storageProvider.filesRoot, CapabilityStoragePathProvider.MODS_DIR), "aicp"), safeId),
+                "已安装组件目录" to storageProvider.installedDir(safeId)
+            ).distinctBy { runCatching { it.second.canonicalPath }.getOrDefault(it.second.absolutePath) }
+
+            companionDirs.forEach { (label, dir) ->
+                deleteSandboxDirOrThrow(dir, sandboxRoots, protectedRoots, label)
+            }
+        }
+
+        val normalizedId = item.id.trim().lowercase(Locale.ROOT)
+        if (normalizedId == "aicp") {
+            listOf(
+                storageProvider.bionicWineDir,
+                storageProvider.depsWineDir,
+                storageProvider.box64Dir,
+                storageProvider.dxvkDir,
+                storageProvider.dacLayerDir
+            ).forEach { depDir ->
+                deleteSandboxDirOrThrow(depDir, sandboxRoots, protectedRoots, "AICP运行时依赖")
+            }
+        } else {
+            if (normalizedId == "aicp-bionic-wine" || normalizedId == "bionic_wine") {
+                deleteSandboxDirOrThrow(storageProvider.depsWineDir, sandboxRoots, protectedRoots, "Wine备用目录")
+                listOf(
+                    File(File(storageProvider.modsDir, "aicp"), "aicp"),
+                    File(File(File(storageProvider.filesRoot, CapabilityStoragePathProvider.MODS_DIR), "aicp"), "aicp")
+                ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+                    .forEach { legacyDir ->
+                        if (RuntimeFilePermissions.hasWineRuntimeTree(legacyDir)) {
+                            deleteSandboxDirOrThrow(legacyDir, sandboxRoots, protectedRoots, "旧版Wine组件目录")
+                        }
+                    }
+            }
+            val wineGone = !File(storageProvider.bionicWineDir, "bin/wine").isFile &&
+                !File(storageProvider.depsWineDir, "bin/wine").isFile
+            if (CatalogInstallRouter.isKnownRuntimeDepId(item.id) && wineGone) {
+                deleteSandboxDirOrThrow(File(storageProvider.roomsRoot, "aicp"), sandboxRoots, protectedRoots, "AICP房间")
+            }
+        }
+    }
+
+    private fun cleanupDuplicateArchivesInSandbox(
+        item: DownloadCatalogItem,
+        primaryArchive: File?,
+        effectiveDownloadDir: File,
+        storageProvider: CapabilityStoragePathProvider,
+        context: Context?,
+        sandboxRoots: List<File>,
+        protectedRoots: List<File>
+    ) {
+        val candidates = buildList {
+            if (primaryArchive != null) {
+                primaryArchive.parentFile?.let { add(File(it, "${primaryArchive.name}.part")) }
+            }
+            val name = item.fileName.trim()
+            if (name.isNotEmpty()) {
+                add(File(effectiveDownloadDir, name))
+                add(File(effectiveDownloadDir, "$name.part"))
+                add(File(File(storageProvider.filesRoot, "downloads"), name))
+                add(File(File(storageProvider.filesRoot, "downloads"), "$name.part"))
+                if (name.endsWith(".7z", ignoreCase = true) || name.endsWith(".zip", ignoreCase = true)) {
+                    add(File(storageProvider.filesRoot, name))
+                    storageProvider.externalFilesRoot?.let { add(File(it, name)) }
+                    context?.applicationContext?.let { appCtx ->
+                        runCatching { appCtx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) }
+                            .getOrNull()
+                            ?.let { extDl ->
+                                add(File(extDl, name))
+                                add(File(extDl, "$name.part"))
+                            }
+                    }
+                }
+            }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        for (candidate in candidates) {
+            if (!candidate.isFile) continue
+            runCatching {
+                val safeFile = SafeUninstallManager.assertPathWithinSandbox(
+                    target = candidate,
+                    sandboxRoots = sandboxRoots,
+                    protectedRoots = protectedRoots,
+                    label = "残留安装包"
+                )
+                if (safeFile.isFile && (!safeFile.delete() || safeFile.exists())) {
+                    AppLogger.w("AICL_UNINSTALL", "Failed deleting duplicate archive ${safeFile.name}")
+                }
+            }.onFailure { err ->
+                AppLogger.w("AICL_UNINSTALL", "Skipped cleaning candidate archive ${candidate.name}", err)
             }
         }
     }
