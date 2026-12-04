@@ -145,8 +145,16 @@ class ComponentRoomManager(
         generator: (ComponentRoom) -> Result<String>,
         verifyHashes: Boolean = true
     ): RoomLoadOutcome {
+        val cleanId = StoragePathProvider.sanitizePathSegment(componentId, "")
+        val preExistingLayout = if (cleanId.isNotEmpty()) {
+            val existing = File(File(pathProvider.roomsRoot, cleanId), StoragePathProvider.ROOM_LAYOUT_FILE)
+            existing.isFile && existing.length() > 0L
+        } else {
+            false
+        }
         val room = allocateRoom(componentId)
         val generated = generator(room).getOrElse { t ->
+            rollbackUncommittedRoom(room, preExistingLayout)
             return RoomLoadOutcome.RejectedMissingLayout(
                 componentId = componentId,
                 displayName = displayName,
@@ -154,6 +162,7 @@ class ComponentRoomManager(
             )
         }
         val parsed = ComponentLayoutParser.parse(generated).getOrElse { err ->
+            rollbackUncommittedRoom(room, preExistingLayout)
             return RoomLoadOutcome.RejectedInvalidLayout(
                 componentId = componentId,
                 displayName = displayName,
@@ -166,10 +175,46 @@ class ComponentRoomManager(
         writeCombinedHashesFile(room, parsed)
         if (verifyHashes) {
             verifyComponentSpecsOnDisk(parsed)?.let { mismatch ->
+                rollbackUncommittedRoom(room, preExistingLayout)
                 return mismatch
             }
         }
         return RoomLoadOutcome.Loaded(room = room, layout = parsed)
+    }
+
+    /**
+     * Removes strictly empty skeleton directories under `files/rooms/` (containing zero files,
+     * such as leftover `config/`/`state/` folders from interrupted allocation or older builds),
+     * while preserving any room that contains files so missing/corrupt `layout.json` checks stay strict.
+     */
+    fun pruneEmptySkeletonRooms(): List<String> {
+        val removed = mutableListOf<String>()
+        val root = pathProvider.roomsRoot
+        val dirs = root.listFiles()?.filter { it.isDirectory }.orEmpty()
+        for (dir in dirs) {
+            val hasAnyFile = dir.walkTopDown().any { it.isFile }
+            if (!hasAnyFile) {
+                val deleted = runCatching { dir.deleteRecursively() }.onFailure { t ->
+                    AppLogger.w(TAG, "Failed pruning empty skeleton room ${dir.name}", t)
+                }.getOrDefault(false)
+                if (deleted) {
+                    removed.add(dir.name)
+                    AppLogger.i(TAG, "Pruned empty skeleton component room", "roomId" to dir.name)
+                }
+            }
+        }
+        return removed
+    }
+
+    private fun rollbackUncommittedRoom(room: ComponentRoom, preExistingLayout: Boolean) {
+        if (preExistingLayout) return
+        runCatching {
+            if (room.roomDir.exists() && !room.roomDir.deleteRecursively()) {
+                AppLogger.w(TAG, "Failed rolling back uncommitted room dir ${room.componentId}")
+            }
+        }.onFailure { t ->
+            AppLogger.w(TAG, "Error rolling back uncommitted room dir ${room.componentId}", t)
+        }
     }
 
     /** Loads and validates an already-allocated component room. */

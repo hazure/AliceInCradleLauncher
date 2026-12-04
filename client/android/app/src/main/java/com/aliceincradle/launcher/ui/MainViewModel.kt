@@ -348,6 +348,7 @@ class MainViewModel @JvmOverloads constructor(
             val scan = if (ctx != null) {
                 val paths = CapabilityStoragePathProvider(ctx)
                 val roomMgr = ComponentRoomManager(paths)
+                roomMgr.pruneEmptySkeletonRooms()
                 emitNotice = syncNativeAicpRoomIfPresent(paths, roomMgr)
                 roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
             } else {
@@ -419,16 +420,28 @@ class MainViewModel @JvmOverloads constructor(
         if (hasWine && hasInstalledAicpDir && !aicpRoomFile.isFile && paths.resolveAicrBinary() != null) {
             // Only native libaicr.so writes its self-describing layout when runtime+aicp dir are present
             val aicr = com.aliceincradle.launcher.runtime.AicrClient(paths)
-            return kotlinx.coroutines.runBlocking {
-                val room = roomMgr.allocateRoom("aicp")
-                val res = aicr.emitLayout(outFile = room.layoutFile)
-                if (res.exitCode != 0) {
-                    val detail = res.stderrLines.joinToString().ifBlank { "exit=${res.exitCode}" }
-                    AppLogger.w("AICL_VM", "aicr layout emission failed: $detail")
-                    "组件「AICP」未生成有效布局声明 (layout.json): $detail"
-                } else {
-                    null
-                }
+            val outcome = roomMgr.materializeIntoRoom(
+                componentId = "aicp",
+                displayName = "AICP",
+                generator = { room ->
+                    kotlinx.coroutines.runBlocking {
+                        val res = aicr.emitLayout(outFile = room.layoutFile)
+                        if (res.exitCode != 0 || !room.layoutFile.isFile || room.layoutFile.length() == 0L) {
+                            val detail = res.stderrLines.joinToString().ifBlank { "exit=${res.exitCode}" }
+                            AppLogger.w("AICL_VM", "aicr layout emission failed: $detail")
+                            Result.failure(IOException(detail))
+                        } else {
+                            runCatching { room.layoutFile.readText(Charsets.UTF_8) }
+                        }
+                    }
+                },
+                verifyHashes = false
+            )
+            return when (outcome) {
+                is RoomLoadOutcome.Loaded -> null
+                is RoomLoadOutcome.RejectedMissingLayout -> outcome.message
+                is RoomLoadOutcome.RejectedInvalidLayout -> outcome.message
+                is RoomLoadOutcome.RejectedHashMismatch -> outcome.message
             }
         }
         return null
@@ -443,6 +456,7 @@ class MainViewModel @JvmOverloads constructor(
         workerScope.launch {
             val paths = CapabilityStoragePathProvider(ctx)
             val roomMgr = ComponentRoomManager(paths)
+            roomMgr.pruneEmptySkeletonRooms()
             val scan = roomMgr.scanAllRooms(verifyHashes = true)
             _uiState.update { it.copy(homePage = it.homePage.copy(roomScan = scan)) }
             if (scan.rejectedNotices.isNotEmpty()) {
