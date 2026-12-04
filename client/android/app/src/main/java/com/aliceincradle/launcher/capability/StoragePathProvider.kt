@@ -81,12 +81,18 @@ class StoragePathProvider(
     fun resolveAicrBinary(): File? {
         val nativeBin = aicrNativeBinaryFile
         if (nativeBin != null) return nativeBin
-        val fallback = File(File(filesDirProvider(), "aicp"), "aicr")
-        if (fallback.isFile) {
-            if (!fallback.canExecute()) {
-                fallback.setExecutable(true, false)
+        val candidates = listOf(
+            File(File(filesDirProvider(), "aicp"), "aicr"),
+            File(File(filesDirProvider(), "aicp"), AICR_NATIVE_LIB_NAME),
+            File(File(File(modsDir, "aicp"), "aicp"), AICR_NATIVE_LIB_NAME)
+        )
+        for (candidate in candidates) {
+            if (candidate.isFile) {
+                if (!candidate.canExecute()) {
+                    candidate.setExecutable(true, false)
+                }
+                if (candidate.canExecute()) return candidate
             }
-            if (fallback.canExecute()) return fallback
         }
         return null
     }

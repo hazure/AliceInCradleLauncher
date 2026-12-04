@@ -72,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.aliceincradle.launcher.capability.ComponentLayerRole
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogChannel
 import com.aliceincradle.launcher.data.CatalogOriginType
@@ -463,6 +464,22 @@ internal fun DownloadCatalogRowCard(
                     }
                 }
 
+                if (item.componentRole.isNotBlank() || item.requiredDependencies.isNotEmpty()) {
+                    val roleLabel = ComponentLayerRole.fromRaw(item.componentRole).label
+                    val depText = if (item.requiredDependencies.isNotEmpty()) {
+                        " · 依赖 ${item.requiredDependencies.size} 项"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        text = "$roleLabel$depText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 val compactMeta = buildList {
                     add(item.categoryEnum.displayLabel(item.rawCategory))
                     add(item.channelEnum.displayLabel(item.rawChannel))
@@ -837,6 +854,12 @@ internal fun DownloadCatalogDetailBody(
         DetailMetadataRow("软件名称", item.title)
         DetailMetadataRow("软件版本", item.version.ifBlank { "未标注" })
         DetailMetadataRow("内容分类", item.categoryEnum.displayLabel(item.rawCategory))
+        if (item.componentRole.isNotBlank()) {
+            DetailMetadataRow("组件层级", ComponentLayerRole.fromRaw(item.componentRole).label)
+        }
+        if (item.requiredDependencies.isNotEmpty()) {
+            DetailMetadataRow("声明依赖", item.requiredDependencies.joinToString("、"))
+        }
         DetailMetadataRow("版本通道", item.channelEnum.displayLabel(item.rawChannel))
         DetailMetadataRow("软件来源", item.sourceTypeEnum.displayLabel(item.rawSourceType))
         DetailMetadataRow("创作属性", item.originTypeEnum.displayLabel(item.rawOriginType))

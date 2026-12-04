@@ -38,6 +38,14 @@
       "fileName": "libaicr.so",
       "sizeBytes": 2490520,
       "sha256": "fc4e37b20143d666bf3f35579786ce70a1673841cb0d64cb299f38c5545847bc",
+      "componentRole": "non_visual_engine",
+      "providesLayoutGeneration": true,
+      "requiredDependencies": [
+        "aicp-bionic-wine@the412-v19-proton-11.0-3",
+        "aicp-box64@hangover-11.16",
+        "aicp-dxvk@v3.2",
+        "aicp-dac-layer@r14-b4-ndk-r27c-api28"
+      ],
       "tags": ["AICP", "v0.1.0g", "Box64", "Wine"],
       "compatibleGameVersions": ["0.30i"],
       "isCompatibleVersion": true,
@@ -61,6 +69,7 @@
       "fileName": "wine-bionic-arm64.tar.gz",
       "sizeBytes": 184451793,
       "sha256": "09aa17c8af4198be486d1a8fa70cd99d98245c7b095947cd8c9ebf1733dbeba1",
+      "componentRole": "non_visual_runtime",
       "tags": ["AICP", "Wine", "the412-v19-proton-11.0-3", "ARM64EC"],
       "compatibleGameVersions": ["0.30i"],
       "isCompatibleVersion": true,
@@ -83,6 +92,7 @@
       "fileName": "hangover_11.16_dlls.tar",
       "sizeBytes": 30126080,
       "sha256": "645bcdf861db157b9057854c98797cedb477a00723429a1b996450dfb28fc6d2",
+      "componentRole": "non_visual_translator",
       "tags": ["AICP", "Box64", "hangover-11.16"],
       "compatibleGameVersions": ["0.30i"],
       "isCompatibleVersion": true,
@@ -105,6 +115,7 @@
       "fileName": "dxvk-3.2.tar.gz",
       "sizeBytes": 18662088,
       "sha256": "17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692",
+      "componentRole": "non_visual_graphics_layer",
       "tags": ["AICP", "DXVK", "v3.2"],
       "compatibleGameVersions": ["0.30i"],
       "isCompatibleVersion": true,
@@ -127,6 +138,7 @@
       "fileName": "aicl-dac-arm64.tar.gz",
       "sizeBytes": 11296,
       "sha256": "3fc5f15fd7879cbf5bdbe07d219d91cccc89b1d1b929bb6dcdbb0285a313e8e0",
+      "componentRole": "display_bridge_layer",
       "tags": ["AICP", "DAC", "r14-b4-ndk-r27c-api28"],
       "compatibleGameVersions": ["0.30i"],
       "isCompatibleVersion": true,
@@ -146,6 +158,14 @@
       "fileName": "libaicr.so",
       "sizeBytes": 2490520,
       "sha256": "fc4e37b20143d666bf3f35579786ce70a1673841cb0d64cb299f38c5545847bc",
+      "componentRole": "non_visual_engine",
+      "providesLayoutGeneration": true,
+      "requiredDependencies": [
+        "aicp-bionic-wine@the412-v19-proton-11.0-3",
+        "aicp-box64@hangover-11.16",
+        "aicp-dxvk@v3.2",
+        "aicp-dac-layer@r14-b4-ndk-r27c-api28"
+      ],
       "enabled": true
     },
     {

@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aliceincradle.launcher.capability.ComponentLayerRole
 import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
 import com.aliceincradle.launcher.capability.LayoutActionItem
 import com.aliceincradle.launcher.capability.RoomScanSummary
@@ -714,6 +715,11 @@ private fun DeclaredAicpStatusCard(
                 }
             }
             HorizontalDivider()
+            StatusKeyValueRow(
+                icon = Icons.Outlined.Extension,
+                label = "分层架构",
+                value = "${ComponentLayerRole.fromRaw(layout.componentRole).label} · 界面/触控由 AICL 承担"
+            )
             layout.home.statusFields.forEach { field ->
                 StatusKeyValueRow(
                     icon = resolveNativeMaterialIcon(field.icon),

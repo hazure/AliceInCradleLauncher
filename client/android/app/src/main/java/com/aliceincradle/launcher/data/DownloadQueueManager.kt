@@ -342,6 +342,45 @@ open class RemoteCatalogFetcher(
             }
         }
 
+        val componentRole = optCleanString(obj, "componentRole", "role")
+            ?: when {
+                categoryEnum == CatalogCategory.AICP && id == "aicp" -> "non_visual_engine"
+                categoryEnum == CatalogCategory.AICP && id.contains("wine") -> "non_visual_runtime"
+                categoryEnum == CatalogCategory.AICP && id.contains("box64") -> "non_visual_translator"
+                categoryEnum == CatalogCategory.AICP && id.contains("dxvk") -> "non_visual_graphics_layer"
+                categoryEnum == CatalogCategory.AICP && id.contains("dac") -> "display_bridge_layer"
+                categoryEnum == CatalogCategory.VANILLA_GAME -> "visual_game_payload"
+                else -> ""
+            }
+        val requiredDependencies = buildList {
+            val depArr = obj.optJSONArray("requiredDependencies") ?: obj.optJSONArray("dependencies")
+            if (depArr != null) {
+                for (idx in 0 until depArr.length()) {
+                    val strVal = depArr.optString(idx, "").trim()
+                    if (strVal.isNotEmpty() && !strVal.startsWith("{")) {
+                        add(strVal)
+                    } else {
+                        val depObj = depArr.optJSONObject(idx)
+                        val depId = depObj?.optString("id", "")?.trim().orEmpty()
+                        val depVer = depObj?.optString("version", "")?.trim().orEmpty()
+                        if (depId.isNotEmpty()) {
+                            if (depVer.equals("latest", ignoreCase = true)) {
+                                add("$depId@latest")
+                            } else if (depVer.isNotEmpty()) {
+                                add("$depId@$depVer")
+                            } else {
+                                add(depId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val providesLayoutGeneration = obj.optBoolean(
+            "providesLayoutGeneration",
+            categoryEnum == CatalogCategory.AICP && componentRole == "non_visual_engine"
+        )
+
         val localFile = downloadDir?.let { File(it, fileName) }
         val isDownloaded = localFile != null && localFile.exists() && localFile.length() > 0L
         val status = when {
@@ -390,7 +429,10 @@ open class RemoteCatalogFetcher(
             license = license,
             releaseDate = releaseDate,
             sha256 = sha256,
-            compatibleGameVersions = compatibleVersions
+            compatibleGameVersions = compatibleVersions,
+            componentRole = componentRole,
+            requiredDependencies = requiredDependencies,
+            providesLayoutGeneration = providesLayoutGeneration
         )
     }
 

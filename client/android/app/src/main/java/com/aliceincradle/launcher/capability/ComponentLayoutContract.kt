@@ -9,6 +9,39 @@ import org.json.JSONObject
  * Self-describing component layout & settings declaration contract emitted by components
  * into their isolated room (`rooms/<id>/layout.json`) and rendered dynamically by AICL.
  */
+enum class ComponentLayerRole(val wireKey: String, val label: String) {
+    VISUAL_HOST("visual_host_ui_and_display", "可视化宿主界面与显示层"),
+    NON_VISUAL_ENGINE("non_visual_engine", "不可视化引擎"),
+    NON_VISUAL_RUNTIME("non_visual_runtime", "不可视化运行时"),
+    NON_VISUAL_TRANSLATOR("non_visual_translator", "不可视化转译器"),
+    NON_VISUAL_GRAPHICS("non_visual_graphics_layer", "不可视化图形层"),
+    DISPLAY_BRIDGE("display_bridge_layer", "显示与输入桥接层"),
+    UNKNOWN("unknown", "未分类组件");
+
+    companion object {
+        fun fromRaw(raw: String?): ComponentLayerRole {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty()) return UNKNOWN
+            return entries.firstOrNull { it.wireKey.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
+                ?: UNKNOWN
+        }
+    }
+}
+
+data class LayoutLayerBoundary(
+    val visualHostRole: String = ComponentLayerRole.VISUAL_HOST.wireKey,
+    val nonVisualCapabilities: List<String> = emptyList()
+)
+
+data class LayoutDependencySpec(
+    val id: String,
+    val displayName: String,
+    val version: String,
+    val role: String = ComponentLayerRole.NON_VISUAL_RUNTIME.wireKey,
+    val targetSubdir: String = "",
+    val required: Boolean = false
+)
+
 data class ComponentLayoutDescriptor(
     val schemaVersion: Int,
     val componentId: String,
@@ -19,7 +52,10 @@ data class ComponentLayoutDescriptor(
     val hashPolicy: LayoutHashPolicy,
     val components: List<LayoutComponentSpec>,
     val home: LayoutHomeSection,
-    val settings: LayoutSettingsSection
+    val settings: LayoutSettingsSection,
+    val componentRole: String = ComponentLayerRole.NON_VISUAL_ENGINE.wireKey,
+    val layerBoundary: LayoutLayerBoundary? = null,
+    val dependencies: List<LayoutDependencySpec> = emptyList()
 )
 
 data class LayoutHashPolicy(
@@ -36,7 +72,8 @@ data class LayoutComponentSpec(
     val version: String,
     val targetSubdir: String = "",
     val expectedOutputs: List<String> = emptyList(),
-    val expectedFileHashes: Map<String, String> = emptyMap()
+    val expectedFileHashes: Map<String, String> = emptyMap(),
+    val role: String = ""
 )
 
 data class LayoutHomeSection(
@@ -150,6 +187,51 @@ object ComponentLayoutParser {
             )
             val buildNumber = root.optString("buildNumber", "").trim()
             val translator = root.optString("translator", "box64").trim().ifEmpty { "box64" }
+            val componentRole = UiTextSanitizer.stripEmoji(
+                root.optString("componentRole", ComponentLayerRole.NON_VISUAL_ENGINE.wireKey)
+                    .trim()
+                    .ifEmpty { ComponentLayerRole.NON_VISUAL_ENGINE.wireKey }
+            )
+            val boundaryObj = root.optJSONObject("layerBoundary")
+            val layerBoundary = if (boundaryObj != null) {
+                val capArr = boundaryObj.optJSONArray("nonVisualCapabilities") ?: JSONArray()
+                val caps = buildList {
+                    for (idx in 0 until capArr.length()) {
+                        capArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+                LayoutLayerBoundary(
+                    visualHostRole = boundaryObj.optString("visualHostRole", ComponentLayerRole.VISUAL_HOST.wireKey)
+                        .trim()
+                        .ifEmpty { ComponentLayerRole.VISUAL_HOST.wireKey },
+                    nonVisualCapabilities = caps
+                )
+            } else {
+                null
+            }
+            val depsArr = root.optJSONArray("dependencies") ?: JSONArray()
+            val dependencies = ArrayList<LayoutDependencySpec>(depsArr.length())
+            for (i in 0 until depsArr.length()) {
+                val obj = depsArr.optJSONObject(i) ?: continue
+                val depId = obj.optString("id", "").trim()
+                val depVer = obj.optString("version", "").trim()
+                if (depId.isEmpty() || depVer.isEmpty() || depVer.equals("latest", ignoreCase = true)) {
+                    return Result.failure(IllegalArgumentException("依赖组件 $depId 版本无效（禁止 latest）"))
+                }
+                dependencies.add(
+                    LayoutDependencySpec(
+                        id = depId,
+                        displayName = UiTextSanitizer.stripEmoji(obj.optString("displayName", depId).trim().ifEmpty { depId }),
+                        version = depVer,
+                        role = UiTextSanitizer.stripEmoji(
+                            obj.optString("role", ComponentLayerRole.NON_VISUAL_RUNTIME.wireKey).trim()
+                                .ifEmpty { ComponentLayerRole.NON_VISUAL_RUNTIME.wireKey }
+                        ),
+                        targetSubdir = obj.optString("targetSubdir", "").trim(),
+                        required = obj.optBoolean("required", false)
+                    )
+                )
+            }
 
             val hashObj = root.optJSONObject("hashPolicy")
             val hashPolicy = LayoutHashPolicy(
@@ -206,7 +288,8 @@ object ComponentLayoutParser {
                         version = ver,
                         targetSubdir = obj.optString("targetSubdir", "").trim(),
                         expectedOutputs = outputs,
-                        expectedFileHashes = hashes
+                        expectedFileHashes = hashes,
+                        role = UiTextSanitizer.stripEmoji(obj.optString("role", "").trim())
                     )
                 )
             }
@@ -326,7 +409,10 @@ object ComponentLayoutParser {
                     hashPolicy = hashPolicy,
                     components = components,
                     home = home,
-                    settings = LayoutSettingsSection(groups = groups)
+                    settings = LayoutSettingsSection(groups = groups),
+                    componentRole = componentRole,
+                    layerBoundary = layerBoundary,
+                    dependencies = dependencies
                 )
             )
         } catch (e: JSONException) {
