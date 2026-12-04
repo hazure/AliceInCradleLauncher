@@ -72,6 +72,12 @@ class Box64WineRuntimeBackend(
                 mergedEnv[k.trim()] = v
             }
         }
+        if (mergedEnv[ENV_EXTRA_LIBS_DIR].isNullOrBlank()) {
+            val extraLibsDir = File(pathProvider.filesRoot, EXTRA_LIBS_DIR_NAME)
+            if (extraLibsDir.isDirectory && !extraLibsDir.listFiles().isNullOrEmpty()) {
+                mergedEnv[ENV_EXTRA_LIBS_DIR] = extraLibsDir.absolutePath
+            }
+        }
         val box64Dir = pathProvider.box64Dir.takeIf { it.isDirectory }
         val dxvkDir = pathProvider.dxvkDir.takeIf { it.isDirectory }
         val dacLayerDir = pathProvider.dacLayerDir.takeIf { it.isDirectory }
@@ -282,6 +288,8 @@ class Box64WineRuntimeBackend(
         const val BACKEND_PRIORITY = 120
         const val DEFAULT_WIDTH = 1280
         const val DEFAULT_HEIGHT = 720
+        const val ENV_EXTRA_LIBS_DIR = "AICL_EXTRA_LIBS_DIR"
+        const val EXTRA_LIBS_DIR_NAME = "extra_libs"
 
         val DEFAULT_BOX64_ENV: Map<String, String> = mapOf(
             "AICR_TRANSLATOR" to AicrSessionConfig.TRANSLATOR_BOX64,
