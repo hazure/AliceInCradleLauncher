@@ -14,9 +14,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -24,13 +27,14 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -120,23 +125,44 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        },
         bottomBar = {
-            NavigationBar(modifier = Modifier.testTag("main_bottom_navigation")) {
-                MainTab.entries.forEach { tab ->
-                    val icon = when (tab) {
-                        MainTab.HOME -> Icons.Filled.Home
-                        MainTab.DOWNLOAD -> Icons.Filled.Download
-                        MainTab.MORE -> Icons.Rounded.MoreHoriz
+            Surface(
+                color = NavigationBarDefaults.containerColor,
+                tonalElevation = NavigationBarDefaults.Elevation,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("main_bottom_navigation")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                        .height(58.dp)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val icon = when (tab) {
+                            MainTab.HOME -> Icons.Filled.Home
+                            MainTab.DOWNLOAD -> Icons.Filled.Download
+                            MainTab.MORE -> Icons.Rounded.MoreHoriz
+                        }
+                        NavigationBarItem(
+                            selected = uiState.selectedTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            alwaysShowLabel = false,
+                            icon = { Icon(imageVector = icon, contentDescription = tab.label) },
+                            label = null,
+                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                        )
                     }
-                    NavigationBarItem(
-                        selected = uiState.selectedTab == tab,
-                        onClick = { viewModel.selectTab(tab) },
-                        alwaysShowLabel = false,
-                        icon = { Icon(imageVector = icon, contentDescription = tab.label) },
-                        label = null,
-                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                    )
                 }
             }
         }

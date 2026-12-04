@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -24,6 +25,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -52,7 +54,7 @@ data class SourceRouteDecision(
 )
 
 object CatalogSourceRouter {
-    private val DIRECT_ARCHIVE_SUFFIXES = listOf(".7z", ".zip", ".tar.gz", ".tgz", ".tar.xz", ".dll", ".exe", ".bin", ".apk")
+    private val DIRECT_ARCHIVE_SUFFIXES = listOf(".7z", ".zip", ".tar.gz", ".tgz", ".tar.xz", ".tar", ".dll", ".exe", ".bin", ".apk")
 
     @Suppress("DEPRECATION")
     fun decide(item: DownloadCatalogItem): SourceRouteDecision {
@@ -179,6 +181,7 @@ object CatalogExtractorRegistry {
     init {
         register(BuiltinSevenZipExtractor())
         register(BuiltinZipExtractor())
+        register(BuiltinTarGzExtractor())
         register(ExternalSevenZipCliExtractor())
     }
 
@@ -194,14 +197,17 @@ object CatalogExtractorRegistry {
         extractors.values.sortedWith(compareByDescending<PluggableArchiveExtractor> { it.priority }.thenBy { it.id })
 
     fun resolveForFile(file: File): PluggableArchiveExtractor? {
-        val ext = if (file.isFile) {
-            when (magicDetector.detectContainer(file)) {
+        val lowerName = file.name.lowercase(Locale.ROOT)
+        val ext = when {
+            lowerName.endsWith(".tar.gz") -> "tar.gz"
+            lowerName.endsWith(".tgz") -> "tgz"
+            lowerName.endsWith(".tar") -> "tar"
+            file.isFile -> when (magicDetector.detectContainer(file)) {
                 ArchiveContainer.SEVEN_Z -> "7z"
                 ArchiveContainer.ZIP -> "zip"
                 else -> file.extension.lowercase(Locale.ROOT)
             }
-        } else {
-            file.extension.lowercase(Locale.ROOT)
+            else -> file.extension.lowercase(Locale.ROOT)
         }
         return extractors.values
             .filter { ext in it.supportedExtensions }
@@ -693,6 +699,205 @@ private object NativeSevenZipRunner {
 
 typealias SevenZArchiveExtractorProvider = BuiltinSevenZipExtractor
 
+open class BuiltinTarExtractor(
+    private val gzipped: Boolean = false
+) : PluggableArchiveExtractor {
+    override val id: String = if (gzipped) "extractor.targz_builtin" else "extractor.tar_builtin"
+    override val displayName: String = if (gzipped) "内置 TAR.GZ 解压器" else "内置 TAR 解压器"
+    override val supportedExtensions: Set<String> = if (gzipped) setOf("tar.gz", "tgz") else setOf("tar")
+    override val priority: Int = 95
+
+    override fun isAvailable(): Boolean = true
+
+    override fun extractWithManifest(
+        archiveFile: File,
+        destDir: File,
+        onProgress: (ExtractProgress) -> Unit
+    ): ExtractManifest {
+        if (!archiveFile.isFile || !archiveFile.canRead()) {
+            throw IOException("归档文件不可读: ${archiveFile.name}")
+        }
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw IOException("无法创建解压目录: ${destDir.absolutePath}")
+        }
+        val totalBytes = archiveFile.length().coerceAtLeast(1L)
+        var processedEntries = 0
+        var processedBytes = 0L
+        var lastEmitMs = 0L
+        var lastEmitPercent = -1
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        val buffer = ByteArray(STREAM_BUFFER_SIZE)
+        val recordedEntries = mutableListOf<ExtractedEntryExpectation>()
+        var nextLongPath: String? = null
+
+        onProgress(ExtractProgress(0, 0L, totalBytes))
+        val baseStream: InputStream = FileInputStream(archiveFile)
+        val tarStream: InputStream = if (gzipped) GZIPInputStream(baseStream) else baseStream
+        tarStream.use { input ->
+            while (true) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("解压已取消")
+                }
+                val readHeader = readExact(input, header, TAR_BLOCK_SIZE)
+                if (readHeader == 0) break
+                if (readHeader < TAR_BLOCK_SIZE) {
+                    throw IOException("TAR 归档头部不完整: ${archiveFile.name}")
+                }
+                if (header.all { it == 0.toByte() }) {
+                    break
+                }
+
+                val nameField = readTarString(header, 0, 100)
+                val prefixField = readTarString(header, 345, 155)
+                val typeFlag = header[156].toInt().toChar()
+                val sizeBytes = parseTarOctal(header, 124, 12)
+                val combinedPath = when {
+                    !nextLongPath.isNullOrBlank() -> nextLongPath!!
+                    prefixField.isNotBlank() -> "$prefixField/$nameField"
+                    else -> nameField
+                }
+                nextLongPath = null
+
+                if (typeFlag == 'L') {
+                    // GNU tar longname metadata block
+                    val nameBytes = readExactBytes(input, sizeBytes)
+                    skipTarPadding(input, sizeBytes)
+                    nextLongPath = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+                    continue
+                }
+                if (typeFlag == 'x' || typeFlag == 'g') {
+                    // PAX metadata header: skip payload cleanly
+                    skipTarBytes(input, sizeBytes)
+                    skipTarPadding(input, sizeBytes)
+                    continue
+                }
+
+                val normalizedPath = combinedPath.replace('\\', '/').trimStart('/')
+                if (normalizedPath.isEmpty() || normalizedPath == ".") {
+                    skipTarBytes(input, sizeBytes)
+                    skipTarPadding(input, sizeBytes)
+                    continue
+                }
+                val target = CatalogExtractorRegistry.validateZipSlip(destDir, normalizedPath)
+
+                when (typeFlag) {
+                    '5' -> {
+                        target.mkdirs()
+                        skipTarBytes(input, sizeBytes)
+                        skipTarPadding(input, sizeBytes)
+                    }
+                    '1', '2' -> {
+                        // Symlink/hardlink entries inside runtime tarballs are skipped for Zip-Slip/FS safety.
+                        skipTarBytes(input, sizeBytes)
+                        skipTarPadding(input, sizeBytes)
+                    }
+                    else -> {
+                        if (target.canonicalFile == destDir.canonicalFile) {
+                            throw IOException("非法文件路径: $combinedPath")
+                        }
+                        target.parentFile?.mkdirs()
+                        FileOutputStream(target).use { out ->
+                            var remaining = sizeBytes
+                            while (remaining > 0L) {
+                                if (Thread.currentThread().isInterrupted) {
+                                    throw InterruptedIOException("解压已取消")
+                                }
+                                val chunk = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                if (chunk <= 0) {
+                                    throw IOException("TAR 条目意外截断: $normalizedPath")
+                                }
+                                out.write(buffer, 0, chunk)
+                                remaining -= chunk
+                                processedBytes += chunk
+                                val now = System.currentTimeMillis()
+                                val pct = ((processedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                if (pct != lastEmitPercent || now - lastEmitMs >= 120L) {
+                                    lastEmitMs = now
+                                    lastEmitPercent = pct
+                                    onProgress(ExtractProgress(processedEntries, processedBytes.coerceAtMost(totalBytes), totalBytes))
+                                }
+                            }
+                        }
+                        skipTarPadding(input, sizeBytes)
+                        val modeOctal = parseTarOctal(header, 100, 8)
+                        if ((modeOctal and 0x49L) != 0L) {
+                            target.setExecutable(true, false)
+                        }
+                        recordedEntries.add(
+                            ExtractedEntryExpectation(
+                                relativePath = normalizedPath,
+                                expectedSize = sizeBytes
+                            )
+                        )
+                    }
+                }
+                processedEntries += 1
+            }
+        }
+        val strippedRoot = CatalogExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
+        val remapped = CatalogExtractorRegistry.remapEntriesAfterStrip(recordedEntries, strippedRoot)
+        onProgress(ExtractProgress(processedEntries, totalBytes, totalBytes))
+        return ExtractManifest(strippedRootDir = strippedRoot, entries = remapped)
+    }
+
+    private fun readExact(input: InputStream, buf: ByteArray, len: Int): Int {
+        var offset = 0
+        while (offset < len) {
+            val r = input.read(buf, offset, len - offset)
+            if (r < 0) return offset
+            offset += r
+        }
+        return offset
+    }
+
+    private fun readExactBytes(input: InputStream, size: Long): ByteArray {
+        val safeLen = size.coerceIn(0L, 64L * 1024L).toInt()
+        val buf = ByteArray(safeLen)
+        val read = readExact(input, buf, safeLen)
+        if (size > safeLen) skipTarBytes(input, size - safeLen)
+        return buf.copyOf(read)
+    }
+
+    private fun skipTarBytes(input: InputStream, count: Long) {
+        var remaining = count
+        val scratch = ByteArray(4096)
+        while (remaining > 0L) {
+            val r = input.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+            if (r <= 0) break
+            remaining -= r
+        }
+    }
+
+    private fun skipTarPadding(input: InputStream, size: Long) {
+        val rem = (size % TAR_BLOCK_SIZE).toInt()
+        if (rem != 0) {
+            skipTarBytes(input, (TAR_BLOCK_SIZE - rem).toLong())
+        }
+    }
+
+    private fun readTarString(header: ByteArray, offset: Int, len: Int): String {
+        var end = offset
+        val limit = (offset + len).coerceAtMost(header.size)
+        while (end < limit && header[end] != 0.toByte()) {
+            end++
+        }
+        return String(header, offset, end - offset, Charsets.UTF_8).trim()
+    }
+
+    private fun parseTarOctal(header: ByteArray, offset: Int, len: Int): Long {
+        val raw = readTarString(header, offset, len).trim()
+        if (raw.isEmpty()) return 0L
+        return raw.trimStart('0').ifEmpty { "0" }.toLongOrNull(8) ?: 0L
+    }
+
+    companion object {
+        private const val TAR_BLOCK_SIZE = 512
+        private const val STREAM_BUFFER_SIZE = 64 * 1024
+    }
+}
+
+class BuiltinTarGzExtractor : BuiltinTarExtractor(gzipped = true)
+
 class ExternalSevenZipCliExtractor(
     private val envProvider: () -> Map<String, String> = {
         runCatching { System.getenv() }.getOrDefault(emptyMap())
@@ -882,10 +1087,21 @@ object CatalogInstallRouter {
             }
             CatalogCategory.MOD,
             CatalogCategory.AICP -> {
-                val sub = if (item.categoryEnum == CatalogCategory.AICP) "aicp" else "mod"
-                val finalDir = storageProvider.modCategoryDir(sub, item.id)
-                val staging = File(storageProvider.modsDir, ".installing_${CapabilityStoragePathProvider.sanitizePathSegment(item.id, "mod")}")
-                InstallTargetPlan(InstallTargetKind.MODS_DIR, finalDir, staging)
+                val cleanId = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "item")
+                val runtimeDepTarget = if (item.categoryEnum == CatalogCategory.AICP) {
+                    resolveRuntimeDepTargetDir(cleanId, storageProvider)
+                } else {
+                    null
+                }
+                if (runtimeDepTarget != null) {
+                    val staging = File(storageProvider.depsDir, ".installing_$cleanId")
+                    InstallTargetPlan(InstallTargetKind.COMPONENTS_DIR, runtimeDepTarget, staging)
+                } else {
+                    val sub = if (item.categoryEnum == CatalogCategory.AICP) "aicp" else "mod"
+                    val finalDir = storageProvider.modCategoryDir(sub, item.id)
+                    val staging = File(storageProvider.modsDir, ".installing_$cleanId")
+                    InstallTargetPlan(InstallTargetKind.MODS_DIR, finalDir, staging)
+                }
             }
             CatalogCategory.PYTHON,
             CatalogCategory.DRIVER_PACK,
@@ -914,10 +1130,15 @@ object CatalogInstallRouter {
         }
         PostInstallVerifier.verifyArchiveSha256IfConfigured(payloadFile, item.sha256)
 
+        val lowerName = payloadFile.name.lowercase(Locale.ROOT)
         val magic = ArchiveMagicDetector().detectContainer(payloadFile)
         val isArchive = magic == ArchiveContainer.ZIP ||
             magic == ArchiveContainer.SEVEN_Z ||
-            payloadFile.extension.lowercase(Locale.ROOT) in setOf("zip", "7z")
+            lowerName.endsWith(".zip") ||
+            lowerName.endsWith(".7z") ||
+            lowerName.endsWith(".tar.gz") ||
+            lowerName.endsWith(".tgz") ||
+            lowerName.endsWith(".tar")
 
         val initialPlan = resolvePlan(item, storageProvider, payloadFile, fallbackVersion)
         val staging = initialPlan.stagingDir.apply { deleteRecursively() }
@@ -925,6 +1146,7 @@ object CatalogInstallRouter {
         try {
             if (isArchive) {
                 val extractor = CatalogExtractorRegistry.resolveForFile(payloadFile)
+                    ?: if (lowerName.endsWith(".tar")) BuiltinTarExtractor(gzipped = false) else null
                     ?: throw IOException("不支持的压缩包格式: ${payloadFile.extension}")
                 val manifest = extractor.extractWithManifest(payloadFile, staging, onProgress)
                 val finalPlan = resolvePlan(
@@ -935,7 +1157,9 @@ object CatalogInstallRouter {
                     strippedRootDir = manifest.strippedRootDir
                 )
                 finalDir = finalPlan.targetDir
-                if (item.categoryEnum == CatalogCategory.AICP) {
+                val isRuntimeDepArchive = item.categoryEnum == CatalogCategory.AICP &&
+                    isKnownRuntimeDepId(item.id)
+                if (item.categoryEnum == CatalogCategory.AICP && !isRuntimeDepArchive) {
                     val roomOutcome = ComponentRoomManager(storageProvider).provisionFromDirectory(
                         componentId = item.id,
                         displayName = item.title,
@@ -977,6 +1201,29 @@ object CatalogInstallRouter {
         }
     }
 
+    fun isKnownRuntimeDepId(itemId: String): Boolean {
+        return when (itemId.trim().lowercase(Locale.ROOT)) {
+            "aicp-bionic-wine", "bionic_wine",
+            "aicp-box64", "box64",
+            "aicp-dxvk", "dxvk",
+            "aicp-dac-layer", "dac_layer" -> true
+            else -> false
+        }
+    }
+
+    fun resolveRuntimeDepTargetDir(
+        itemId: String,
+        storageProvider: CapabilityStoragePathProvider
+    ): File? {
+        return when (itemId.trim().lowercase(Locale.ROOT)) {
+            "aicp-bionic-wine", "bionic_wine" -> storageProvider.bionicWineDir
+            "aicp-box64", "box64" -> storageProvider.box64Dir
+            "aicp-dxvk", "dxvk" -> storageProvider.dxvkDir
+            "aicp-dac-layer", "dac_layer" -> storageProvider.dacLayerDir
+            else -> null
+        }
+    }
+
     private fun swapDirectory(staging: File, targetDir: File) {
         targetDir.parentFile?.mkdirs()
         if (targetDir.exists() && !targetDir.deleteRecursively()) {
@@ -1012,6 +1259,8 @@ object SafeUninstallManager {
         add(storageProvider.gamesDir)
         add(storageProvider.modsDir)
         add(storageProvider.componentsRoot)
+        add(storageProvider.depsDir)
+        add(storageProvider.roomsRoot)
         add(File(storageProvider.filesRoot, CapabilityStoragePathProvider.GAMES_DIR))
         add(File(storageProvider.filesRoot, CapabilityStoragePathProvider.MODS_DIR))
         add(File(storageProvider.filesRoot, "downloads"))

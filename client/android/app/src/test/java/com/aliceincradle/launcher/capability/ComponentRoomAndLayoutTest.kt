@@ -3,9 +3,20 @@ package com.aliceincradle.launcher.capability
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aliceincradle.launcher.data.AiclSettingsManager
 import com.aliceincradle.launcher.data.AiclThemeMode
+import com.aliceincradle.launcher.data.CatalogCategory
+import com.aliceincradle.launcher.data.CatalogHttpClient
+import com.aliceincradle.launcher.data.DownloadCatalogItem
+import com.aliceincradle.launcher.data.DownloadContentStatus
+import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.runtime.Box64WineRuntimeBackend
+import com.aliceincradle.launcher.runtime.PostInstallVerifier
 import com.aliceincradle.launcher.runtime.RuntimeLaunchRequest
+import com.aliceincradle.launcher.ui.MainViewModel
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,5 +189,77 @@ class ComponentRoomAndLayoutTest {
         assertFalse(launchRes.success)
         assertEquals("COMPONENT_HASH_MISMATCH", launchRes.errorCode)
         assertTrue(launchRes.message.contains("卸载") && launchRes.message.contains("重新安装"))
+    }
+
+    @Test
+    fun aicpCatalogInstallationEnforcesLayoutAndReconcilesDiskState() = runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val filesDir = tempFolder.newFolder("vm_files")
+        val cacheDir = tempFolder.newFolder("vm_cache")
+        val extDir = tempFolder.newFolder("vm_ext")
+        val paths = StoragePathProvider(
+            filesDirProvider = { filesDir },
+            cacheDirProvider = { cacheDir },
+            externalFilesDirProvider = { extDir }
+        )
+
+        val noLayoutZip = tempFolder.newFile("aicp_no_layout.zip")
+        ZipOutputStream(FileOutputStream(noLayoutZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("bin/aicp_stub"))
+            zos.write("elf".toByteArray())
+            zos.closeEntry()
+        }
+        val vm = MainViewModel(
+            ioDispatcher = Dispatchers.Unconfined,
+            catalogFetcher = object : RemoteCatalogFetcher(CatalogHttpClient { "{}" }) {
+                override fun fetchCatalog(downloadDir: File?) = Result.success(
+                    listOf(
+                        DownloadCatalogItem(
+                            id = "aicp-custom",
+                            title = "Custom AICP Package",
+                            tags = listOf("AICP"),
+                            sizeLabel = "1 KB",
+                            status = DownloadContentStatus.DOWNLOADED,
+                            version = "v0.1.0g",
+                            categoryEnum = CatalogCategory.AICP,
+                            localFilePath = noLayoutZip.absolutePath,
+                            sha256 = PostInstallVerifier.computeSha256Hex(noLayoutZip)
+                        )
+                    )
+                )
+            },
+            autoFetchCatalog = false
+        )
+        val noLayoutItem = DownloadCatalogItem(
+            id = "aicp-custom",
+            title = "Custom AICP Package",
+            tags = listOf("AICP"),
+            sizeLabel = "1 KB",
+            status = DownloadContentStatus.DOWNLOADED,
+            version = "v0.1.0g",
+            categoryEnum = CatalogCategory.AICP,
+            localFilePath = noLayoutZip.absolutePath,
+            sha256 = PostInstallVerifier.computeSha256Hex(noLayoutZip)
+        )
+        val failRes = vm.installOrRouteItemWithStorage(noLayoutItem, paths, ctx)
+        assertTrue("AICP package without layout.json must be rejected", failRes.isFailure)
+        assertEquals(MainViewModel.AcquisitionPhase.EXTRACT_FAILED, vm.acquisitionState.value.phase)
+        assertTrue(vm.uiState.value.snackbar.message.contains("layout.json"))
+
+        // Valid AICP package with valid layout.json installs cleanly
+        val validZip = tempFolder.newFile("aicp_valid.zip")
+        ZipOutputStream(FileOutputStream(validZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("layout.json"))
+            zos.write(validLayoutJson(version = "v0.1.0g", box64Hash = "a".repeat(64)).toByteArray())
+            zos.closeEntry()
+        }
+        val validItem = noLayoutItem.copy(
+            id = "aicp",
+            localFilePath = validZip.absolutePath,
+            sha256 = PostInstallVerifier.computeSha256Hex(validZip)
+        )
+        val okRes = vm.installOrRouteItemWithStorage(validItem, paths, ctx)
+        assertTrue("Expected AICP with valid layout.json to succeed: ${okRes.exceptionOrNull()?.message}", okRes.isSuccess)
+        assertTrue(File(paths.roomsRoot, "aicp/layout.json").isFile)
     }
 }

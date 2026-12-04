@@ -343,13 +343,24 @@ class MainViewModel @JvmOverloads constructor(
     fun refreshHomeStatus(notifyOnIssues: Boolean = false) {
         val ctx = appContext
         workerScope.launch {
+            var emitNotice: String? = null
             val scan = if (ctx != null) {
                 val paths = CapabilityStoragePathProvider(ctx)
                 val roomMgr = ComponentRoomManager(paths)
-                syncNativeAicpRoomIfPresent(paths, roomMgr)
+                emitNotice = syncNativeAicpRoomIfPresent(paths, roomMgr)
                 roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
             } else {
                 RoomScanSummary()
+            }
+            val combinedNotices = if (emitNotice != null) {
+                (scan.rejectedNotices + emitNotice).distinct()
+            } else {
+                scan.rejectedNotices
+            }
+            val effectiveScan = if (combinedNotices == scan.rejectedNotices) {
+                scan
+            } else {
+                scan.copy(rejectedNotices = combinedNotices)
             }
             val instance = ctx?.let {
                 GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
@@ -365,7 +376,7 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { state ->
                 state.copy(
                     homePage = HomeStatusUiState(
-                        roomScan = scan,
+                        roomScan = effectiveScan,
                         telemetry = telemetry,
                         activeGameTitle = instance?.title,
                         activeGameDirName = instance?.installDirPath?.let { File(it).name },
@@ -373,14 +384,16 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 )
             }
-            if (notifyOnIssues && scan.rejectedNotices.isNotEmpty()) {
+            if (notifyOnIssues && effectiveScan.rejectedNotices.isNotEmpty()) {
                 showPopupDialog(
                     title = "存在无法加载的组件",
-                    message = scan.rejectedNotices.joinToString("\n\n"),
+                    message = effectiveScan.rejectedNotices.joinToString("\n\n"),
                     confirmLabel = "前往下载页",
                     confirmActionId = "navigate_download",
                     dismissLabel = "关闭"
                 )
+            } else if (effectiveScan.rejectedNotices.isNotEmpty()) {
+                showSnackbar(effectiveScan.rejectedNotices.first())
             } else if (notifyOnIssues) {
                 showSnackbar("状态已刷新")
             }
@@ -396,22 +409,28 @@ class MainViewModel @JvmOverloads constructor(
     private fun syncNativeAicpRoomIfPresent(
         paths: CapabilityStoragePathProvider,
         roomMgr: ComponentRoomManager
-    ) {
+    ): String? {
         val hasWine = File(paths.bionicWineDir, "bin/wine").isFile || File(paths.depsWineDir, "bin/wine").isFile
         val aicpRoomFile = File(File(paths.roomsRoot, "aicp"), CapabilityStoragePathProvider.ROOM_LAYOUT_FILE)
         val hasInstalledAicpDir = paths.installedDir("aicp").isDirectory ||
-            File(File(paths.modsDir, "aicp"), "aicp").isDirectory
+            File(File(paths.modsDir, "aicp"), "aicp").isDirectory ||
+            (hasWine && (paths.box64Dir.isDirectory || paths.dxvkDir.isDirectory || paths.dacLayerDir.isDirectory))
         if (hasWine && hasInstalledAicpDir && !aicpRoomFile.isFile && paths.resolveAicrBinary() != null) {
             // Only native libaicr.so writes its self-describing layout when runtime+aicp dir are present
             val aicr = com.aliceincradle.launcher.runtime.AicrClient(paths)
-            kotlinx.coroutines.runBlocking {
+            return kotlinx.coroutines.runBlocking {
                 val room = roomMgr.allocateRoom("aicp")
                 val res = aicr.emitLayout(outFile = room.layoutFile)
                 if (res.exitCode != 0) {
-                    AppLogger.w("AICL_VM", "aicr layout emission failed: ${res.stderrLines.joinToString()}")
+                    val detail = res.stderrLines.joinToString().ifBlank { "exit=${res.exitCode}" }
+                    AppLogger.w("AICL_VM", "aicr layout emission failed: $detail")
+                    "组件「AICP」未生成有效布局声明 (layout.json): $detail"
+                } else {
+                    null
                 }
             }
         }
+        return null
     }
 
     fun verifyComponentsAndRooms(showSuccessSnackbar: Boolean = true) {
@@ -933,7 +952,14 @@ class MainViewModel @JvmOverloads constructor(
             val elapsedSec = (System.currentTimeMillis() - startMs).coerceAtLeast(1L) / 1000.0
             result.onSuccess { fetched ->
                 val storageProvider = appContext?.let { CapabilityStoragePathProvider(it) }
-                val reconciledItems = fetched.map { item ->
+                val mergedItems = if (appContext != null && fetched.none { it.categoryEnum == CatalogCategory.AICP }) {
+                    val bundled = loadBundledAicpCatalogFallback(appContext!!, downloadDir)
+                    val existingIds = fetched.mapTo(HashSet()) { it.id }
+                    fetched + bundled.filter { it.id !in existingIds }
+                } else {
+                    fetched
+                }
+                val reconciledItems = mergedItems.map { item ->
                     reconcileItemDiskState(item, downloadDir, storageProvider)
                 }
                 appContext?.let { ctx ->
@@ -981,6 +1007,20 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun loadBundledAicpCatalogFallback(
+        context: Context,
+        downloadDir: File
+    ): List<DownloadCatalogItem> {
+        return runCatching {
+            val raw = context.assets.open("components_manifest.json").use {
+                it.readBytes().toString(Charsets.UTF_8)
+            }
+            RemoteCatalogFetcher().parseComponentsManifestAsCatalogItems(raw, downloadDir)
+        }.onFailure { err ->
+            AppLogger.w("AICL_CATALOG", "Failed loading bundled components_manifest.json", err)
+        }.getOrDefault(emptyList())
+    }
+
     private fun reconcileItemDiskState(
         item: DownloadCatalogItem,
         downloadDir: File,
@@ -998,6 +1038,23 @@ class MainViewModel @JvmOverloads constructor(
             }
             else -> null
         }
+        val verifyHashes = _uiState.value.settings.verifyHashesOnLaunch
+        if (storageProvider != null && item.categoryEnum == CatalogCategory.AICP) {
+            val aicpProbe = probeAicpCatalogDiskState(item, storageProvider, verifyHashes)
+            val preservedErr = item.errorMessage ?: aicpProbe.errorMessage
+            return item.copy(
+                status = if (localFile != null && item.status != DownloadContentStatus.DISABLED) {
+                    DownloadContentStatus.DOWNLOADED
+                } else {
+                    item.status
+                },
+                progressPercent = if (localFile != null) 100 else item.progressPercent,
+                localFilePath = localFile?.absolutePath ?: item.localFilePath,
+                isInstalled = aicpProbe.installedDir != null,
+                installedPath = aicpProbe.installedDir?.absolutePath,
+                errorMessage = preservedErr
+            )
+        }
         val installedDir = storageProvider?.let { peekExistingInstallDir(item, it, localFile) }
         return item.copy(
             status = if (localFile != null && item.status != DownloadContentStatus.DISABLED) {
@@ -1010,6 +1067,66 @@ class MainViewModel @JvmOverloads constructor(
             isInstalled = installedDir != null,
             installedPath = installedDir?.absolutePath
         )
+    }
+
+    private data class AicpDiskProbeResult(
+        val installedDir: File? = null,
+        val errorMessage: String? = null
+    )
+
+    private fun probeAicpCatalogDiskState(
+        item: DownloadCatalogItem,
+        storageProvider: CapabilityStoragePathProvider,
+        verifyHashes: Boolean
+    ): AicpDiskProbeResult {
+        val depDir = CatalogInstallRouter.resolveRuntimeDepTargetDir(item.id, storageProvider)
+        val roomMgr = ComponentRoomManager(storageProvider)
+        if (depDir != null) {
+            val markerPresent = when (item.id.trim().lowercase(Locale.ROOT)) {
+                "aicp-bionic-wine", "bionic_wine" ->
+                    File(depDir, "bin/wine").isFile || File(storageProvider.depsWineDir, "bin/wine").isFile
+                "aicp-box64", "box64" -> File(depDir, "wowbox64.dll").isFile
+                "aicp-dxvk", "dxvk" -> File(depDir, "d3d11.dll").isFile
+                "aicp-dac-layer", "dac_layer" -> File(depDir, "libaicl_dac.so").isFile
+                else -> depDir.isDirectory && !depDir.listFiles().isNullOrEmpty()
+            }
+            if (!markerPresent) {
+                return AicpDiskProbeResult()
+            }
+            if (verifyHashes && File(File(storageProvider.roomsRoot, "aicp"), CapabilityStoragePathProvider.ROOM_LAYOUT_FILE).isFile) {
+                val roomOutcome = roomMgr.loadRoom("aicp", "aicp", verifyHashes = true)
+                if (roomOutcome is RoomLoadOutcome.RejectedHashMismatch &&
+                    item.id.contains(roomOutcome.componentId, ignoreCase = true)
+                ) {
+                    return AicpDiskProbeResult(installedDir = null, errorMessage = roomOutcome.message)
+                }
+            }
+            return AicpDiskProbeResult(installedDir = depDir)
+        }
+
+        val sanitizedRoomId = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "")
+        val candidateRoomDir = if (sanitizedRoomId.isNotEmpty()) File(storageProvider.roomsRoot, sanitizedRoomId) else null
+        val roomLayout = candidateRoomDir?.let { File(it, CapabilityStoragePathProvider.ROOM_LAYOUT_FILE) }
+        if (candidateRoomDir != null && candidateRoomDir.isDirectory && roomLayout != null && (roomLayout.isFile || !candidateRoomDir.listFiles().isNullOrEmpty())) {
+            return when (val outcome = roomMgr.loadRoom(item.id, item.title, verifyHashes = verifyHashes)) {
+                is RoomLoadOutcome.Loaded -> AicpDiskProbeResult(installedDir = outcome.room.roomDir)
+                is RoomLoadOutcome.RejectedHashMismatch -> AicpDiskProbeResult(errorMessage = outcome.message)
+                is RoomLoadOutcome.RejectedInvalidLayout -> AicpDiskProbeResult(errorMessage = outcome.message)
+                is RoomLoadOutcome.RejectedMissingLayout -> AicpDiskProbeResult(errorMessage = outcome.message)
+            }
+        }
+
+        val idSeg = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "item")
+        val modAicpDir = File(File(File(storageProvider.gameBaseDir, CapabilityStoragePathProvider.MODS_DIR), "aicp"), idSeg)
+        if (modAicpDir.isDirectory && !modAicpDir.listFiles().isNullOrEmpty()) {
+            return when (val outcome = roomMgr.provisionFromDirectory(item.id, item.title, modAicpDir, verifyHashes = verifyHashes)) {
+                is RoomLoadOutcome.Loaded -> AicpDiskProbeResult(installedDir = modAicpDir)
+                is RoomLoadOutcome.RejectedHashMismatch -> AicpDiskProbeResult(errorMessage = outcome.message)
+                is RoomLoadOutcome.RejectedInvalidLayout -> AicpDiskProbeResult(errorMessage = outcome.message)
+                is RoomLoadOutcome.RejectedMissingLayout -> AicpDiskProbeResult(errorMessage = outcome.message)
+            }
+        }
+        return AicpDiskProbeResult()
     }
 
     private fun peekExistingInstallDir(
@@ -1702,6 +1819,7 @@ class MainViewModel @JvmOverloads constructor(
                         noticeToken = state.noticeToken + 1L
                     )
                 }
+                showSnackbar(errMsg)
                 Result.failure(t)
             }
         }
@@ -1837,9 +1955,23 @@ class MainViewModel @JvmOverloads constructor(
                 )
                 if (item.categoryEnum == CatalogCategory.AICP) {
                     runCatching {
-                        storageProvider.componentRoomDir(item.id).deleteRecursively()
+                        val safeId = CapabilityStoragePathProvider.sanitizePathSegment(item.id, "")
+                        if (safeId.isNotEmpty()) {
+                            val roomDir = File(storageProvider.roomsRoot, safeId)
+                            if (roomDir.exists()) roomDir.deleteRecursively()
+                        }
                     }.onFailure { err ->
                         AppLogger.w("AICL_UNINSTALL", "Failed removing component room ${item.id}", err)
+                    }
+                    val wineGone = !File(storageProvider.bionicWineDir, "bin/wine").isFile &&
+                        !File(storageProvider.depsWineDir, "bin/wine").isFile
+                    if (CatalogInstallRouter.isKnownRuntimeDepId(item.id) && wineGone) {
+                        runCatching {
+                            val aicpRoom = File(storageProvider.roomsRoot, "aicp")
+                            if (aicpRoom.exists()) aicpRoom.deleteRecursively()
+                        }.onFailure { err ->
+                            AppLogger.w("AICL_UNINSTALL", "Failed removing aicp room after wine uninstall", err)
+                        }
                     }
                 }
                 refreshHomeStatus(notifyOnIssues = false)
