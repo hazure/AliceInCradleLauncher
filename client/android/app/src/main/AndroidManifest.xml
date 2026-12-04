@@ -16,7 +16,7 @@
 
     <application
         android:name=".AiclApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -30,6 +30,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".display.GameDisplayActivity"
+            android:theme="@style/Theme.AICL.GameDisplay"
+            android:process=":game"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleTask"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

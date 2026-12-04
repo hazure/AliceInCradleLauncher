@@ -8,13 +8,21 @@ import java.io.IOException
 class StoragePathProvider(
     private val filesDirProvider: () -> File,
     private val cacheDirProvider: () -> File,
-    private val externalFilesDirProvider: () -> File? = { null }
+    private val externalFilesDirProvider: () -> File? = { null },
+    private val nativeLibraryDirProvider: () -> File? = { null }
 ) {
     constructor(context: Context) : this(
         filesDirProvider = { context.applicationContext.filesDir },
         cacheDirProvider = { context.applicationContext.cacheDir },
         externalFilesDirProvider = {
             kotlin.runCatching { context.applicationContext.getExternalFilesDir(null) }.getOrNull()
+        },
+        nativeLibraryDirProvider = {
+            kotlin.runCatching {
+                context.applicationContext.applicationInfo?.nativeLibraryDir
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(::File)
+            }.getOrNull()
         }
     )
 
@@ -30,7 +38,57 @@ class StoragePathProvider(
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
+    val nativeLibraryDir: File? get() = nativeLibraryDirProvider()
+    val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
+    val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
+    val depsWineDir: File get() = File(depsDir, WINE_DIR)
+    val bionicWineDir: File get() = File(depsDir, BIONIC_WINE_DIR)
+    val box64Dir: File get() = File(depsDir, BOX64_DIR)
+    val dxvkDir: File get() = File(depsDir, DXVK_DIR)
+    val dacLayerDir: File get() = File(depsDir, DAC_LAYER_DIR)
+    val bionicWinePrefixDir: File
+        get() = ensureReadableWritableDir(File(filesDirProvider(), BIONIC_PREFIX_DIR), "BionicWinePrefix")
+    val dacSocketDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DAC_SOCK_DIR), "DacSocket")
+    val shmDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), SHM_DIR), "Shm")
+    val gameCrashLogFile: File get() = File(cacheDirProvider(), GAME_CRASH_LOG_NAME)
+    val aicrNativeBinaryFile: File?
+        get() = nativeLibraryDirProvider()
+            ?.let { File(it, AICR_NATIVE_LIB_NAME) }
+            ?.takeIf { it.isFile && it.canExecute() }
     private val tempRoot: File get() = File(cacheDirProvider(), COMPONENTS_DIR)
+
+    fun dacDisplaySocketFile(sessionId: String): File {
+        val shortId = sanitizePathSegment(sessionId, "def").takeLast(8)
+        return File(dacSocketDir, "d_$shortId.sock")
+    }
+
+    fun dacInputSocketFile(sessionId: String): File {
+        val shortId = sanitizePathSegment(sessionId, "def").takeLast(8)
+        return File(dacSocketDir, "i_$shortId.sock")
+    }
+
+    fun dacSessionConfigFile(sessionId: String): File {
+        val safeId = sanitizePathSegment(sessionId, "default")
+        return File(dacSocketDir, "$safeId-config.json")
+    }
+
+    fun dacPidFile(sessionId: String): File {
+        val safeId = sanitizePathSegment(sessionId, "default")
+        return File(dacSocketDir, "$safeId.pid")
+    }
+
+    fun resolveAicrBinary(): File? {
+        val nativeBin = aicrNativeBinaryFile
+        if (nativeBin != null) return nativeBin
+        val fallback = File(File(filesDirProvider(), "aicp"), "aicr")
+        if (fallback.isFile) {
+            if (!fallback.canExecute()) {
+                fallback.setExecutable(true, false)
+            }
+            if (fallback.canExecute()) return fallback
+        }
+        return null
+    }
 
     internal fun sandboxRoots(context: Context? = null): List<File> = buildList {
         add(filesRoot)
@@ -100,6 +158,18 @@ class StoragePathProvider(
         const val META_NAME = "meta.properties"
         const val DEFAULT_GAME_BASE_NAME = "AliceInCradle"
         const val DEFAULT_FALLBACK_VERSION = "latest"
+        const val DEPS_DIR = "deps"
+        const val DEPS_CACHE_DIR = "deps_cache"
+        const val WINE_DIR = "wine"
+        const val BIONIC_WINE_DIR = "bionic_wine"
+        const val BOX64_DIR = "box64"
+        const val DXVK_DIR = "dxvk"
+        const val DAC_LAYER_DIR = "dac_layer"
+        const val BIONIC_PREFIX_DIR = "wineprefix_bionic"
+        const val DAC_SOCK_DIR = "dac_sock"
+        const val SHM_DIR = "shm"
+        const val GAME_CRASH_LOG_NAME = "game_crash.log"
+        const val AICR_NATIVE_LIB_NAME = "libaicr.so"
 
         private val VERSION_TAG_REGEX = Regex("""^(?:ver|v)?(\d+(?:\.\d+)*[a-zA-Z0-9._-]*)$""", RegexOption.IGNORE_CASE)
         private val EMBEDDED_VERSION_REGEX = Regex(

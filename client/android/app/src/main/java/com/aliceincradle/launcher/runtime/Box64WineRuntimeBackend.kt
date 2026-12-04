@@ -1,0 +1,234 @@
+package com.aliceincradle.launcher.runtime
+
+import com.aliceincradle.launcher.capability.StoragePathProvider
+import com.aliceincradle.launcher.logging.AppLogger
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Box64 + Wine runtime backend bridging AICL's soft-coded sandbox paths to `libaicr.so`
+ * (`translator = "box64"`), emitting display descriptors and supporting clean teardown.
+ */
+class Box64WineRuntimeBackend(
+    private val pathProvider: StoragePathProvider,
+    private val aicrClient: AicrClient = AicrClient(pathProvider),
+    private val wineDirResolver: (StoragePathProvider) -> File? = { paths ->
+        when {
+            File(paths.bionicWineDir, "bin/wine").isFile -> paths.bionicWineDir
+            File(paths.depsWineDir, "bin/wine").isFile -> paths.depsWineDir
+            else -> null
+        }
+    }
+) : GameRuntimeBackend {
+
+    override val backendId: String = BACKEND_ID
+    override val displayName: String = "Box64 + Wine 运行时"
+    override val priority: Int = BACKEND_PRIORITY
+
+    private val running = AtomicBoolean(false)
+    private val activeProcess = AtomicReference<Process?>(null)
+    private val activePidFile = AtomicReference<File?>(null)
+    private val activeDisplay = AtomicReference<RuntimeDisplayDescriptor?>(null)
+
+    override fun isAvailable(): Boolean =
+        pathProvider.resolveAicrBinary() != null && wineDirResolver(pathProvider) != null
+
+    override fun isRunning(): Boolean = running.get()
+
+    override fun currentDisplayDescriptor(): RuntimeDisplayDescriptor? = activeDisplay.get()
+
+    fun buildSessionConfig(
+        request: RuntimeLaunchRequest,
+        sessionId: String = "box64_${System.currentTimeMillis()}"
+    ): AicrSessionConfig {
+        val wineDir = wineDirResolver(pathProvider) ?: pathProvider.bionicWineDir
+        val prefixDir = pathProvider.bionicWinePrefixDir
+        val displaySock = pathProvider.dacDisplaySocketFile(sessionId).absolutePath
+        val inputSock = pathProvider.dacInputSocketFile(sessionId).absolutePath
+        val pidFile = pathProvider.dacPidFile(sessionId).absolutePath
+
+        val mergedEnv = LinkedHashMap<String, String>(DEFAULT_BOX64_ENV)
+        request.envOverrides.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                mergedEnv[k.trim()] = v
+            }
+        }
+        val box64Dir = pathProvider.box64Dir.takeIf { it.isDirectory }
+        val dxvkDir = pathProvider.dxvkDir.takeIf { it.isDirectory }
+        val dacLayerDir = pathProvider.dacLayerDir.takeIf { it.isDirectory }
+
+        return AicrSessionConfig(
+            sessionId = sessionId,
+            displayBackend = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC,
+            dacLayerDir = dacLayerDir?.absolutePath,
+            width = request.envOverrides["AICL_DAC_WIDTH"]?.toIntOrNull() ?: DEFAULT_WIDTH,
+            height = request.envOverrides["AICL_DAC_HEIGHT"]?.toIntOrNull() ?: DEFAULT_HEIGHT,
+            displaySocketPath = displaySock,
+            inputSocketPath = inputSock,
+            fullscreen = true,
+            wineRuntimeDir = wineDir.absolutePath,
+            winePrefixDir = prefixDir.absolutePath,
+            gameRootDir = request.gameRootDir.absolutePath,
+            executablePath = request.executableFile.absolutePath,
+            dxvkDir = dxvkDir?.absolutePath,
+            translator = AicrSessionConfig.TRANSLATOR_BOX64,
+            box64Dir = box64Dir?.absolutePath,
+            extraEnv = mergedEnv,
+            pidFilePath = pidFile
+        )
+    }
+
+    override suspend fun launch(request: RuntimeLaunchRequest): RuntimeLaunchResult {
+        val aicrBin = pathProvider.resolveAicrBinary()
+            ?: return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = "未检测到 libaicr.so，无法启动 Box64+Wine 会话",
+                errorCode = "AICR_MISSING"
+            )
+        val wineDir = wineDirResolver(pathProvider)
+            ?: return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = "未检测到可用的 Wine 运行时目录（deps/bionic_wine 或 deps/wine）",
+                errorCode = "WINE_RUNTIME_MISSING"
+            )
+
+        if (!running.compareAndSet(false, true)) {
+            return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = "Box64+Wine 会话正在运行中",
+                errorCode = "ALREADY_RUNNING"
+            )
+        }
+
+        val sessionId = "box64_${System.currentTimeMillis()}"
+        val sessionConfig = buildSessionConfig(request, sessionId)
+        val configFile = pathProvider.dacSessionConfigFile(sessionId)
+        val writtenConfig = runCatching { sessionConfig.writeToFile(configFile) }.onFailure { t ->
+            AppLogger.w(TAG, "Failed writing session config ${configFile.absolutePath}", t)
+            request.onLog("[BOX64][WARN] 写入会话配置失败: ${t.message}")
+        }.getOrNull()
+
+        val pidFile = sessionConfig.pidFilePath?.let(::File)
+        activePidFile.set(pidFile)
+
+        val initialDescriptor = RuntimeDisplayDescriptor(
+            kind = RuntimeDisplayDescriptor.KIND_BIONIC_DAC,
+            isActive = true,
+            winePrefixDir = File(sessionConfig.winePrefixDir),
+            inputSocketPath = sessionConfig.inputSocketPath,
+            sessionId = sessionId,
+            displaySocketPath = sessionConfig.displaySocketPath,
+            transport = RuntimeDisplayDescriptor.TRANSPORT_AHB_DAC
+        )
+        activeDisplay.set(initialDescriptor)
+        request.onDisplayStateChanged(initialDescriptor)
+        request.onLog("[BOX64] translator=box64 aicr=${aicrBin.name} wine=${wineDir.name} target=${request.executableFile.name}")
+
+        return try {
+            val result = aicrClient.launch(
+                configFile = writtenConfig,
+                sessionId = sessionId,
+                displaySocketPath = sessionConfig.displaySocketPath,
+                inputSocketPath = sessionConfig.inputSocketPath,
+                fullscreen = true,
+                runtimeDir = wineDir,
+                prefixDir = File(sessionConfig.winePrefixDir),
+                gameRootDir = request.gameRootDir,
+                executableFile = request.executableFile,
+                dxvkDir = sessionConfig.dxvkDir?.let(::File),
+                translator = AicrSessionConfig.TRANSLATOR_BOX64,
+                box64Dir = sessionConfig.box64Dir?.let(::File),
+                pidFile = pidFile,
+                extraEnv = sessionConfig.extraEnv,
+                onEvent = { ev ->
+                    if (ev.event == "display" && ev.success) {
+                        val dispSock = ev.data?.optString("displaySocket")?.takeIf { it.isNotBlank() }
+                            ?: sessionConfig.displaySocketPath
+                        val inSock = ev.data?.optString("inputSocketPath")?.takeIf { it.isNotBlank() }
+                            ?: sessionConfig.inputSocketPath
+                        val updated = initialDescriptor.copy(
+                            displaySocketPath = dispSock,
+                            inputSocketPath = inSock,
+                            isActive = true
+                        )
+                        activeDisplay.set(updated)
+                        request.onDisplayStateChanged(updated)
+                    }
+                },
+                onLog = request.onLog,
+                onProcessStarted = { proc -> activeProcess.set(proc) }
+            )
+
+            val lastResult = result.lastResultEvent
+            val ok = result.exitCode == 0 && (lastResult?.success != false)
+            RuntimeLaunchResult(
+                success = ok,
+                backendId = backendId,
+                message = if (ok) {
+                    "Box64+Wine 会话已结束 (exitCode=${result.exitCode})"
+                } else {
+                    lastResult?.errorMessage ?: "Box64+Wine 运行异常 (exitCode=${result.exitCode})"
+                },
+                exitCode = result.exitCode,
+                errorCode = if (ok) null else (lastResult?.errorCode ?: "LAUNCH_FAILED")
+            )
+        } finally {
+            running.set(false)
+            activeProcess.set(null)
+            activePidFile.set(null)
+            val closed = initialDescriptor.copy(isActive = false)
+            activeDisplay.set(closed)
+            request.onDisplayStateChanged(closed)
+        }
+    }
+
+    override fun stop(): Boolean {
+        var signaled = false
+        val pidFile = activePidFile.get()
+        if (pidFile != null && pidFile.isFile) {
+            runCatching {
+                runBlocking {
+                    aicrClient.stop(pidFile)
+                }
+            }.onSuccess { res ->
+                if (res.exitCode == 0) signaled = true
+            }.onFailure { t ->
+                AppLogger.w(TAG, "Failed stopping Box64 session via pidfile", t)
+            }
+        }
+        val proc = activeProcess.getAndSet(null)
+        if (proc != null) {
+            runCatching {
+                proc.destroy()
+                signaled = true
+            }.onFailure { t ->
+                AppLogger.w(TAG, "Failed destroying active aicr process", t)
+            }
+        }
+        running.set(false)
+        return signaled
+    }
+
+    companion object {
+        private const val TAG = "AICL_BOX64_BACKEND"
+        const val BACKEND_ID = "box64_wine"
+        const val BACKEND_PRIORITY = 120
+        const val DEFAULT_WIDTH = 1280
+        const val DEFAULT_HEIGHT = 720
+
+        val DEFAULT_BOX64_ENV: Map<String, String> = mapOf(
+            "AICR_TRANSLATOR" to AicrSessionConfig.TRANSLATOR_BOX64,
+            "BOX64_DYNAREC" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "1",
+            "BOX64_DYNAREC_SAFEFLAGS" to "1",
+            "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_LOG" to "0",
+            "BOX64_NOBANNER" to "1"
+        )
+    }
+}

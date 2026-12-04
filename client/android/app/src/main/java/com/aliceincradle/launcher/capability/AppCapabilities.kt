@@ -2,6 +2,8 @@ package com.aliceincradle.launcher.capability
 
 import android.content.Context
 import com.aliceincradle.launcher.R
+import com.aliceincradle.launcher.runtime.Box64WineRuntimeBackend
+import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +56,7 @@ object AppCapabilities {
         bootstrap.bootstrap(app, reg) { store.load() }
         registry = reg
         componentManager = CoreComponentManager(paths, reg)
+        GameRuntimeBackendRegistry.register(Box64WineRuntimeBackend(paths))
         _editionName.value = bootstrap.editionName
         initialized = true
     }

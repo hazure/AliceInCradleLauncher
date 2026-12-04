@@ -3,4 +3,8 @@
     <style name="Theme.AICL" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/ic_splash_background</item>
     </style>
+
+    <style name="Theme.AICL.GameDisplay" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>
