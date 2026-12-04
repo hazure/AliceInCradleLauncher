@@ -4,6 +4,7 @@ import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.logging.AppLogger
 import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Collections
@@ -342,7 +343,19 @@ class AicrClient(
         }
 
         val cmd = listOf(bin.absolutePath) + args
-        val proc = processFactory?.invoke(cmd, workDir) ?: envProcessFactory(cmd, workDir, extraEnv)
+        val proc = try {
+            processFactory?.invoke(cmd, workDir) ?: envProcessFactory(cmd, workDir, extraEnv)
+        } catch (e: IOException) {
+            val msg = "启动原生引擎失败 (${bin.name}): ${e.message ?: "IOException"}"
+            AppLogger.w(TAG, msg, e, "binary" to bin.absolutePath)
+            onLog("[AICR][ERROR] $msg")
+            return@withContext AicrCommandResult(exitCode = 1, events = emptyList(), stderrLines = listOf(msg))
+        } catch (e: SecurityException) {
+            val msg = "无权限执行原生引擎 (${bin.name}): ${e.message ?: "SecurityException"}"
+            AppLogger.w(TAG, msg, e, "binary" to bin.absolutePath)
+            onLog("[AICR][ERROR] $msg")
+            return@withContext AicrCommandResult(exitCode = 1, events = emptyList(), stderrLines = listOf(msg))
+        }
         onProcessStarted(proc)
 
         val events = Collections.synchronizedList(mutableListOf<AicrNdjsonEvent>())
@@ -402,37 +415,50 @@ class AicrClient(
             }
         }
         val exitCode = try {
-            proc.waitFor()
-        } catch (ce: CancellationException) {
-            runCatching {
-                proc.destroy()
-                proc.destroyForcibly()
-            }.onFailure { t ->
-                AppLogger.w(TAG, "Failed destroying cancelled aicr process", t)
+            try {
+                proc.waitFor()
+            } catch (ce: CancellationException) {
+                runCatching {
+                    proc.destroy()
+                    proc.destroyForcibly()
+                }.onFailure { t ->
+                    AppLogger.w(TAG, "Failed destroying cancelled aicr process", t)
+                }
+                throw ce
+            } catch (ie: InterruptedException) {
+                runCatching {
+                    proc.destroy()
+                    proc.destroyForcibly()
+                }.onFailure { t ->
+                    AppLogger.w(TAG, "Failed destroying interrupted aicr process", t)
+                }
+                Thread.currentThread().interrupt()
+                throw CancellationException("aicr process wait interrupted", ie)
+            } finally {
+                cancelHandle?.dispose()
             }
-            throw ce
-        } catch (ie: InterruptedException) {
-            runCatching {
-                proc.destroy()
-                proc.destroyForcibly()
-            }.onFailure { t ->
-                AppLogger.w(TAG, "Failed destroying interrupted aicr process", t)
-            }
-            Thread.currentThread().interrupt()
-            throw CancellationException("aicr process wait interrupted", ie)
         } finally {
-            cancelHandle?.dispose()
-        }
-
-        try {
-            stdoutThread.join(JOIN_TIMEOUT_MS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        try {
-            stderrThread.join(JOIN_TIMEOUT_MS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            try {
+                stdoutThread.join(JOIN_TIMEOUT_MS)
+            } catch (ie: InterruptedException) {
+                AppLogger.w(TAG, "Interrupted joining aicr stdout thread", ie)
+                Thread.currentThread().interrupt()
+            }
+            try {
+                stderrThread.join(JOIN_TIMEOUT_MS)
+            } catch (ie: InterruptedException) {
+                AppLogger.w(TAG, "Interrupted joining aicr stderr thread", ie)
+                Thread.currentThread().interrupt()
+            }
+            runCatching { proc.outputStream.close() }.onFailure { t ->
+                AppLogger.w(TAG, "Failed closing aicr stdin stream", t)
+            }
+            runCatching { proc.inputStream.close() }.onFailure { t ->
+                AppLogger.w(TAG, "Failed closing aicr stdout stream", t)
+            }
+            runCatching { proc.errorStream.close() }.onFailure { t ->
+                AppLogger.w(TAG, "Failed closing aicr stderr stream", t)
+            }
         }
 
         AicrCommandResult(

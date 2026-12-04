@@ -342,4 +342,66 @@ class ComponentRoomAndLayoutTest {
         assertEquals(ComponentLayerRole.VISUAL_HOST.wireKey, parsedWithLayers.layerBoundary?.visualHostRole)
         assertEquals("the412-v19-proton-11.0-3", parsedWithLayers.dependencies.single().version)
     }
+
+    @Test
+    fun failedMaterializationRollsBackEmptyRoomAndAicrClientCatchesProcessStartErrors() = runBlocking {
+        val filesDir = tempFolder.newFolder("rb_files")
+        val cacheDir = tempFolder.newFolder("rb_cache")
+        val paths = StoragePathProvider({ filesDir }, { cacheDir })
+        val roomMgr = ComponentRoomManager(paths)
+
+        // 1) Generator failure rolls back newly allocated room directory cleanly
+        val failGen = roomMgr.materializeIntoRoom(
+            componentId = "aicp",
+            displayName = "AICP",
+            generator = { _ -> Result.failure(java.io.IOException("Permission denied")) }
+        )
+        assertTrue(failGen is RoomLoadOutcome.RejectedMissingLayout)
+        assertFalse("Uncommitted empty room must be rolled back", File(paths.roomsRoot, "aicp").exists())
+        assertTrue("Clean scan must have no phantom rejected notices", roomMgr.scanAllRooms().rejectedNotices.isEmpty())
+
+        // 2) Invalid latest layout also rolls back uncommitted room directory
+        val invalidGen = roomMgr.materializeIntoRoom(
+            componentId = "aicp",
+            displayName = "AICP",
+            generator = { _ -> Result.success(validLayoutJson(version = "latest")) }
+        )
+        assertTrue(invalidGen is RoomLoadOutcome.RejectedInvalidLayout)
+        assertFalse(File(paths.roomsRoot, "aicp").exists())
+
+        // 3) pruneEmptySkeletonRooms cleans zero-file leftover room shells, but preserves rooms with real files
+        roomMgr.allocateRoom("aicp") // empty skeleton (config/ + state/ only, zero files)
+        val brokenRoom = roomMgr.allocateRoom("broken_comp")
+        File(brokenRoom.stateDir, "marker.txt").writeText("non-empty-room-without-layout")
+
+        val pruned = roomMgr.pruneEmptySkeletonRooms()
+        assertEquals(listOf("aicp"), pruned)
+        assertFalse(File(paths.roomsRoot, "aicp").exists())
+        assertTrue(File(paths.roomsRoot, "broken_comp").isDirectory)
+        val scan = roomMgr.scanAllRooms()
+        assertTrue(
+            "Non-empty room missing layout.json must still be strictly rejected",
+            scan.rejectedNotices.any { it.contains("broken_comp") && it.contains("layout.json") }
+        )
+
+        // 4) AicrClient gracefully catches IOException & SecurityException from process spawn
+        val fakeBin = tempFolder.newFile("libaicr.so").apply { writeText("elf") }
+        val ioClient = com.aliceincradle.launcher.runtime.AicrClient(
+            binaryProvider = { fakeBin },
+            ioDispatcher = Dispatchers.Unconfined,
+            processFactory = { _, _ -> throw java.io.IOException("error=13, Permission denied") }
+        )
+        val ioRes = ioClient.emitLayout(outFile = File(cacheDir, "out_layout.json"))
+        assertEquals(1, ioRes.exitCode)
+        assertTrue(ioRes.stderrLines.any { it.contains("Permission denied") })
+
+        val secClient = com.aliceincradle.launcher.runtime.AicrClient(
+            binaryProvider = { fakeBin },
+            ioDispatcher = Dispatchers.Unconfined,
+            processFactory = { _, _ -> throw SecurityException("exec blocked") }
+        )
+        val secRes = secClient.emitLayout(outFile = File(cacheDir, "out_layout2.json"))
+        assertEquals(1, secRes.exitCode)
+        assertTrue(secRes.stderrLines.any { it.contains("exec blocked") })
+    }
 }
