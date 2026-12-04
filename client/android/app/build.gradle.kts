@@ -11,9 +11,10 @@ android {
     defaultConfig {
         applicationId = "com.aliceincradle.launcher"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 59
-        versionName = "0.1.3p"
+        // Keep targetSdk at 28 so Android 10+ SELinux allows execve() of Bionic Wine/wineserver binaries unpacked in app filesDir.
+        targetSdk = 28
+        versionCode = 60
+        versionName = "0.1.3q"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
