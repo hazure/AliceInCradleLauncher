@@ -22,17 +22,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val viewModel = ViewModelProvider(this)[MainViewModel::class.java]
-        viewModel.loadDeviceInfo(applicationContext)
+        viewModel.attachContext(applicationContext)
         val agreementManager = AgreementManager(applicationContext)
 
         setContent {
             val hasAgreed by agreementManager.isAgreed.collectAsState(initial = agreementManager.isAgreedSync())
-            val uiState by viewModel.uiState.collectAsState()
-            val isDarkTheme = when (uiState.settingsPage.themeMode) {
-                "深色" -> true
-                "浅色" -> false
-                else -> isSystemInDarkTheme()
-            }
+            val isDarkTheme = isSystemInDarkTheme()
             MaterialTheme(
                 colorScheme = if (isDarkTheme) darkColorScheme() else lightColorScheme()
             ) {

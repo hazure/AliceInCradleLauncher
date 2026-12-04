@@ -1,24 +1,25 @@
 package com.aliceincradle.launcher
 
-import com.aliceincradle.launcher.logging.AppLogger
-
 import android.app.Application
-import android.util.Log
+import android.os.Build
 import com.aliceincradle.launcher.brand.BrandAssets
 import com.aliceincradle.launcher.capability.AppCapabilities
 import com.aliceincradle.launcher.capability.EditionBootstrapFactory
+import com.aliceincradle.launcher.display.GameCrashLogStore
+import com.aliceincradle.launcher.logging.AppLogger
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.nio.charset.StandardCharsets
 
 class AiclApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        com.aliceincradle.launcher.logging.AppLogger.init(this)
-        com.aliceincradle.launcher.logging.CrashCaptureHandler.install(this)
-        installCrashSummaryHandler()
         BrandAssets.initialize(filesDir)
+        val processName = resolveCurrentProcessName()
+        if (isIsolatedGameProcess(processName)) {
+            GameCrashLogStore.installUncaughtHandler(cacheDir, processName ?: GAME_PROCESS_SUFFIX)
+            AppLogger.i(TAG, "Skipping main capability bootstrap in isolated game process ($processName)")
+            return
+        }
         initCapabilities()
     }
 
@@ -27,36 +28,31 @@ class AiclApplication : Application() {
             AppCapabilities.initialize(this, EditionBootstrapFactory.create())
             AppCapabilities.componentManager?.requestRestore()
         } catch (t: Exception) {
-            AppLogger.e("AICL_CAPABILITY", "Capability bootstrap failed; falling back to relay-only", t)
+            AppLogger.e(TAG, "Capability bootstrap failed; falling back to relay-only", t)
         }
     }
 
-    private fun installCrashSummaryHandler() {
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                val diagDir = File(applicationContext.filesDir, "diagnostics")
-                if (!diagDir.exists()) {
-                    diagDir.mkdirs()
-                }
-                val timestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
-                val topFrames = throwable.stackTrace.take(15).joinToString("\n") { "  at $it" }
-                val causeLine = throwable.cause?.let { c ->
-                    "Cause: ${c.javaClass.name}: ${c.message.orEmpty()}"
-                } ?: "Cause: none"
-                val summary = buildString {
-                    appendLine("Timestamp: $timestamp")
-                    appendLine("Thread: ${thread.name}")
-                    appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
-                    appendLine(causeLine)
-                    appendLine("StackTrace (top 15):")
-                    appendLine(topFrames)
-                }
-                File(diagDir, "last_crash_summary.txt").writeText(summary, Charsets.UTF_8)
-            } catch (t: Throwable) {
-                AppLogger.e("AICL_CRASH", "Failed to persist crash summary", t)
-            }
-            previousHandler?.uncaughtException(thread, throwable)
+    private fun resolveCurrentProcessName(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val apiName = getProcessName()
+            if (!apiName.isNullOrBlank()) return apiName
         }
+        return try {
+            File("/proc/self/cmdline")
+                .takeIf { it.isFile && it.canRead() }
+                ?.readText(StandardCharsets.UTF_8)
+                ?.trim('\u0000', ' ', '\n', '\r')
+        } catch (t: Throwable) {
+            AppLogger.w(TAG, "Failed reading /proc/self/cmdline", t)
+            null
+        }
+    }
+
+    companion object {
+        private const val TAG = "AICL_CAPABILITY"
+        private const val GAME_PROCESS_SUFFIX = ":game"
+
+        internal fun isIsolatedGameProcess(processName: String?): Boolean =
+            processName?.trim()?.endsWith(GAME_PROCESS_SUFFIX) == true
     }
 }

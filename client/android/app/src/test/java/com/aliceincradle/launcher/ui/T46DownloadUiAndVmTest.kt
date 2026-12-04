@@ -14,7 +14,6 @@ import com.aliceincradle.launcher.data.DownloadCatalogItem
 import com.aliceincradle.launcher.data.DownloadContentStatus
 import com.aliceincradle.launcher.data.DownloadQueueManager
 import com.aliceincradle.launcher.data.DownloadRequest
-import com.aliceincradle.launcher.data.RealFileSystemRepository
 import com.aliceincradle.launcher.data.RemoteCatalogFetcher
 import com.aliceincradle.launcher.runtime.PostInstallVerifier
 import java.io.File
@@ -136,7 +135,6 @@ class T46DownloadUiAndVmTest {
         )
         val vm = MainViewModel(
             ioDispatcher = Dispatchers.Unconfined,
-            fileRepository = RealFileSystemRepository(),
             catalogFetcher = fetcher,
             downloadQueueManagerOverride = queueManager,
             autoFetchCatalog = false,

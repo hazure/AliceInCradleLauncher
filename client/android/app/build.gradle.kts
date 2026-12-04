@@ -12,8 +12,8 @@ android {
         applicationId = "com.aliceincradle.launcher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 43
-        versionName = "0.1.2s"
+        versionCode = 49
+        versionName = "0.1.3f"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -94,6 +94,7 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.2.1")
     implementation("androidx.compose.material:material-icons-extended:1.6.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("com.sorrowblue.sevenzipjbinding:7-Zip-JBinding-4Android:16.02-2.4")
     debugImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:133.0.20241209150345")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")

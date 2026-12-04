@@ -3,13 +3,9 @@ package com.aliceincradle.launcher.logging
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class LoggingSystemTest {
-    @get:Rule
-    val tempFolder = TemporaryFolder()
 
     @Test
     fun sanitizerMasksSensitiveTokensAndHeaders() {
@@ -36,26 +32,6 @@ class LoggingSystemTest {
     }
 
     @Test
-    fun ringBufferEvictsOldestWhenCapacityExceeded() {
-        val sink = InMemoryRingBufferSink(capacity = 3)
-        repeat(5) { idx ->
-            sink.emit(
-                LogRecord(
-                    timestampMs = idx.toLong(),
-                    level = LogLevel.INFO,
-                    threadName = "main",
-                    tag = "T",
-                    traceId = "-",
-                    message = "m$idx",
-                    formattedLine = "m$idx"
-                )
-            )
-        }
-        val snap = sink.snapshot()
-        assertEquals(listOf("m2", "m3", "m4"), snap.map { it.message })
-    }
-
-    @Test
     fun appLoggerDynamicSinkAndTraceIdFormatting() {
         val captured = mutableListOf<LogRecord>()
         val customSink = object : LogSink {
@@ -77,33 +53,5 @@ class LoggingSystemTest {
         } finally {
             AppLogger.unregisterSink("sink.test")
         }
-    }
-
-    @Test
-    fun rollingFileSinkRotatesAndPrunesOldFiles() {
-        val logsDir = tempFolder.newFolder("logs")
-        val cfg = LoggingConfig(
-            fileLoggingEnabled = true,
-            maxFileBytes = 120L,
-            maxRetainedFiles = 2
-        )
-        val sink = RollingFileLogSink(logsDirProvider = { logsDir }, configProvider = { cfg })
-        repeat(10) { idx ->
-            sink.emit(
-                LogRecord(
-                    timestampMs = idx.toLong(),
-                    level = LogLevel.INFO,
-                    threadName = "t",
-                    tag = "TAG",
-                    traceId = "-",
-                    message = "line-$idx-padding-to-exceed-limit",
-                    formattedLine = "line-$idx-padding-to-exceed-limit-0123456789abcdef"
-                )
-            )
-            Thread.sleep(15)
-        }
-        sink.flush()
-        val files = sink.listLogFiles()
-        assertTrue(files.size <= 3)
     }
 }

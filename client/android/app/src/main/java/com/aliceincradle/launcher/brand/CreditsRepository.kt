@@ -12,7 +12,7 @@ import org.json.JSONObject
 data class CreditEntry(val name: String, val url: String?)
 data class CreditSection(val title: String, val entries: List<CreditEntry>)
 
-/** Structured, data-driven contributor credits; contributors can be added without touching UI code. */
+/** Structured, data-driven contributor credits loaded from override file or bundled raw resource. */
 object CreditsRepository {
     private const val TAG = "CreditsRepository"
     const val OVERRIDE_FILE_NAME = "credits.json"

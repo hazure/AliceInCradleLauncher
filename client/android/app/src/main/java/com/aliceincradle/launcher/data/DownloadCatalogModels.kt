@@ -164,6 +164,23 @@ data class DownloadFilterState(
     val selectedOriginTypeEnum: CatalogOriginType? = null
 )
 
+data class ManualShortCodeState(
+    val isDialogOpen: Boolean = false,
+    val shortCodeDraft: String = "",
+    val fileNameDraft: String = "AliceInCradle Win ver030i.7z",
+    val versionDraft: String = "0.30i",
+    val error: String? = null
+)
+
+data class UninstallDialogState(
+    val targetItem: DownloadCatalogItem? = null,
+    val deleteArchive: Boolean = false,
+    val isProcessing: Boolean = false,
+    val error: String? = null
+) {
+    val isDialogOpen: Boolean get() = targetItem != null
+}
+
 data class DownloadPageState(
     val filter: DownloadFilterState = DownloadFilterState(),
     val statsText: String = "正在拉取远端资源列表...",
@@ -172,13 +189,27 @@ data class DownloadPageState(
     val selectedDetailItem: DownloadCatalogItem? = null,
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
-    val pendingCaptureItemId: String? = null
+    val pendingCaptureItemId: String? = null,
+    val manualShortCode: ManualShortCodeState = ManualShortCodeState(),
+    val uninstallDialog: UninstallDialogState = UninstallDialogState()
 ) {
     val activeDownloadCount: Int
         get() = allItems.count {
             it.status == DownloadContentStatus.QUEUED ||
                 it.status == DownloadContentStatus.DOWNLOADING
         }
+}
+
+fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(Locale.US, "%.1f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        else -> String.format(Locale.US, "%.1f KB", bytes / kb)
+    }
 }
 
 object DownloadCatalogFilter {

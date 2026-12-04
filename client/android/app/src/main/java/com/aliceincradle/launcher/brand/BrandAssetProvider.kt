@@ -17,19 +17,20 @@ data class BrandAssetPack(
     val displayName: String,
     @DrawableRes val logoRes: Int,
     @DrawableRes val placeholderRes: Int,
-    /** Variant drawn on white backgrounds; falls back to [logoRes] when the pack has none. */
     @DrawableRes val logoLightRes: Int = logoRes,
-    /** Single source of truth for status-bar notification small icons (downloads / foreground service). */
-    @DrawableRes val notificationIconRes: Int
+    @DrawableRes val notificationIconRes: Int,
+    @DrawableRes val bannerRes: Int = logoRes,
+    @DrawableRes val bannerLightRes: Int = bannerRes
 )
 
 /**
  * Soft-coded brand asset source. Packs can join ([registerPack]) or leave ([unregisterPack]) at
- * runtime; an optional external logo file overrides the pack image. Resolution never throws and
+ * runtime; optional external image files override the pack logo/banner. Resolution never throws and
  * always ends on the built-in vector placeholder.
  */
 class BrandAssetProvider(
     private val customLogoFileProvider: () -> File? = { null },
+    private val customBannerFileProvider: () -> File? = { null },
     private val resourceValidator: (Resources, Int) -> Boolean = ::defaultResourceExists
 ) {
     private val lock = Any()
@@ -46,7 +47,6 @@ class BrandAssetProvider(
         publish()
     }
 
-    /** Removes a pack; if it was active the provider degrades to the default / safe placeholder. */
     fun unregisterPack(id: String): Boolean {
         val removed = synchronized(lock) { packs.remove(id) != null }
         if (removed) publish()
@@ -63,6 +63,9 @@ class BrandAssetProvider(
         packs[_activePackId.value] ?: packs[DEFAULT_PACK_ID] ?: packs.values.firstOrNull()
     }
 
+    fun hasValidResource(resources: Resources, @DrawableRes res: Int): Boolean =
+        res != 0 && resourceValidator(resources, res)
+
     fun resolveLogoRes(resources: Resources, light: Boolean = false): Int {
         val active = activePack()
         val default = packs[DEFAULT_PACK_ID]
@@ -70,6 +73,29 @@ class BrandAssetProvider(
             arrayOf(active?.logoLightRes, default?.logoLightRes, active?.logoRes, default?.logoRes)
         } else {
             arrayOf(active?.logoRes, default?.logoRes)
+        }
+        return firstValid(resources, *candidates) ?: SAFE_PLACEHOLDER_RES
+    }
+
+    fun resolveBannerRes(resources: Resources, light: Boolean = false): Int {
+        val active = activePack()
+        val default = packs[DEFAULT_PACK_ID]
+        val candidates = if (light) {
+            arrayOf(
+                active?.bannerLightRes,
+                default?.bannerLightRes,
+                active?.bannerRes,
+                default?.bannerRes,
+                active?.logoLightRes,
+                default?.logoLightRes
+            )
+        } else {
+            arrayOf(
+                active?.bannerRes,
+                default?.bannerRes,
+                active?.logoRes,
+                default?.logoRes
+            )
         }
         return firstValid(resources, *candidates) ?: SAFE_PLACEHOLDER_RES
     }
@@ -82,20 +108,23 @@ class BrandAssetProvider(
         firstValid(resources, activePack()?.notificationIconRes, packs[DEFAULT_PACK_ID]?.notificationIconRes)
             ?: SAFE_PLACEHOLDER_RES
 
-    /** External override image, or null when absent / undecodable. */
-    fun loadCustomLogo(): Bitmap? {
+    fun loadCustomLogo(): Bitmap? = loadCustomBitmap(customLogoFileProvider, "custom logo")
+
+    fun loadCustomBanner(): Bitmap? = loadCustomBitmap(customBannerFileProvider, "custom banner")
+
+    private fun loadCustomBitmap(fileProvider: () -> File?, label: String): Bitmap? {
         return try {
-            val file = customLogoFileProvider()
+            val file = fileProvider()
             if (file == null || !file.isFile || !hasSupportedImageMagic(file)) null
             else BitmapFactory.decodeFile(file.absolutePath)
         } catch (e: IOException) {
-            SafeProbeIo.warn(TAG, "Failed reading custom logo", e)
+            SafeProbeIo.warn(TAG, "Failed reading $label", e)
             null
         } catch (e: SecurityException) {
-            SafeProbeIo.warn(TAG, "Permission denied reading custom logo", e)
+            SafeProbeIo.warn(TAG, "Permission denied reading $label", e)
             null
         } catch (e: RuntimeException) {
-            SafeProbeIo.warn(TAG, "Custom logo decode failed", e)
+            SafeProbeIo.warn(TAG, "$label decode failed", e)
             null
         }
     }
@@ -116,7 +145,6 @@ class BrandAssetProvider(
     }
 
     private fun publish() {
-        // Re-emit so collectors recompute resolution after pack registry changes.
         val current = _activePackId.value
         _activePackId.value = ""
         _activePackId.value = current
@@ -133,6 +161,7 @@ class BrandAssetProvider(
         private const val TAG = "BrandAssetProvider"
         const val DEFAULT_PACK_ID = "aicl.default"
         const val CUSTOM_LOGO_FILE_NAME = "logo_override.png"
+        const val CUSTOM_BANNER_FILE_NAME = "banner_override.png"
         const val BRAND_DIR = "brand"
         @DrawableRes
         val SAFE_PLACEHOLDER_RES: Int = R.drawable.ic_brand_placeholder
@@ -152,14 +181,17 @@ class BrandAssetProvider(
             logoRes = R.drawable.ic_brand_logo,
             placeholderRes = R.drawable.ic_brand_logo,
             logoLightRes = R.drawable.ic_brand_logo_light,
-            notificationIconRes = R.drawable.ic_stat_aicl
+            notificationIconRes = R.drawable.ic_stat_aicl,
+            bannerRes = R.drawable.ic_aicl_banner,
+            bannerLightRes = R.drawable.ic_aicl_banner
         )
 
         fun customLogoFile(filesDir: File): File = File(File(filesDir, BRAND_DIR), CUSTOM_LOGO_FILE_NAME)
+
+        fun customBannerFile(filesDir: File): File = File(File(filesDir, BRAND_DIR), CUSTOM_BANNER_FILE_NAME)
     }
 }
 
-/** Process-wide provider; initialised with the sandbox files dir for external overrides. */
 object BrandAssets {
     @Volatile
     var provider: BrandAssetProvider = BrandAssetProvider()
@@ -167,6 +199,9 @@ object BrandAssets {
 
     @Synchronized
     fun initialize(filesDir: File) {
-        provider = BrandAssetProvider(customLogoFileProvider = { BrandAssetProvider.customLogoFile(filesDir) })
+        provider = BrandAssetProvider(
+            customLogoFileProvider = { BrandAssetProvider.customLogoFile(filesDir) },
+            customBannerFileProvider = { BrandAssetProvider.customBannerFile(filesDir) }
+        )
     }
 }
