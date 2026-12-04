@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-04T18:00:01Z",
+  "updatedAt": "2026-12-04T18:52:22Z",
   "items": [
     {
       "id": "aic-win-latest",
@@ -36,11 +36,11 @@
       "license": "MIT / LGPL-2.1",
       "author": "hazure",
       "releaseDate": "2026-12-04",
-      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-7222670",
-      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-7222670/aicp-bundle-v0.1.0i-arm64.tar.gz",
+      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-cd05425",
+      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-cd05425/aicp-bundle-v0.1.0i-arm64.tar.gz",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 195591464,
-      "sha256": "90bfbd871c4230224e41a78ef3db963de70f51dece2687834b5f702943e9d9c0",
+      "sizeBytes": 195968516,
+      "sha256": "021851942b07aa31db6b77abaf9972117dca6a9384da0137c1685418c9f5f057",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "tags": [
@@ -65,11 +65,11 @@
       "description": "AICP 不可视化运行时一体化组件包（含自描述 layout.json 与 64 位 SHA-256 校验契约）",
       "category": "AICP",
       "author": "hazure",
-      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-7222670/aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-7222670",
+      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-cd05425/aicp-bundle-v0.1.0i-arm64.tar.gz",
+      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-cd05425",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 195591464,
-      "sha256": "90bfbd871c4230224e41a78ef3db963de70f51dece2687834b5f702943e9d9c0",
+      "sizeBytes": 195968516,
+      "sha256": "021851942b07aa31db6b77abaf9972117dca6a9384da0137c1685418c9f5f057",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "enabled": true
