@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +62,7 @@ import java.util.Locale
 
 data class HomeStatusUiState(
     val roomScan: RoomScanSummary = RoomScanSummary(),
+    val componentDiskReadiness: Map<String, Boolean> = emptyMap(),
     val activeGameTitle: String? = null,
     val activeGameDirName: String? = null,
     val hasPlayableGame: Boolean = false,
@@ -416,10 +418,21 @@ private fun DeclaredComponentStatusCard(
                 value = "${ComponentLayerRole.fromRaw(layout.componentRole).label} · 界面/触控由 AICL 承担"
             )
             layout.home.statusFields.forEach { field ->
+                val ready = homeState.componentDiskReadiness[field.key]
+                val displayValue = when (ready) {
+                    true -> "${field.value} · 已就绪"
+                    false -> "${field.value} · 未落盘"
+                    null -> field.value
+                }
                 StatusKeyValueRow(
                     icon = resolveNativeMaterialIcon(field.icon),
                     label = field.label,
-                    value = field.value
+                    value = displayValue,
+                    valueColor = if (ready == false) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
             StatusKeyValueRow(
@@ -427,7 +440,8 @@ private fun DeclaredComponentStatusCard(
                 label = "目标游戏",
                 value = homeState.activeGameDirName ?: "待前往下载页安装游戏"
             )
-            if (!homeState.hasPlayableGame) {
+            val missingDiskComponents = homeState.componentDiskReadiness.values.any { !it }
+            if (!homeState.hasPlayableGame || missingDiskComponents) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -458,7 +472,8 @@ private fun DeclaredComponentStatusCard(
 private fun StatusKeyValueRow(
     icon: ImageVector,
     label: String,
-    value: String
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -483,6 +498,7 @@ private fun StatusKeyValueRow(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
+            color = valueColor,
             textAlign = TextAlign.End,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

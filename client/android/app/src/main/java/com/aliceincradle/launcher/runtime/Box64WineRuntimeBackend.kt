@@ -20,6 +20,9 @@ class Box64WineRuntimeBackend(
     private val roomManager: ComponentRoomManager = ComponentRoomManager(pathProvider),
     private val settingsProvider: () -> AiclSettingsSnapshot? = { null },
     private val wineDirResolver: (StoragePathProvider) -> File? = { paths ->
+        if (!File(paths.bionicWineDir, "bin/wine").isFile && !File(paths.depsWineDir, "bin/wine").isFile) {
+            CatalogInstallRouter.migrateLegacyWineFromModsIfNeeded(paths)
+        }
         when {
             File(paths.bionicWineDir, "bin/wine").isFile -> paths.bionicWineDir
             File(paths.depsWineDir, "bin/wine").isFile -> paths.depsWineDir
