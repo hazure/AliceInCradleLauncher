@@ -3,8 +3,15 @@ package com.aliceincradle.launcher.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,27 +39,33 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Update
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -74,7 +87,12 @@ import com.aliceincradle.launcher.R
 import com.aliceincradle.launcher.brand.CreditSection
 import com.aliceincradle.launcher.brand.CreditsRepository
 import com.aliceincradle.launcher.capability.AppCapabilities
+import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
+import com.aliceincradle.launcher.capability.LayoutSettingItem
+import com.aliceincradle.launcher.capability.RoomScanSummary
 import com.aliceincradle.launcher.data.AboutPageState
+import com.aliceincradle.launcher.data.AiclSettingsSnapshot
+import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.data.AppVersionComparator
 import com.aliceincradle.launcher.data.RepositoryInfoConfig
 import com.aliceincradle.launcher.data.UpdateChannelConfig
@@ -140,7 +158,7 @@ internal fun resolveAppVersionMetadata(context: Context): AppVersionMetadata {
     val rawVersion = pkgInfo?.versionName?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
     val code = if (pkgInfo == null) {
         0L
-    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
         pkgInfo.longVersionCode
     } else {
         @Suppress("DEPRECATION")
@@ -153,14 +171,18 @@ internal fun resolveAppVersionMetadata(context: Context): AppVersionMetadata {
     )
 }
 
-internal fun openExternalUrl(context: Context, url: String) {
+internal fun openExternalUrl(
+    context: Context,
+    url: String,
+    onFeedback: ((String) -> Unit)? = null
+) {
     val clean = url.trim()
     if (!clean.startsWith("http://") && !clean.startsWith("https://")) return
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
     }.onFailure { err ->
         AppLogger.w("AICL_ABOUT", "Failed opening external URL", err, "url" to clean)
-        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
+        onFeedback?.invoke("未找到可用浏览器")
     }
 }
 
@@ -168,30 +190,67 @@ internal fun openExternalUrl(context: Context, url: String) {
 internal fun MoreScreen(
     destination: MoreDestination,
     aboutState: AboutPageState = AboutPageState(),
+    settings: AiclSettingsSnapshot = AiclSettingsSnapshot(),
+    roomScan: RoomScanSummary = RoomScanSummary(),
     onNavigate: (MoreDestination) -> Unit,
     onBack: () -> Unit,
+    onSelectThemeMode: (AiclThemeMode) -> Unit = {},
+    onToggleSmoothAnimations: (Boolean) -> Unit = {},
+    onTogglePredictiveBack: (Boolean) -> Unit = {},
+    onToggleVerifyHashes: (Boolean) -> Unit = {},
+    onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
+    onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
+    onComponentAction: (String) -> Unit = {},
     onSelectUpdateChannel: (String) -> Unit = {},
     onCheckUpdate: (String, Long) -> Unit = { _, _ -> },
+    onShowSnackbar: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     menuItems: List<MoreMenuItem> = defaultMoreMenuItems()
 ) {
-    when (destination) {
-        MoreDestination.MENU -> MoreRootMenuScreen(
-            menuItems = menuItems,
-            onItemClick = onNavigate,
-            modifier = modifier
-        )
-        MoreDestination.SETTINGS -> MoreSettingsSubScreen(
-            onBack = onBack,
-            modifier = modifier
-        )
-        MoreDestination.ABOUT -> MoreAboutSubScreen(
-            aboutState = aboutState,
-            onSelectUpdateChannel = onSelectUpdateChannel,
-            onCheckUpdate = onCheckUpdate,
-            onBack = onBack,
-            modifier = modifier
-        )
+    AnimatedContent(
+        targetState = destination,
+        transitionSpec = {
+            if (!settings.smoothAnimationsEnabled) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else if (targetState == MoreDestination.MENU) {
+                (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { -it / 6 }) togetherWith
+                    (fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { it / 6 })
+            } else {
+                (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 6 }) togetherWith
+                    (fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { -it / 6 })
+            }
+        },
+        modifier = modifier,
+        label = "more_subpage_transition"
+    ) { dest ->
+        when (dest) {
+            MoreDestination.MENU -> MoreRootMenuScreen(
+                menuItems = menuItems,
+                onItemClick = onNavigate,
+                modifier = Modifier.fillMaxSize()
+            )
+            MoreDestination.SETTINGS -> MoreSettingsSubScreen(
+                settings = settings,
+                roomScan = roomScan,
+                onSelectThemeMode = onSelectThemeMode,
+                onToggleSmoothAnimations = onToggleSmoothAnimations,
+                onTogglePredictiveBack = onTogglePredictiveBack,
+                onToggleVerifyHashes = onToggleVerifyHashes,
+                onSetDeclaredToggle = onSetDeclaredToggle,
+                onSetDeclaredValue = onSetDeclaredValue,
+                onComponentAction = onComponentAction,
+                onBack = onBack,
+                modifier = Modifier.fillMaxSize()
+            )
+            MoreDestination.ABOUT -> MoreAboutSubScreen(
+                aboutState = aboutState,
+                onSelectUpdateChannel = onSelectUpdateChannel,
+                onCheckUpdate = onCheckUpdate,
+                onShowSnackbar = onShowSnackbar,
+                onBack = onBack,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -350,8 +409,18 @@ private fun MoreSubPageScaffold(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MoreSettingsSubScreen(
+    settings: AiclSettingsSnapshot = AiclSettingsSnapshot(),
+    roomScan: RoomScanSummary = RoomScanSummary(),
+    onSelectThemeMode: (AiclThemeMode) -> Unit = {},
+    onToggleSmoothAnimations: (Boolean) -> Unit = {},
+    onTogglePredictiveBack: (Boolean) -> Unit = {},
+    onToggleVerifyHashes: (Boolean) -> Unit = {},
+    onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
+    onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
+    onComponentAction: (String) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -360,12 +429,348 @@ internal fun MoreSettingsSubScreen(
         onBack = onBack,
         modifier = modifier
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .testTag("settings_empty_container")
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("settings_subpage_container"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 1. AICL Preferences (Theme, Smooth Animations, Predictive Back, Hash Verification)
+            ElevatedCard(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_aicl_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Palette,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "AICL 界面与交互配置",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AiclThemeMode.entries.forEach { mode ->
+                            val selected = settings.themeMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label, maxLines = 1) },
+                                modifier = Modifier.testTag("settings_theme_${mode.key}")
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    SettingSwitchRow(
+                        icon = Icons.Outlined.Animation,
+                        title = "平滑过渡动画",
+                        subtitle = "控制页面切换、主页状态仪表与操作栏动画过渡",
+                        checked = settings.smoothAnimationsEnabled,
+                        tag = "settings_switch_smooth_animations",
+                        onCheckedChange = onToggleSmoothAnimations
+                    )
+                    SettingSwitchRow(
+                        icon = Icons.Outlined.Gesture,
+                        title = "预测性返回手势",
+                        subtitle = "滑动返回时启用交互式缩放预览手势反馈",
+                        checked = settings.predictiveBackEnabled,
+                        tag = "settings_switch_predictive_back",
+                        onCheckedChange = onTogglePredictiveBack
+                    )
+                    SettingSwitchRow(
+                        icon = Icons.Outlined.VerifiedUser,
+                        title = "启动前主动校验组件哈希",
+                        subtitle = "每次启动核验已分配组件房间摘要，不匹配时阻止启动",
+                        checked = settings.verifyHashesOnLaunch,
+                        tag = "settings_switch_verify_hashes",
+                        onCheckedChange = onToggleVerifyHashes
+                    )
+                }
+            }
+
+            // 2. Dynamic Component Rooms & Self-Describing Settings
+            if (roomScan.loadedLayouts.isEmpty()) {
+                OutlinedCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_no_component_layout_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Extension,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "未安装具名自描述组件",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "组件运行开关由组件自带的 layout.json 声明驱动。请前往「下载」页安装具名版本 AICP 组件后自动载入配置。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = { onComponentAction("navigate_download") },
+                            modifier = Modifier.testTag("settings_go_download_icon")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "前往下载页"
+                            )
+                        }
+                    }
+                }
+            } else {
+                roomScan.loadedLayouts.forEach { layout ->
+                    DeclaredComponentSettingsSection(
+                        layout = layout,
+                        settings = settings,
+                        onSetDeclaredToggle = onSetDeclaredToggle,
+                        onSetDeclaredValue = onSetDeclaredValue,
+                        onComponentAction = onComponentAction
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    tag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DeclaredComponentSettingsSection(
+    layout: ComponentLayoutDescriptor,
+    settings: AiclSettingsSnapshot,
+    onSetDeclaredToggle: (String, Boolean) -> Unit,
+    onSetDeclaredValue: (String, String) -> Unit,
+    onComponentAction: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_declared_layout_${layout.componentId}"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        layout.settings.groups.forEach { group ->
+            ElevatedCard(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_group_${group.id}")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = resolveNativeMaterialIcon(group.icon),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${group.title} (${layout.version})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    HorizontalDivider()
+                    group.items.forEach { item ->
+                        DeclaredSettingItemRow(
+                            item = item,
+                            settings = settings,
+                            onSetDeclaredToggle = onSetDeclaredToggle,
+                            onSetDeclaredValue = onSetDeclaredValue,
+                            onComponentAction = onComponentAction
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DeclaredSettingItemRow(
+    item: LayoutSettingItem,
+    settings: AiclSettingsSnapshot,
+    onSetDeclaredToggle: (String, Boolean) -> Unit,
+    onSetDeclaredValue: (String, String) -> Unit,
+    onComponentAction: (String) -> Unit
+) {
+    when (item.type) {
+        "toggle" -> {
+            SettingSwitchRow(
+                icon = resolveNativeMaterialIcon(item.icon),
+                title = item.title,
+                subtitle = item.description,
+                checked = settings.resolveBool(item),
+                tag = "settings_declared_toggle_${item.key}",
+                onCheckedChange = { onSetDeclaredToggle(item.key, it) }
+            )
+        }
+        "choice" -> {
+            val current = settings.resolveValue(item)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = resolveNativeMaterialIcon(item.icon),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (item.description.isNotBlank()) {
+                            Text(
+                                text = item.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item.options.forEach { opt ->
+                        FilterChip(
+                            selected = current.equals(opt, ignoreCase = true),
+                            onClick = { onSetDeclaredValue(item.key, opt) },
+                            label = { Text(opt, maxLines = 1) },
+                            modifier = Modifier.testTag("settings_declared_choice_${item.key}_$opt")
+                        )
+                    }
+                }
+            }
+        }
+        "action" -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = resolveNativeMaterialIcon(item.icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (item.description.isNotBlank()) {
+                        Text(
+                            text = item.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                FilledTonalIconButton(
+                    onClick = { onComponentAction(item.actionId.ifBlank { item.key }) },
+                    modifier = Modifier.testTag("settings_declared_action_${item.key}")
+                ) {
+                    Icon(
+                        imageVector = resolveNativeMaterialIcon(item.icon),
+                        contentDescription = item.title
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -374,6 +779,7 @@ internal fun MoreAboutSubScreen(
     aboutState: AboutPageState = AboutPageState(),
     onSelectUpdateChannel: (String) -> Unit = {},
     onCheckUpdate: (String, Long) -> Unit = { _, _ -> },
+    onShowSnackbar: (String) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -405,13 +811,14 @@ internal fun MoreAboutSubScreen(
                 onCheckUpdate = {
                     onCheckUpdate(versionMeta.versionName, versionMeta.versionCode)
                 },
-                onOpenUrl = { url -> openExternalUrl(context, url) }
+                onOpenUrl = { url -> openExternalUrl(context, url, onShowSnackbar) }
             )
 
             // 2. Official Repository Card
             AboutRepositoryCard(
                 repository = aboutState.config.repository,
-                onOpenUrl = { url -> openExternalUrl(context, url) }
+                onOpenUrl = { url -> openExternalUrl(context, url, onShowSnackbar) },
+                onShowSnackbar = onShowSnackbar
             )
 
             // 3. MIT Open-Source License & Disclaimer Card
@@ -420,7 +827,7 @@ internal fun MoreAboutSubScreen(
             // 4. Credits Card (strictly placed last, soft-coded with clickable links)
             AboutCreditsCard(
                 creditSections = creditSections,
-                onOpenUrl = { url -> openExternalUrl(context, url) }
+                onOpenUrl = { url -> openExternalUrl(context, url, onShowSnackbar) }
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -552,28 +959,32 @@ private fun AboutUpdateCard(
                 }
             }
 
-            Button(
-                onClick = onCheckUpdate,
-                enabled = !isChecking,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("about_check_update_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isChecking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("检查中...")
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Update,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("检查更新")
+                Text(
+                    text = if (isChecking) "正在检查..." else "检查更新",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                FilledTonalIconButton(
+                    onClick = onCheckUpdate,
+                    enabled = !isChecking,
+                    modifier = Modifier.testTag("about_check_update_button")
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Update,
+                            contentDescription = "检查更新"
+                        )
+                    }
                 }
             }
 
@@ -647,19 +1058,19 @@ private fun UpdateCheckStatusBanner(
                 }
                 val targetUrl = updateState.downloadUrl?.takeIf { it.isNotBlank() }
                     ?: activeChannel.fallbackPageUrl
-                FilledTonalButton(
-                    onClick = { onOpenUrl(targetUrl) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("about_update_download_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("前往下载")
+                    FilledTonalIconButton(
+                        onClick = { onOpenUrl(targetUrl) },
+                        modifier = Modifier.testTag("about_update_download_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = "前往下载"
+                        )
+                    }
                 }
             }
         }
@@ -712,12 +1123,11 @@ private fun UpdateCheckStatusBanner(
                 }
                 val infoUrl = updateState.downloadUrl?.takeIf { it.isNotBlank() }
                 if (infoUrl != null) {
-                    TextButton(
-                        onClick = { onOpenUrl(infoUrl) },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 28.dp)
-                    ) {
-                        Text("浏览器查看")
+                    IconButton(onClick = { onOpenUrl(infoUrl) }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = "浏览器查看"
+                        )
                     }
                 }
             }
@@ -757,9 +1167,9 @@ private fun UpdateCheckStatusBanner(
 @Composable
 private fun AboutRepositoryCard(
     repository: RepositoryInfoConfig,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
     ElevatedCard(
@@ -847,38 +1257,30 @@ private fun AboutRepositoryCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = { onOpenUrl(repository.repoUrl) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("about_repo_open_button")
+                    modifier = Modifier.testTag("about_repo_open_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                        contentDescription = "打开仓库"
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("打开仓库", maxLines = 1)
                 }
-                OutlinedButton(
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedIconButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(repository.repoUrl))
-                        Toast.makeText(context, "已复制仓库链接", Toast.LENGTH_SHORT).show()
+                        onShowSnackbar("已复制仓库链接")
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("about_repo_copy_button")
+                    modifier = Modifier.testTag("about_repo_copy_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                        contentDescription = "复制链接"
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("复制链接", maxLines = 1)
                 }
             }
         }

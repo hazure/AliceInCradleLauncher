@@ -38,6 +38,7 @@ class StoragePathProvider(
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
+    val roomsRoot: File get() = ensureReadableWritableDir(File(filesDirProvider(), ROOMS_DIR), "Rooms")
     val nativeLibraryDir: File? get() = nativeLibraryDirProvider()
     val depsDir: File get() = ensureReadableWritableDir(File(filesDirProvider(), DEPS_DIR), "Deps")
     val depsCacheDir: File get() = ensureReadableWritableDir(File(cacheDirProvider(), DEPS_CACHE_DIR), "DepsCache")
@@ -112,6 +113,26 @@ class StoragePathProvider(
     fun partFile(componentId: String): File = File(tempRoot, "$componentId.part")
     fun installedRoot(): File = File(componentsRoot, INSTALLED_DIR)
 
+    fun componentRoomDir(componentId: String): File {
+        val cleanId = sanitizePathSegment(componentId, "")
+        require(cleanId.isNotEmpty() && !componentId.contains("..") && !componentId.contains('/') && !componentId.contains('\\')) {
+            "非法组件房间标识: $componentId"
+        }
+        val rootCanonical = roomsRoot.canonicalFile
+        val candidate = File(rootCanonical, cleanId).canonicalFile
+        require(candidate.path.startsWith(rootCanonical.path + File.separator)) {
+            "组件房间越界: $componentId"
+        }
+        return ensureReadableWritableDir(candidate, "Rooms/$cleanId")
+    }
+
+    fun componentRoomLayoutFile(componentId: String): File = File(componentRoomDir(componentId), ROOM_LAYOUT_FILE)
+    fun componentRoomHashesFile(componentId: String): File = File(componentRoomDir(componentId), ROOM_HASHES_FILE)
+    fun componentRoomConfigDir(componentId: String): File =
+        ensureReadableWritableDir(File(componentRoomDir(componentId), "config"), "Rooms/$componentId/config")
+    fun componentRoomStateDir(componentId: String): File =
+        ensureReadableWritableDir(File(componentRoomDir(componentId), "state"), "Rooms/$componentId/state")
+
     fun gameInstallDir(
         version: String? = null,
         tags: List<String> = emptyList(),
@@ -157,7 +178,10 @@ class StoragePathProvider(
         const val PAYLOAD_NAME = "payload.bin"
         const val META_NAME = "meta.properties"
         const val DEFAULT_GAME_BASE_NAME = "AliceInCradle"
-        const val DEFAULT_FALLBACK_VERSION = "latest"
+        const val DEFAULT_FALLBACK_VERSION = "unversioned"
+        const val ROOMS_DIR = "rooms"
+        const val ROOM_LAYOUT_FILE = "layout.json"
+        const val ROOM_HASHES_FILE = "component_hashes.json"
         const val DEPS_DIR = "deps"
         const val DEPS_CACHE_DIR = "deps_cache"
         const val WINE_DIR = "wine"

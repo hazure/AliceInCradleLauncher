@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import com.aliceincradle.launcher.data.AgreementManager
+import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.ui.AgreementScreen
 import com.aliceincradle.launcher.ui.MainScreen
 import com.aliceincradle.launcher.ui.MainViewModel
@@ -27,7 +28,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val hasAgreed by agreementManager.isAgreed.collectAsState(initial = agreementManager.isAgreedSync())
-            val isDarkTheme = isSystemInDarkTheme()
+            val uiState by viewModel.uiState.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (uiState.settings.themeMode) {
+                AiclThemeMode.SYSTEM -> systemDark
+                AiclThemeMode.DARK -> true
+                AiclThemeMode.LIGHT -> false
+            }
             MaterialTheme(
                 colorScheme = if (isDarkTheme) darkColorScheme() else lightColorScheme()
             ) {

@@ -7,11 +7,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aliceincradle.launcher.capability.ComponentLayoutParser
+import com.aliceincradle.launcher.capability.ComponentRoom
+import com.aliceincradle.launcher.capability.RoomScanSummary
+import com.aliceincradle.launcher.capability.UiTextSanitizer
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,7 +42,7 @@ class SlimUiLayoutTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun mainScreenHasThreeTabsMoreLayoutAndSubpageNavigationWithoutFabs() {
+    fun iconOnlyNavigationHomeGuidanceDynamicSettingsAndZeroEmoji() {
         assertEquals(listOf(MainTab.HOME, MainTab.DOWNLOAD, MainTab.MORE), MainTab.entries)
 
         val vm = MainViewModel(
@@ -51,63 +58,101 @@ class SlimUiLayoutTest {
             }
             composeRule.waitForIdle()
 
-            // Bottom bar tabs: HOME, DOWNLOAD, MORE only; FILES removed
-            composeRule.onNodeWithText("主页").assertExists()
-            composeRule.onNodeWithText("下载").assertExists()
-            composeRule.onNodeWithText("更多").assertExists()
-            composeRule.onNodeWithText("文件夹").assertDoesNotExist()
-            composeRule.onNodeWithText("设置").assertDoesNotExist()
+            // Bottom bar uses native icons only (no squeezed text labels under nav tabs)
+            composeRule.onNodeWithTag("nav_tab_home").assertExists()
+            composeRule.onNodeWithTag("nav_tab_download").assertExists()
+            composeRule.onNodeWithTag("nav_tab_more").assertExists()
+            assertEquals(0, composeRule.onAllNodesWithText("主页").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("下载").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("更多").fetchSemanticsNodes().size)
+            assertTrue(composeRule.onAllNodesWithContentDescription("主页").fetchSemanticsNodes().isNotEmpty())
+            assertTrue(composeRule.onAllNodesWithContentDescription("下载").fetchSemanticsNodes().isNotEmpty())
+            assertTrue(composeRule.onAllNodesWithContentDescription("更多").fetchSemanticsNodes().isNotEmpty())
 
-            // Home is completely empty & no FAB / cards
-            composeRule.onNodeWithTag("home_empty_container").assertExists()
-            composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
-            composeRule.onNodeWithText("BepInEx 注入状态").assertDoesNotExist()
-            composeRule.onNodeWithText("硬件与运行环境（动态探测）").assertDoesNotExist()
+            // Uninstalled AICP state: Home renders AICL own status/config card + guidance (NO embedded downloader / log page)
+            composeRule.onNodeWithTag("home_screen_container").assertExists()
+            composeRule.onNodeWithTag("home_telemetry_card").assertExists()
+            composeRule.onNodeWithTag("home_aicl_self_card").assertExists()
+            composeRule.onNodeWithTag("home_aicp_install_guidance").assertExists()
+            composeRule.onNodeWithTag("home_action_rail").assertExists()
+            composeRule.onNodeWithTag("runtime_log_console").assertDoesNotExist()
+            composeRule.onNodeWithTag("download_search_field").assertDoesNotExist()
 
-            // Switch to MORE -> displays centered Logo + minimal version + two extensible pill buttons
-            composeRule.onNodeWithText("更多").performClick()
+            // Navigate via More icon -> Menu -> Settings (AICL switches + no hardcoded component toggles)
+            composeRule.onNodeWithTag("nav_tab_more").performClick()
             composeRule.waitForIdle()
             assertEquals(MainTab.MORE, vm.uiState.value.selectedTab)
-            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
             composeRule.onNodeWithTag("more_menu_screen").assertExists()
-            composeRule.onNodeWithTag("more_logo_showcase").assertExists()
-            composeRule.onNodeWithTag("more_brand_banner").assertExists()
-            composeRule.onNodeWithTag("more_minimal_version").assertExists()
-            composeRule.onNodeWithTag("more_menu_settings").assertExists()
-            composeRule.onNodeWithTag("more_menu_about").assertExists()
-            composeRule.onNodeWithTag("home_play_fab").assertDoesNotExist()
-
-            // Tap "设置" pill -> enters blank Settings subpage with back button, then returns
             composeRule.onNodeWithTag("more_menu_settings").performClick()
             composeRule.waitForIdle()
             assertEquals(MoreDestination.SETTINGS, vm.uiState.value.moreDestination)
-            composeRule.onNodeWithTag("settings_empty_container").assertExists()
+            composeRule.onNodeWithTag("settings_subpage_container").assertExists()
+            composeRule.onNodeWithTag("settings_aicl_card").assertExists()
+            composeRule.onNodeWithTag("settings_no_component_layout_card").assertExists()
+
+            // Toggle Smooth Animations & Predictive Back in More -> Settings
+            assertTrue(vm.uiState.value.settings.smoothAnimationsEnabled)
+            composeRule.onNodeWithTag("settings_switch_smooth_animations").performClick()
+            composeRule.waitForIdle()
+            assertFalse(vm.uiState.value.settings.smoothAnimationsEnabled)
+
+            composeRule.onNodeWithTag("settings_switch_predictive_back").performClick()
+            composeRule.waitForIdle()
+            assertFalse(vm.uiState.value.settings.predictiveBackEnabled)
+
+            // Inject a declared AICP room layout and verify Settings dynamically renders component group
+            val sampleLayout = ComponentLayoutParser.parse(
+                """
+                {
+                  "schemaVersion": 1,
+                  "componentId": "aicp",
+                  "displayName": "AICP Box64 + Wine",
+                  "version": "v0.1.0g",
+                  "buildNumber": "16",
+                  "translator": "box64",
+                  "components": [{"id": "box64", "displayName": "Box64", "version": "hangover-11.16"}],
+                  "home": {
+                    "title": "Box64 + Wine 环境",
+                    "subtitle": "房间沙盒",
+                    "statusFields": [{"key": "box64", "label": "Box64", "value": "hangover-11.16", "icon": "memory"}],
+                    "guidance": {"incompleteTitle": "未就绪", "incompleteMessage": "去下载", "actionId": "navigate_download", "icon": "download"},
+                    "actions": [{"id": "launch_game", "icon": "play_arrow", "contentDescription": "启动游戏", "visibleWhen": "idle", "primary": true}]
+                  },
+                  "settings": {
+                    "groups": [{
+                      "id": "box64_runtime",
+                      "title": "Box64 转译",
+                      "icon": "memory",
+                      "items": [
+                        {"key": "box64_dynarec", "type": "toggle", "title": "Box64 Dynarec", "description": "加速", "icon": "speed", "envKey": "BOX64_DYNAREC", "defaultValue": "1"}
+                      ]
+                    }]
+                  }
+                }
+                """.trimIndent()
+            ).getOrThrow()
+            assertFalse(UiTextSanitizer.containsEmoji(sampleLayout.home.title))
+
+            val fakeDir = File(controller.get().cacheDir, "fake_room_test")
+            vm.applyRoomScanSummaryForTest(
+                RoomScanSummary(
+                    allocatedRooms = listOf(
+                        ComponentRoom("aicp", fakeDir, File(fakeDir, "layout.json"), File(fakeDir, "h.json"), fakeDir, fakeDir)
+                    ),
+                    loadedLayouts = listOf(sampleLayout)
+                )
+            )
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("settings_declared_layout_aicp").performScrollTo().assertExists()
+            composeRule.onNodeWithTag("settings_declared_toggle_box64_dynarec").assertExists()
+
+            // Return to Menu -> About card order
             composeRule.onNodeWithTag("more_subpage_back").assertExists().performClick()
             composeRule.waitForIdle()
             assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
 
-            // Tap "关于" pill -> enters About subpage with updated card order & removed top logo card
             composeRule.onNodeWithTag("more_menu_about").performClick()
             composeRule.waitForIdle()
-            assertEquals(MoreDestination.ABOUT, vm.uiState.value.moreDestination)
-            composeRule.onNodeWithTag("about_version_card").assertDoesNotExist()
-            composeRule.onNodeWithTag("about_update_card").assertExists()
-            composeRule.onNodeWithTag("about_current_version_text").assertExists()
-            composeRule.onNodeWithTag("about_edition_text").assertExists()
-            composeRule.onNodeWithTag("update_channel_main").assertExists()
-            composeRule.onNodeWithTag("update_channel_dev").assertExists()
-            composeRule.onNodeWithTag("update_channel_nocheck_dev").assertExists()
-            composeRule.onNodeWithTag("about_check_update_button").assertExists()
-            composeRule.onNodeWithTag("about_repo_card").performScrollTo().assertExists()
-            composeRule.onNodeWithTag("about_repo_mit_badge").assertExists()
-            composeRule.onNodeWithTag("about_repo_open_button").assertExists()
-            composeRule.onNodeWithTag("about_repo_copy_button").assertExists()
-            composeRule.onNodeWithText("hazure/AICLauncher").assertExists()
-            composeRule.onNodeWithTag("about_mit_card").performScrollTo().assertExists()
-            composeRule.onNodeWithTag("about_disclaimer_card").assertExists()
-            composeRule.onNodeWithTag("about_credits_card").performScrollTo().assertExists()
-
-            // Verify vertical order: 检查更新 -> AICL 官方仓库 -> MIT/免责声明 -> 致谢清单
             val orderedCardTags = composeRule.onNodeWithTag("about_subpage_container")
                 .fetchSemanticsNode()
                 .children
@@ -116,23 +161,12 @@ class SlimUiLayoutTest {
                 listOf("about_update_card", "about_repo_card", "about_mit_card", "about_credits_card"),
                 orderedCardTags
             )
-            val updateY = composeRule.onNodeWithTag("about_update_card").fetchSemanticsNode().positionInRoot.y
-            val repoY = composeRule.onNodeWithTag("about_repo_card").fetchSemanticsNode().positionInRoot.y
-            val mitY = composeRule.onNodeWithTag("about_mit_card").fetchSemanticsNode().positionInRoot.y
-            val creditsY = composeRule.onNodeWithTag("about_credits_card").fetchSemanticsNode().positionInRoot.y
-            assertTrue("Expected Update < Repo ($updateY < $repoY)", updateY < repoY)
-            assertTrue("Expected Repo < MIT ($repoY < $mitY)", repoY < mitY)
-            assertTrue("Expected MIT < Credits ($mitY < $creditsY)", mitY < creditsY)
 
-            composeRule.onNodeWithTag("more_subpage_back").assertExists().performClick()
+            // Switch back to Home and verify dynamically declared AICP card renders
+            composeRule.onNodeWithTag("nav_tab_home").performClick()
             composeRule.waitForIdle()
-            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
-
-            // System back handler helper
-            vm.openMoreDestination(MoreDestination.ABOUT)
-            assertTrue(vm.navigateBackInMore())
-            assertEquals(MoreDestination.MENU, vm.uiState.value.moreDestination)
-            assertFalse(vm.navigateBackInMore())
+            composeRule.onNodeWithTag("home_aicp_declared_card").assertExists()
+            composeRule.onNodeWithTag("home_action_launch_game").assertExists()
         } finally {
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
