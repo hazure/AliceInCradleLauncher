@@ -657,6 +657,9 @@ class DownloadQueueManager(
 
             while (true) {
                 coroutineContext.ensureActive()
+                if (partFile.isFile && request.expectedBytes > 0L && partFile.length() >= request.expectedBytes) {
+                    partFile.delete()
+                }
                 val existingBytes = if (partFile.isFile) partFile.length() else 0L
                 val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -807,6 +810,12 @@ class DownloadQueueManager(
                 if (!expectedSha256.isNullOrBlank()) {
                     val actualSha = computeSha256(partFile)
                     if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
+                        runCatching {
+                            AppLogger.w(
+                                "AICL_PIPELINE",
+                                "CHECKSUM_MISMATCH expected=$expectedSha256 actual=$actualSha bytes=${partFile.length()} fp=$fp"
+                            )
+                        }
                         partFile.delete()
                         throw IOException("CHECKSUM_MISMATCH: 文件哈希校验失败")
                     }
