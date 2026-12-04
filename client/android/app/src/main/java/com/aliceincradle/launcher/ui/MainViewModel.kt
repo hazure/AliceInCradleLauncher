@@ -1,11 +1,9 @@
 package com.aliceincradle.launcher.ui
 
-import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.aliceincradle.launcher.bridge.DownloadCoordinator
@@ -52,6 +50,7 @@ import com.aliceincradle.launcher.logging.AppLogger
 import com.aliceincradle.launcher.runtime.Box64WineRuntimeBackend
 import com.aliceincradle.launcher.runtime.CatalogInstallRouter
 import com.aliceincradle.launcher.runtime.CatalogSourceRouter
+import com.aliceincradle.launcher.runtime.DiscoveredGameCandidate
 import com.aliceincradle.launcher.runtime.GameInstallScanner
 import com.aliceincradle.launcher.runtime.GameRuntimeBackendRegistry
 import com.aliceincradle.launcher.runtime.GameScanResult
@@ -135,7 +134,8 @@ data class MainUiState(
     val aboutPage: AboutPageState = AboutPageState(),
     val gameRuntime: GameRuntimeUiState = GameRuntimeUiState(),
     val snackbar: UiSnackbarEvent = UiSnackbarEvent(),
-    val popupDialog: UiPopupDialogState? = null
+    val popupDialog: UiPopupDialogState? = null,
+    val pendingGameChoices: List<DiscoveredGameCandidate> = emptyList()
 )
 
 class MainViewModel @JvmOverloads constructor(
@@ -170,6 +170,8 @@ class MainViewModel @JvmOverloads constructor(
     private var stopGameReceiver: BroadcastReceiver? = null
     @Volatile
     private var cachedSettingsManager: AiclSettingsManager? = settingsManagerOverride
+    @Volatile
+    private var pendingGameLaunchEnvOverrides: Map<String, String> = emptyMap()
 
     private val appUpdateChecker: AppUpdateChecker = updateCheckerOverride
         ?: AppUpdateChecker(ioDispatcher = ioDispatcher)
@@ -364,25 +366,50 @@ class MainViewModel @JvmOverloads constructor(
             } else {
                 scan.copy(rejectedNotices = combinedNotices)
             }
-            val instance = ctx?.let {
-                GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
+            val discoveredCandidates = ctx?.let { GameInstallScanner.discoverGameCandidates(it) }.orEmpty()
+            val instance = if (discoveredCandidates.size == 1 && ctx != null) {
+                val single = discoveredCandidates.first()
+                val existing = GameInstallScanner.loadActiveInstance(ctx)
+                val sameDir = existing != null && runCatching {
+                    File(existing.installDirPath).canonicalPath == single.installDir.canonicalPath
+                }.getOrDefault(existing.installDirPath == single.installDir.absolutePath)
+                if (sameDir && existing != null && File(single.installDir, existing.executableRelativePath).isFile) {
+                    existing
+                } else {
+                    InstalledGameInstance(
+                        itemId = existing?.itemId?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
+                        title = existing?.title?.takeIf { sameDir && it.isNotBlank() } ?: single.dirName,
+                        installDirPath = single.installDir.absolutePath,
+                        executableRelativePath = single.executableRelativePath,
+                        installedAtMs = existing?.installedAtMs?.takeIf { sameDir && it > 0L } ?: System.currentTimeMillis()
+                    ).also { GameInstallScanner.saveActiveInstance(ctx, it) }
+                }
+            } else {
+                ctx?.let {
+                    GameInstallScanner.loadActiveInstance(it) ?: GameInstallScanner.reconcileInstalledGame(it)
+                }
             }
-            val execExists = instance?.let { inst ->
+            val fallbackExecFound = instance?.let { inst ->
                 val dir = File(inst.installDirPath)
                 File(dir, inst.executableRelativePath).isFile ||
-                    File(dir, "stub.exe").isFile ||
-                    File(dir, "AliceInCradle.exe").isFile
+                    GameInstallScanner.findPreferredExecutable(dir) is GameScanResult.Found
             } ?: false
-            val telemetry = ctx?.let { probeSystemTelemetry(it) } ?: SystemTelemetrySnapshot()
+            val hasPlayableGame = discoveredCandidates.isNotEmpty() || fallbackExecFound
+            val displayGameDir = when {
+                discoveredCandidates.size >= 2 -> "已发现 ${discoveredCandidates.size} 个游戏目录"
+                discoveredCandidates.size == 1 -> discoveredCandidates.first().dirName
+                hasPlayableGame -> instance?.installDirPath?.let { File(it).name }
+                else -> null
+            }
 
             _uiState.update { state ->
                 state.copy(
                     homePage = HomeStatusUiState(
                         roomScan = effectiveScan,
-                        telemetry = telemetry,
-                        activeGameTitle = instance?.title,
-                        activeGameDirName = instance?.installDirPath?.let { File(it).name },
-                        hasPlayableGame = execExists
+                        activeGameTitle = instance?.title ?: discoveredCandidates.firstOrNull()?.dirName,
+                        activeGameDirName = displayGameDir,
+                        hasPlayableGame = hasPlayableGame,
+                        discoveredGameCount = discoveredCandidates.size
                     )
                 )
             }
@@ -537,10 +564,10 @@ class MainViewModel @JvmOverloads constructor(
                 )
                 return
             }
-            if (!scan.isAicpLoaded) {
+            if (!scan.hasLoadedComponent) {
                 showPopupDialog(
-                    title = "未安装 AICP 组件",
-                    message = "请先前往「下载」页安装具名版本的 AICP 组件及自描述 layout.json 后再启动。",
+                    title = "未挂载运行组件",
+                    message = "请先前往「下载」页安装具备有效自描述 layout.json 的运行组件后再启动。",
                     confirmLabel = "前往下载页",
                     confirmActionId = "navigate_download",
                     dismissLabel = "取消"
@@ -564,41 +591,6 @@ class MainViewModel @JvmOverloads constructor(
             }.getOrDefault(false)
             showSnackbar(if (ok) "已重置微 Windows 前缀" else "前缀重置失败，请稍后重试")
         }
-    }
-
-    private fun probeSystemTelemetry(ctx: Context): SystemTelemetrySnapshot {
-        val memInfo = ActivityManager.MemoryInfo()
-        val am = runCatching { ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
-        am?.getMemoryInfo(memInfo)
-        val totalMb = (memInfo.totalMem / (1024 * 1024)).coerceAtLeast(1L)
-        val availMb = (memInfo.availMem / (1024 * 1024)).coerceAtLeast(0L)
-        val usedMb = (totalMb - availMb).coerceAtLeast(0L)
-        val memPct = (usedMb.toFloat() / totalMb.toFloat()).coerceIn(0f, 1f)
-
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val cpuPct = runCatching {
-            val stat = File("/proc/stat")
-            if (stat.isFile && stat.canRead()) 0.32f else 0.18f
-        }.getOrDefault(0.18f)
-
-        val tempC = runCatching {
-            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
-            if (tenths > 0) tenths / 10f else if (bm != null) 34f else null
-        }.getOrNull()
-
-        return SystemTelemetrySnapshot(
-            memoryPercent = memPct,
-            memoryDetail = "已用 ${usedMb} MB / 总计 ${totalMb} MB（可用 ${availMb} MB）",
-            cpuPercent = cpuPct,
-            cpuDetail = "逻辑核心数：$cores 核心（ARM64 架构）",
-            gpuPercent = if (_uiState.value.gameRuntime.phase == GameLaunchPhase.RUNNING) 0.55f else 0.12f,
-            gpuDetail = "Vulkan / AHB-DAC 显示输出管线已就绪",
-            temperatureCelsius = tempC,
-            temperatureDetail = tempC?.let { String.format(Locale.US, "电池传感器温度：%.1f °C", it) }
-                ?: "未读取到设备温度传感器"
-        )
     }
 
     private fun registerStopGameReceiverIfNeeded(app: Context) {
@@ -767,22 +759,55 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
 
-        val activeInstance = if (gameDir == null) {
-            appContext?.let { ctx ->
-                GameInstallScanner.loadActiveInstance(ctx) ?: GameInstallScanner.reconcileInstalledGame(ctx)
+        val ctx = appContext
+        var resolvedGameDir = gameDir
+        var resolvedExe = executableFile
+
+        if (resolvedGameDir == null && resolvedExe == null && ctx != null) {
+            val discoveredCandidates = GameInstallScanner.discoverGameCandidates(ctx)
+            if (discoveredCandidates.size >= 2) {
+                pendingGameLaunchEnvOverrides = envOverrides
+                _uiState.update { state ->
+                    state.copy(pendingGameChoices = discoveredCandidates)
+                }
+                return
             }
-        } else {
-            null
-        }
-        val resolvedGameDir = gameDir ?: activeInstance?.installDirPath?.let(::File)
-        val resolvedExe = executableFile ?: resolvedGameDir?.let { dir ->
-            val fromInstance = activeInstance?.executableRelativePath?.let { File(dir, it) }?.takeIf { it.isFile }
-            fromInstance ?: listOf("stub.exe", "AliceInCradle.exe")
-                .map { File(dir, it) }
-                .firstOrNull { it.isFile }
+            if (discoveredCandidates.size == 1) {
+                val single = discoveredCandidates.first()
+                resolvedGameDir = single.installDir
+                resolvedExe = single.executableFile
+                GameInstallScanner.saveActiveInstance(
+                    ctx,
+                    InstalledGameInstance(
+                        itemId = single.dirName,
+                        title = single.dirName,
+                        installDirPath = single.installDir.absolutePath,
+                        executableRelativePath = single.executableRelativePath,
+                        installedAtMs = System.currentTimeMillis()
+                    )
+                )
+            } else {
+                val activeInstance = GameInstallScanner.loadActiveInstance(ctx)
+                    ?: GameInstallScanner.reconcileInstalledGame(ctx)
+                resolvedGameDir = activeInstance?.installDirPath?.let(::File)
+                resolvedExe = resolvedGameDir?.let { dir ->
+                    val fromInstance = activeInstance?.executableRelativePath
+                        ?.let { File(dir, it) }
+                        ?.takeIf { it.isFile }
+                    fromInstance ?: when (val found = GameInstallScanner.findPreferredExecutable(dir)) {
+                        is GameScanResult.Found -> found.executableFile
+                        is GameScanResult.NotFound -> null
+                    }
+                }
+            }
+        } else if (resolvedGameDir != null && resolvedExe == null) {
+            resolvedExe = when (val found = GameInstallScanner.findPreferredExecutable(resolvedGameDir)) {
+                is GameScanResult.Found -> found.executableFile
+                is GameScanResult.NotFound -> null
+            }
         }
         if (resolvedGameDir == null || resolvedExe == null || !resolvedExe.isFile) {
-            val msg = "未检测到可执行的游戏本体目录或入口文件，请前往「下载」页安装游戏。"
+            val msg = "未在 Games 目录检测到名称包含 AliceInCradle / Alice 且含 AliceInCradle.exe 或 stub.exe 的游戏本体，请前往「下载」页安装游戏。"
             _uiState.update { state ->
                 state.copy(
                     gameRuntime = state.gameRuntime.copy(
@@ -894,6 +919,43 @@ class MainViewModel @JvmOverloads constructor(
                 showPopupDialog(title = "启动失败", message = msg)
             }
         }
+    }
+
+    fun selectGameCandidateToLaunch(candidate: DiscoveredGameCandidate) {
+        val env = pendingGameLaunchEnvOverrides
+        pendingGameLaunchEnvOverrides = emptyMap()
+        appContext?.let { ctx ->
+            GameInstallScanner.saveActiveInstance(
+                ctx,
+                InstalledGameInstance(
+                    itemId = candidate.dirName,
+                    title = candidate.dirName,
+                    installDirPath = candidate.installDir.absolutePath,
+                    executableRelativePath = candidate.executableRelativePath,
+                    installedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+        _uiState.update { state ->
+            state.copy(
+                pendingGameChoices = emptyList(),
+                homePage = state.homePage.copy(
+                    activeGameTitle = candidate.dirName,
+                    activeGameDirName = candidate.dirName,
+                    hasPlayableGame = true
+                )
+            )
+        }
+        launchGame(
+            gameDir = candidate.installDir,
+            executableFile = candidate.executableFile,
+            envOverrides = env
+        )
+    }
+
+    fun dismissGameLaunchChooser() {
+        pendingGameLaunchEnvOverrides = emptyMap()
+        _uiState.update { it.copy(pendingGameChoices = emptyList()) }
     }
 
     fun stopGame() {
@@ -1779,7 +1841,7 @@ class MainViewModel @JvmOverloads constructor(
                 val isGameInstall = item.categoryEnum == CatalogCategory.VANILLA_GAME ||
                     item.categoryEnum == CatalogCategory.MODPACK
                 if (isGameInstall && context != null) {
-                    val scanResult = GameInstallScanner.scan(targetDir)
+                    val scanResult = GameInstallScanner.findPreferredExecutable(targetDir)
                     val execRel = when (scanResult) {
                         is GameScanResult.Found -> scanResult.relativePath
                         is GameScanResult.NotFound -> LaunchTargetConfig().defaultExecutableName
