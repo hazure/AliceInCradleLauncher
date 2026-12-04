@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-04T18:00:01Z",
+  "updatedAt": "2026-12-04T18:05:46Z",
   "items": [
     {
       "id": "aic-win-latest",
@@ -39,8 +39,8 @@
       "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-7222670",
       "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-7222670/aicp-bundle-v0.1.0i-arm64.tar.gz",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 195563672,
-      "sha256": "040c6fa6a02bbb65a893e6c2afc6f6bd38b6caf453618621a6b104b0d99b7221",
+      "sizeBytes": 195591464,
+      "sha256": "90bfbd871c4230224e41a78ef3db963de70f51dece2687834b5f702943e9d9c0",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "tags": [
@@ -68,8 +68,8 @@
       "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-7222670/aicp-bundle-v0.1.0i-arm64.tar.gz",
       "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-7222670",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 195563672,
-      "sha256": "040c6fa6a02bbb65a893e6c2afc6f6bd38b6caf453618621a6b104b0d99b7221",
+      "sizeBytes": 195591464,
+      "sha256": "90bfbd871c4230224e41a78ef3db963de70f51dece2687834b5f702943e9d9c0",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "enabled": true
