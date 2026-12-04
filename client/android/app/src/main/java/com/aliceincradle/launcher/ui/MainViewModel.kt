@@ -2054,14 +2054,30 @@ class MainViewModel @JvmOverloads constructor(
                     }.onFailure { err ->
                         AppLogger.w("AICL_UNINSTALL", "Failed removing component room ${item.id}", err)
                     }
-                    val wineGone = !File(storageProvider.bionicWineDir, "bin/wine").isFile &&
-                        !File(storageProvider.depsWineDir, "bin/wine").isFile
-                    if (CatalogInstallRouter.isKnownRuntimeDepId(item.id) && wineGone) {
-                        runCatching {
-                            val aicpRoom = File(storageProvider.roomsRoot, "aicp")
-                            if (aicpRoom.exists()) aicpRoom.deleteRecursively()
-                        }.onFailure { err ->
-                            AppLogger.w("AICL_UNINSTALL", "Failed removing aicp room after wine uninstall", err)
+                    if (item.id.equals("aicp", ignoreCase = true)) {
+                        listOf(
+                            storageProvider.bionicWineDir,
+                            storageProvider.depsWineDir,
+                            storageProvider.box64Dir,
+                            storageProvider.dxvkDir,
+                            storageProvider.dacLayerDir
+                        ).forEach { depDir ->
+                            runCatching {
+                                if (depDir.exists()) depDir.deleteRecursively()
+                            }.onFailure { err ->
+                                AppLogger.w("AICL_UNINSTALL", "Failed removing unified AICP dep ${depDir.name}", err)
+                            }
+                        }
+                    } else {
+                        val wineGone = !File(storageProvider.bionicWineDir, "bin/wine").isFile &&
+                            !File(storageProvider.depsWineDir, "bin/wine").isFile
+                        if (CatalogInstallRouter.isKnownRuntimeDepId(item.id) && wineGone) {
+                            runCatching {
+                                val aicpRoom = File(storageProvider.roomsRoot, "aicp")
+                                if (aicpRoom.exists()) aicpRoom.deleteRecursively()
+                            }.onFailure { err ->
+                                AppLogger.w("AICL_UNINSTALL", "Failed removing aicp room after wine uninstall", err)
+                            }
                         }
                     }
                 }

@@ -404,4 +404,110 @@ class ComponentRoomAndLayoutTest {
         assertEquals(1, secRes.exitCode)
         assertTrue(secRes.stderrLines.any { it.contains("exec blocked") })
     }
+
+    @Test
+    fun unifiedAicpBundleHydratesDepsValidatesHashesAndRollsBackOnTamper() {
+        val filesDir = tempFolder.newFolder("uni_files")
+        val cacheDir = tempFolder.newFolder("uni_cache")
+        val extDir = tempFolder.newFolder("uni_ext")
+        val paths = StoragePathProvider(
+            filesDirProvider = { filesDir },
+            cacheDirProvider = { cacheDir },
+            externalFilesDirProvider = { extDir }
+        )
+
+        val goodDllBytes = "valid-unified-wowbox64".toByteArray()
+        val tmpDll = tempFolder.newFile("good_wowbox64.dll").apply { writeBytes(goodDllBytes) }
+        val goodDllSha = PostInstallVerifier.computeSha256Hex(tmpDll)
+
+        // 1) Valid unified bundle containing layout.json + deps/bionic_wine + deps/box64
+        val unifiedZip = tempFolder.newFile("aicp-bundle-v0.1.0i-arm64.zip")
+        ZipOutputStream(FileOutputStream(unifiedZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("layout.json"))
+            zos.write(validLayoutJson(version = "v0.1.0i", box64Hash = goodDllSha).toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("deps/bionic_wine/bin/wine"))
+            zos.write("#!/bin/sh\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("deps/box64/wowbox64.dll"))
+            zos.write(goodDllBytes)
+            zos.closeEntry()
+        }
+        val unifiedItem = DownloadCatalogItem(
+            id = "aicp",
+            title = "AICP 兼容运行时组件包",
+            tags = listOf("AICP", "v0.1.0i"),
+            sizeLabel = "1 KB",
+            status = DownloadContentStatus.DOWNLOADED,
+            version = "v0.1.0i",
+            categoryEnum = CatalogCategory.AICP,
+            sha256 = PostInstallVerifier.computeSha256Hex(unifiedZip),
+            componentRole = ComponentLayerRole.NON_VISUAL_ENGINE.wireKey,
+            providesLayoutGeneration = true
+        )
+        val installedDir = CatalogInstallRouter.installItemPayload(unifiedItem, unifiedZip, paths)
+        assertTrue(File(installedDir, "layout.json").isFile)
+        assertTrue(File(paths.roomsRoot, "aicp/layout.json").isFile)
+        assertTrue(File(paths.bionicWineDir, "bin/wine").isFile)
+        assertTrue(File(paths.box64Dir, "wowbox64.dll").isFile)
+        val scan = ComponentRoomManager(paths).scanAllRooms(verifyHashes = true)
+        assertTrue(scan.isAicpLoaded)
+        assertTrue(scan.rejectedNotices.isEmpty())
+
+        // 2) Tampered DLL inside unified bundle must reject AND rollback hydrated dep & room
+        val filesDir2 = tempFolder.newFolder("uni_files2")
+        val cacheDir2 = tempFolder.newFolder("uni_cache2")
+        val extDir2 = tempFolder.newFolder("uni_ext2")
+        val paths2 = StoragePathProvider(
+            filesDirProvider = { filesDir2 },
+            cacheDirProvider = { cacheDir2 },
+            externalFilesDirProvider = { extDir2 }
+        )
+        val tamperedZip = tempFolder.newFile("aicp-bundle-tampered.zip")
+        ZipOutputStream(FileOutputStream(tamperedZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("layout.json"))
+            zos.write(validLayoutJson(version = "v0.1.0i", box64Hash = goodDllSha).toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("deps/box64/wowbox64.dll"))
+            zos.write("corrupted-dll-bytes".toByteArray())
+            zos.closeEntry()
+        }
+        var rejected = false
+        try {
+            CatalogInstallRouter.installItemPayload(
+                unifiedItem.copy(sha256 = PostInstallVerifier.computeSha256Hex(tamperedZip)),
+                tamperedZip,
+                paths2
+            )
+        } catch (e: Exception) {
+            rejected = e.message?.contains("哈希校验不匹配") == true
+        }
+        assertTrue("Tampered unified bundle must be rejected", rejected)
+        assertFalse("Room must be rolled back on hash mismatch", File(paths2.roomsRoot, "aicp").exists())
+        assertFalse("Hydrated box64 dep must be rolled back", paths2.box64Dir.exists())
+
+        // 3) Bundled components_manifest.json & root catalog.json contain exactly 1 unified AICP entry (zero split entries, no latest)
+        val manifestFile = listOf(
+            File("src/debug/assets/components_manifest.json"),
+            File("app/src/debug/assets/components_manifest.json")
+        ).first { it.isFile }
+        val bundledRaw = manifestFile.readText(Charsets.UTF_8)
+        val bundledItems = RemoteCatalogFetcher().parseComponentsManifestAsCatalogItems(bundledRaw, null)
+        assertEquals(listOf("aicp"), bundledItems.map { it.id })
+        assertEquals(CatalogCategory.AICP, bundledItems.single().categoryEnum)
+        assertFalse(bundledItems.single().version.equals("latest", ignoreCase = true))
+        assertTrue(bundledItems.single().sha256?.length == 64)
+
+        val rootCatalogFile = listOf(
+            File("../../../catalog.json"),
+            File("../../catalog.json")
+        ).firstOrNull { it.isFile }
+        if (rootCatalogFile != null) {
+            val catalogItems = RemoteCatalogFetcher().parseCatalogJson(rootCatalogFile.readText(Charsets.UTF_8), null)
+            val aicpCatalogItems = catalogItems.filter { it.categoryEnum == CatalogCategory.AICP }
+            assertEquals(listOf("aicp"), aicpCatalogItems.map { it.id })
+            assertFalse(aicpCatalogItems.single().version.equals("latest", ignoreCase = true))
+            assertTrue(aicpCatalogItems.single().sha256?.length == 64)
+        }
+    }
 }

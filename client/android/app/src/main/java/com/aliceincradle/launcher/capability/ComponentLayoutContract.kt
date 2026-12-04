@@ -55,7 +55,8 @@ data class ComponentLayoutDescriptor(
     val settings: LayoutSettingsSection,
     val componentRole: String = ComponentLayerRole.NON_VISUAL_ENGINE.wireKey,
     val layerBoundary: LayoutLayerBoundary? = null,
-    val dependencies: List<LayoutDependencySpec> = emptyList()
+    val dependencies: List<LayoutDependencySpec> = emptyList(),
+    val packageMode: String = "unified_bundle"
 )
 
 data class LayoutHashPolicy(
@@ -191,6 +192,9 @@ object ComponentLayoutParser {
                 root.optString("componentRole", ComponentLayerRole.NON_VISUAL_ENGINE.wireKey)
                     .trim()
                     .ifEmpty { ComponentLayerRole.NON_VISUAL_ENGINE.wireKey }
+            )
+            val packageMode = UiTextSanitizer.stripEmoji(
+                root.optString("packageMode", "unified_bundle").trim().ifEmpty { "unified_bundle" }
             )
             val boundaryObj = root.optJSONObject("layerBoundary")
             val layerBoundary = if (boundaryObj != null) {
@@ -412,7 +416,8 @@ object ComponentLayoutParser {
                     settings = LayoutSettingsSection(groups = groups),
                     componentRole = componentRole,
                     layerBoundary = layerBoundary,
-                    dependencies = dependencies
+                    dependencies = dependencies,
+                    packageMode = packageMode
                 )
             )
         } catch (e: JSONException) {
