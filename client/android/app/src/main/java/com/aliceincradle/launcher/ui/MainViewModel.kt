@@ -346,12 +346,16 @@ class MainViewModel @JvmOverloads constructor(
         val ctx = appContext
         workerScope.launch {
             var emitNotice: String? = null
+            var diskReadiness: Map<String, Boolean> = emptyMap()
             val scan = if (ctx != null) {
                 val paths = CapabilityStoragePathProvider(ctx)
+                CatalogInstallRouter.migrateLegacyWineFromModsIfNeeded(paths)
                 val roomMgr = ComponentRoomManager(paths)
                 roomMgr.pruneEmptySkeletonRooms()
                 emitNotice = syncNativeAicpRoomIfPresent(paths, roomMgr)
-                roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
+                val scanned = roomMgr.scanAllRooms(verifyHashes = _uiState.value.settings.verifyHashesOnLaunch)
+                diskReadiness = scanned.primaryLayout?.let { roomMgr.evaluateComponentDiskReadiness(it) }.orEmpty()
+                scanned
             } else {
                 RoomScanSummary()
             }
@@ -405,6 +409,7 @@ class MainViewModel @JvmOverloads constructor(
                 state.copy(
                     homePage = HomeStatusUiState(
                         roomScan = effectiveScan,
+                        componentDiskReadiness = diskReadiness,
                         activeGameTitle = instance?.title ?: discoveredCandidates.firstOrNull()?.dirName,
                         activeGameDirName = displayGameDir,
                         hasPlayableGame = hasPlayableGame,
@@ -736,7 +741,14 @@ class MainViewModel @JvmOverloads constructor(
             } ?: showSnackbar("游戏正在运行中")
             return
         }
-        val backend = GameRuntimeBackendRegistry.resolveBestBackend()
+        var backend = GameRuntimeBackendRegistry.resolveBestBackend()
+        if (backend == null && appContext != null) {
+            val paths = CapabilityStoragePathProvider(appContext!!)
+            if (CatalogInstallRouter.migrateLegacyWineFromModsIfNeeded(paths)) {
+                backend = GameRuntimeBackendRegistry.resolveBestBackend()
+                refreshHomeStatus(notifyOnIssues = false)
+            }
+        }
         if (backend == null) {
             val diagDetail = appContext?.let { ctx ->
                 val paths = CapabilityStoragePathProvider(ctx)

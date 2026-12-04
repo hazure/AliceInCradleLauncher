@@ -332,6 +332,41 @@ class ComponentRoomManager(
         return out
     }
 
+    /**
+     * Checks on-disk presence for every component declared in [layout] so Home UI reflects
+     * real disk readiness rather than static `layout.json` strings alone.
+     */
+    fun evaluateComponentDiskReadiness(layout: ComponentLayoutDescriptor): Map<String, Boolean> {
+        val readiness = LinkedHashMap<String, Boolean>()
+        for (spec in layout.components) {
+            val idLower = spec.id.trim().lowercase()
+            if (idLower == "aicp") {
+                readiness[spec.id] = pathProvider.resolveAicrBinary() != null
+                continue
+            }
+            val targetDir = resolveComponentSubdir(spec.targetSubdir.ifBlank { spec.id })
+            if (targetDir == null || !targetDir.isDirectory) {
+                readiness[spec.id] = false
+                continue
+            }
+            val expectedRelPaths = buildList {
+                addAll(spec.expectedOutputs)
+                addAll(spec.expectedFileHashes.keys)
+            }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+            val present = when {
+                expectedRelPaths.isNotEmpty() -> expectedRelPaths.all { rel ->
+                    resolveSafeRelativeFile(targetDir, rel) != null
+                }
+                idLower == "bionic_wine" || idLower == "wine" ->
+                    File(targetDir, "bin/wine").isFile && File(targetDir, "bin/wineserver").isFile
+                else -> !targetDir.listFiles().isNullOrEmpty()
+            }
+            readiness[spec.id] = present
+        }
+        return readiness
+    }
+
     fun verifyComponentSpecsOnDisk(layout: ComponentLayoutDescriptor): RoomLoadOutcome.RejectedHashMismatch? {
         for (spec in layout.components) {
             if (spec.expectedFileHashes.isEmpty()) continue

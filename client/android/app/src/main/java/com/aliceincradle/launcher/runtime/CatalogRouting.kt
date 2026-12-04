@@ -1,7 +1,10 @@
 package com.aliceincradle.launcher.runtime
 
 import android.content.Context
+import android.os.Build
 import android.os.Environment
+import android.system.Os
+import android.system.OsConstants
 import com.aliceincradle.launcher.bridge.ArchiveContainer
 import com.aliceincradle.launcher.bridge.ArchiveMagicDetector
 import com.aliceincradle.launcher.capability.ComponentRoom
@@ -360,6 +363,7 @@ class BuiltinZipExtractor : PluggableArchiveExtractor {
             }
         }
         val strippedRoot = CatalogExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
+        RuntimeFilePermissions.ensureWineExecutablesInTree(destDir)
         val remapped = CatalogExtractorRegistry.remapEntriesAfterStrip(recordedEntries, strippedRoot)
         onProgress(ExtractProgress(processedEntries, totalBytes, totalBytes))
         return ExtractManifest(strippedRootDir = strippedRoot, entries = remapped)
@@ -729,7 +733,9 @@ open class BuiltinTarExtractor(
         val header = ByteArray(TAR_BLOCK_SIZE)
         val buffer = ByteArray(STREAM_BUFFER_SIZE)
         val recordedEntries = mutableListOf<ExtractedEntryExpectation>()
+        val deferredLinks = mutableListOf<DeferredTarLink>()
         var nextLongPath: String? = null
+        var nextLongLinkTarget: String? = null
 
         onProgress(ExtractProgress(0, 0L, totalBytes))
         val baseStream: InputStream = FileInputStream(archiveFile)
@@ -752,18 +758,28 @@ open class BuiltinTarExtractor(
                 val prefixField = readTarString(header, 345, 155)
                 val typeFlag = header[156].toInt().toChar()
                 val sizeBytes = parseTarOctal(header, 124, 12)
+                val linkNameField = readTarString(header, 157, 100)
                 val combinedPath = when {
                     !nextLongPath.isNullOrBlank() -> nextLongPath!!
                     prefixField.isNotBlank() -> "$prefixField/$nameField"
                     else -> nameField
                 }
+                val combinedLinkTarget = nextLongLinkTarget ?: linkNameField
                 nextLongPath = null
+                nextLongLinkTarget = null
 
                 if (typeFlag == 'L') {
                     // GNU tar longname metadata block
                     val nameBytes = readExactBytes(input, sizeBytes)
                     skipTarPadding(input, sizeBytes)
                     nextLongPath = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+                    continue
+                }
+                if (typeFlag == 'K') {
+                    // GNU tar long linkname metadata block
+                    val linkBytes = readExactBytes(input, sizeBytes)
+                    skipTarPadding(input, sizeBytes)
+                    nextLongLinkTarget = String(linkBytes, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
                     continue
                 }
                 if (typeFlag == 'x' || typeFlag == 'g') {
@@ -788,9 +804,18 @@ open class BuiltinTarExtractor(
                         skipTarPadding(input, sizeBytes)
                     }
                     '1', '2' -> {
-                        // Symlink/hardlink entries inside runtime tarballs are skipped for Zip-Slip/FS safety.
+                        // Defer relative hardlink/symlink restoration until all regular files are extracted.
                         skipTarBytes(input, sizeBytes)
                         skipTarPadding(input, sizeBytes)
+                        if (combinedLinkTarget.isNotBlank()) {
+                            deferredLinks.add(
+                                DeferredTarLink(
+                                    relativePath = normalizedPath,
+                                    linkTarget = combinedLinkTarget,
+                                    isHardLink = typeFlag == '1'
+                                )
+                            )
+                        }
                     }
                     else -> {
                         if (target.canonicalFile == destDir.canonicalFile) {
@@ -835,10 +860,83 @@ open class BuiltinTarExtractor(
                 processedEntries += 1
             }
         }
+        restoreDeferredLinks(destDir, deferredLinks)
         val strippedRoot = CatalogExtractorRegistry.stripSingleRootDirIfNeeded(destDir)
+        RuntimeFilePermissions.ensureWineExecutablesInTree(destDir)
         val remapped = CatalogExtractorRegistry.remapEntriesAfterStrip(recordedEntries, strippedRoot)
         onProgress(ExtractProgress(processedEntries, totalBytes, totalBytes))
         return ExtractManifest(strippedRootDir = strippedRoot, entries = remapped)
+    }
+
+    private data class DeferredTarLink(
+        val relativePath: String,
+        val linkTarget: String,
+        val isHardLink: Boolean
+    )
+
+    private fun restoreDeferredLinks(destDir: File, links: List<DeferredTarLink>) {
+        if (links.isEmpty()) return
+        val canonicalRoot = destDir.canonicalFile
+        val rootPrefix = canonicalRoot.path + File.separator
+        for (entry in links) {
+            val rawTarget = entry.linkTarget.replace('\\', '/').trim()
+            if (rawTarget.isEmpty() ||
+                rawTarget.contains('\u0000') ||
+                rawTarget.startsWith("/") ||
+                (rawTarget.length >= 2 && rawTarget[1] == ':')
+            ) {
+                AppLogger.w(TAG, "Skipped unsafe absolute tar link", null, "path" to entry.relativePath, "target" to rawTarget)
+                continue
+            }
+            val linkFile = runCatching {
+                CatalogExtractorRegistry.validateZipSlip(destDir, entry.relativePath)
+            }.onFailure { err ->
+                AppLogger.w(TAG, "Skipped invalid tar link path ${entry.relativePath}", err)
+            }.getOrNull() ?: continue
+
+            val resolvedTarget = runCatching {
+                val base = if (entry.isHardLink) canonicalRoot else (linkFile.parentFile ?: canonicalRoot)
+                File(base, rawTarget).canonicalFile
+            }.onFailure { err ->
+                AppLogger.w(TAG, "Failed resolving tar link target $rawTarget", err)
+            }.getOrNull() ?: continue
+
+            if (resolvedTarget.path != canonicalRoot.path && !resolvedTarget.path.startsWith(rootPrefix)) {
+                AppLogger.w(TAG, "Blocked escaping tar link", null, "path" to entry.relativePath, "target" to rawTarget)
+                continue
+            }
+
+            linkFile.parentFile?.mkdirs()
+            if (linkFile.exists() || RuntimeFilePermissions.isSymlink(linkFile)) {
+                linkFile.delete()
+            }
+
+            if (entry.isHardLink) {
+                if (resolvedTarget.isFile) {
+                    runCatching {
+                        resolvedTarget.copyTo(linkFile, overwrite = true)
+                        if (resolvedTarget.canExecute()) {
+                            linkFile.setExecutable(true, false)
+                        }
+                    }.onFailure { err ->
+                        AppLogger.w(TAG, "Failed materializing tar hardlink ${entry.relativePath}", err)
+                    }
+                }
+                continue
+            }
+
+            val linked = RuntimeFilePermissions.createRelativeSymlink(linkFile, rawTarget)
+            if (!linked && resolvedTarget.isFile) {
+                runCatching {
+                    resolvedTarget.copyTo(linkFile, overwrite = true)
+                    if (resolvedTarget.canExecute()) {
+                        linkFile.setExecutable(true, false)
+                    }
+                }.onFailure { err ->
+                    AppLogger.w(TAG, "Failed copying fallback for tar symlink ${entry.relativePath}", err)
+                }
+            }
+        }
     }
 
     private fun readExact(input: InputStream, buf: ByteArray, len: Int): Int {
@@ -892,6 +990,7 @@ open class BuiltinTarExtractor(
     }
 
     companion object {
+        private const val TAG = "AICL_TAR"
         private const val TAR_BLOCK_SIZE = 512
         private const val STREAM_BUFFER_SIZE = 64 * 1024
     }
@@ -1100,7 +1199,13 @@ object CatalogInstallRouter {
                 } else {
                     val sub = if (item.categoryEnum == CatalogCategory.AICP) "aicp" else "mod"
                     val finalDir = storageProvider.modCategoryDir(sub, item.id)
-                    val staging = File(storageProvider.modsDir, ".installing_$cleanId")
+                    // Stage AICP bundles inside internal files/deps/ so symlinks and POSIX +x permissions are preserved on ext4/f2fs.
+                    val stagingParent = if (item.categoryEnum == CatalogCategory.AICP) {
+                        storageProvider.depsDir
+                    } else {
+                        storageProvider.modsDir
+                    }
+                    val staging = File(stagingParent, ".installing_$cleanId")
                     InstallTargetPlan(InstallTargetKind.MODS_DIR, finalDir, staging)
                 }
             }
@@ -1219,16 +1324,20 @@ object CatalogInstallRouter {
                         throw InstallVerificationException(mismatch.message)
                     }
                 }
-                swapDirectory(staging, finalPlan.targetDir)
+                val targetDir = finalPlan.targetDir
+                swapDirectory(staging, targetDir)
+                if (isRuntimeDepArchive && RuntimeFilePermissions.hasWineRuntimeTree(targetDir)) {
+                    RuntimeFilePermissions.ensureWineExecutablesAndPermissions(targetDir)
+                }
                 if (relocatedUnifiedDeps) {
-                    PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir)
+                    PostInstallVerifier.verifyInstalledDir(targetDir)
                     hydratedDepDirs.forEach { depDir ->
                         PostInstallVerifier.verifyInstalledDir(depDir)
                     }
                 } else {
-                    PostInstallVerifier.verifyInstalledDir(finalPlan.targetDir, manifest)
+                    PostInstallVerifier.verifyInstalledDir(targetDir, manifest)
                 }
-                return finalPlan.targetDir
+                return targetDir
             } else {
                 // Non-archive payload (e.g. .dll mod / driver binary / verified non-visual engine binary)
                 staging.mkdirs()
@@ -1305,6 +1414,11 @@ object CatalogInstallRouter {
                 val srcSub = File(embeddedDepsDir, subName)
                 if (srcSub.isDirectory && !srcSub.listFiles().isNullOrEmpty()) {
                     swapDirectory(srcSub, targetDir)
+                    if (subName == CapabilityStoragePathProvider.BIONIC_WINE_DIR ||
+                        subName == CapabilityStoragePathProvider.WINE_DIR
+                    ) {
+                        RuntimeFilePermissions.ensureWineExecutablesAndPermissions(targetDir)
+                    }
                     hydrated.add(targetDir)
                 }
             }
@@ -1314,29 +1428,88 @@ object CatalogInstallRouter {
             return hydrated
         }
 
-        // Single-archive Bionic Wine root bundle (bin/wine at archive root alongside materialized layout.json)
-        if (File(staging, "bin/wine").isFile) {
+        // Single-archive Bionic Wine root bundle (bin/wine, bin/wineserver, or lib/wine/aarch64-unix/wine at root)
+        if (RuntimeFilePermissions.hasWineRuntimeTree(staging)) {
             val tempWineStage = File(storageProvider.depsDir, ".staging_unified_bionic_wine")
             if (tempWineStage.exists()) tempWineStage.deleteRecursively()
             tempWineStage.mkdirs()
+            val excludedNames = setOf(
+                CapabilityStoragePathProvider.ROOM_LAYOUT_FILE,
+                CapabilityStoragePathProvider.AICR_NATIVE_LIB_NAME,
+                "SHA256SUMS.txt"
+            )
             val children = staging.listFiles().orEmpty()
             for (child in children) {
-                if (child.name == CapabilityStoragePathProvider.ROOM_LAYOUT_FILE ||
-                    child.name == CapabilityStoragePathProvider.AICR_NATIVE_LIB_NAME ||
-                    child.name == "SHA256SUMS.txt"
-                ) {
+                if (child.name in excludedNames) {
                     continue
                 }
                 val dst = File(tempWineStage, child.name)
                 if (!child.renameTo(dst)) {
-                    child.copyRecursively(dst, overwrite = true)
+                    RuntimeFilePermissions.copyTreePreservingPermissions(child, dst)
                     child.deleteRecursively()
                 }
             }
+            RuntimeFilePermissions.ensureWineExecutablesAndPermissions(tempWineStage)
             swapDirectory(tempWineStage, storageProvider.bionicWineDir)
             hydrated.add(storageProvider.bionicWineDir)
         }
         return hydrated
+    }
+
+    /**
+     * Self-heals existing installations where `wine-bionic-arm64.tar.gz` was previously unpacked into
+     * `Mods/aicp/aicp/` (without `bin/wine` symlink) instead of internal `files/deps/bionic_wine/`.
+     */
+    fun migrateLegacyWineFromModsIfNeeded(storageProvider: CapabilityStoragePathProvider): Boolean {
+        if (File(storageProvider.bionicWineDir, "bin/wine").isFile) {
+            RuntimeFilePermissions.ensureWineExecutablesAndPermissions(storageProvider.bionicWineDir)
+            return false
+        }
+        if (File(storageProvider.depsWineDir, "bin/wine").isFile) {
+            RuntimeFilePermissions.ensureWineExecutablesAndPermissions(storageProvider.depsWineDir)
+            return false
+        }
+        if (RuntimeFilePermissions.hasWineRuntimeTree(storageProvider.bionicWineDir)) {
+            RuntimeFilePermissions.ensureWineExecutablesAndPermissions(storageProvider.bionicWineDir)
+            if (File(storageProvider.bionicWineDir, "bin/wine").isFile) {
+                AppLogger.i("AICL_INSTALL", "Repaired missing bin/wine inside existing deps/bionic_wine")
+                return true
+            }
+        }
+        val legacyCandidates = buildList {
+            add(File(File(storageProvider.modsDir, "aicp"), "aicp"))
+            add(File(File(File(storageProvider.filesRoot, CapabilityStoragePathProvider.MODS_DIR), "aicp"), "aicp"))
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        val excludedTopLevel = setOf(
+            CapabilityStoragePathProvider.ROOM_LAYOUT_FILE,
+            CapabilityStoragePathProvider.AICR_NATIVE_LIB_NAME,
+            "SHA256SUMS.txt"
+        )
+        for (legacyDir in legacyCandidates) {
+            if (!RuntimeFilePermissions.hasWineRuntimeTree(legacyDir)) continue
+            val tempStage = File(storageProvider.depsDir, ".migrating_bionic_wine")
+            try {
+                if (tempStage.exists()) tempStage.deleteRecursively()
+                tempStage.mkdirs()
+                legacyDir.listFiles().orEmpty().forEach { child ->
+                    if (child.name !in excludedTopLevel) {
+                        RuntimeFilePermissions.copyTreePreservingPermissions(child, File(tempStage, child.name))
+                    }
+                }
+                RuntimeFilePermissions.ensureWineExecutablesAndPermissions(tempStage)
+                if (File(tempStage, "bin/wine").isFile) {
+                    swapDirectory(tempStage, storageProvider.bionicWineDir)
+                    AppLogger.i("AICL_INSTALL", "Migrated legacy Wine runtime from ${legacyDir.name} to deps/bionic_wine")
+                    return true
+                }
+                tempStage.deleteRecursively()
+            } catch (t: Throwable) {
+                AppLogger.w("AICL_INSTALL", "Failed migrating legacy Wine runtime from ${legacyDir.absolutePath}", t)
+                tempStage.deleteRecursively()
+            }
+        }
+        return false
     }
 
     fun isSelfDescribingEnginePackage(item: DownloadCatalogItem): Boolean {
@@ -1374,8 +1547,155 @@ object CatalogInstallRouter {
             throw IOException("无法清理旧目录: ${targetDir.absolutePath}")
         }
         if (!staging.renameTo(targetDir)) {
-            staging.copyRecursively(targetDir, overwrite = true)
+            RuntimeFilePermissions.copyTreePreservingPermissions(staging, targetDir)
             staging.deleteRecursively()
+        }
+    }
+}
+
+internal object RuntimeFilePermissions {
+    private const val TAG = "AICL_RT_PERM"
+
+    fun hasWineRuntimeTree(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        return File(dir, "bin/wine").isFile ||
+            File(dir, "bin/wineserver").isFile ||
+            File(dir, "lib/wine/aarch64-unix/wine").isFile
+    }
+
+    fun ensureWineExecutablesInTree(rootDir: File) {
+        if (hasWineRuntimeTree(rootDir)) {
+            ensureWineExecutablesAndPermissions(rootDir)
+        }
+        val depsDir = File(rootDir, CapabilityStoragePathProvider.DEPS_DIR)
+        if (depsDir.isDirectory) {
+            listOf(
+                File(depsDir, CapabilityStoragePathProvider.BIONIC_WINE_DIR),
+                File(depsDir, CapabilityStoragePathProvider.WINE_DIR)
+            ).forEach { sub ->
+                if (hasWineRuntimeTree(sub)) {
+                    ensureWineExecutablesAndPermissions(sub)
+                }
+            }
+        }
+    }
+
+    fun ensureWineExecutablesAndPermissions(wineRoot: File) {
+        if (!wineRoot.isDirectory) return
+        val binDir = File(wineRoot, "bin")
+        val unixLibDir = File(wineRoot, "lib/wine/aarch64-unix")
+        val unixWine = File(unixLibDir, "wine")
+        val binWine = File(binDir, "wine")
+
+        if (unixLibDir.isDirectory) {
+            unixLibDir.listFiles().orEmpty().forEach { f ->
+                if (f.isFile) {
+                    f.setExecutable(true, false)
+                }
+            }
+        }
+
+        if (!binWine.isFile && unixWine.isFile) {
+            if (!binDir.exists()) {
+                binDir.mkdirs()
+            }
+            if (isSymlink(binWine)) {
+                binWine.delete()
+            }
+            val relTarget = "../lib/wine/aarch64-unix/wine"
+            val linked = createRelativeSymlink(binWine, relTarget)
+            if (!linked || !binWine.isFile) {
+                if (isSymlink(binWine)) binWine.delete()
+                runCatching {
+                    unixWine.copyTo(binWine, overwrite = true)
+                }.onFailure { err ->
+                    AppLogger.w(TAG, "Failed materializing bin/wine from lib/wine/aarch64-unix/wine", err)
+                }
+            }
+        }
+
+        if (binDir.isDirectory) {
+            binDir.listFiles().orEmpty().forEach { f ->
+                if (f.isFile) {
+                    f.setExecutable(true, false)
+                }
+            }
+        }
+    }
+
+    fun isSymlink(file: File): Boolean {
+        val osRes = runCatching {
+            OsConstants.S_ISLNK(Os.lstat(file.absolutePath).st_mode)
+        }
+        if (osRes.isSuccess) return osRes.getOrDefault(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nioRes = runCatching { java.nio.file.Files.isSymbolicLink(file.toPath()) }
+            if (nioRes.isSuccess) return nioRes.getOrDefault(false)
+        }
+        return false
+    }
+
+    fun readSymlinkTarget(file: File): String? {
+        val osRes = runCatching { Os.readlink(file.absolutePath) }
+        if (osRes.isSuccess) return osRes.getOrNull()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nioRes = runCatching { java.nio.file.Files.readSymbolicLink(file.toPath()).toString() }
+            if (nioRes.isSuccess) return nioRes.getOrNull()
+        }
+        return null
+    }
+
+    fun createRelativeSymlink(linkFile: File, relativeTarget: String): Boolean {
+        val osOk = runCatching {
+            Os.symlink(relativeTarget, linkFile.absolutePath)
+            true
+        }.getOrElse { false }
+        if (osOk) return true
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return runCatching {
+                java.nio.file.Files.createSymbolicLink(
+                    linkFile.toPath(),
+                    java.nio.file.Paths.get(relativeTarget)
+                )
+                true
+            }.onFailure { err ->
+                AppLogger.w(TAG, "Symlink creation unavailable for ${linkFile.name}", err)
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    fun copyTreePreservingPermissions(src: File, dst: File) {
+        if (isSymlink(src)) {
+            val linkTarget = readSymlinkTarget(src)
+            if (!linkTarget.isNullOrBlank() && !linkTarget.startsWith("/")) {
+                dst.parentFile?.mkdirs()
+                if (dst.exists() || isSymlink(dst)) dst.delete()
+                if (createRelativeSymlink(dst, linkTarget)) {
+                    return
+                }
+            }
+            if (src.isFile) {
+                dst.parentFile?.mkdirs()
+                src.copyTo(dst, overwrite = true)
+                if (src.canExecute()) dst.setExecutable(true, false)
+            }
+            return
+        }
+        if (src.isDirectory) {
+            dst.mkdirs()
+            src.listFiles().orEmpty().forEach { child ->
+                copyTreePreservingPermissions(child, File(dst, child.name))
+            }
+            return
+        }
+        if (src.isFile) {
+            dst.parentFile?.mkdirs()
+            src.copyTo(dst, overwrite = true)
+            if (src.canExecute()) {
+                dst.setExecutable(true, false)
+            }
         }
     }
 }
