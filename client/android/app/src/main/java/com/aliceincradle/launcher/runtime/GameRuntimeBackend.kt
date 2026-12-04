@@ -34,7 +34,6 @@ data class RuntimeLaunchResult(
     val success: Boolean,
     val backendId: String,
     val message: String,
-    val isPlaceholder: Boolean = false,
     val exitCode: Int? = null,
     val commandLine: List<String> = emptyList(),
     val errorCode: String? = null
@@ -54,10 +53,6 @@ interface GameRuntimeBackend {
 object GameRuntimeBackendRegistry {
     private val backends = ConcurrentHashMap<String, GameRuntimeBackend>()
 
-    init {
-        register(PlaceholderFexBackend())
-    }
-
     fun register(backend: GameRuntimeBackend) {
         backends[backend.backendId] = backend
     }
@@ -73,22 +68,4 @@ object GameRuntimeBackendRegistry {
         backends.values
             .filter { it.isAvailable() }
             .maxByOrNull { it.priority }
-}
-
-class PlaceholderFexBackend : GameRuntimeBackend {
-    override val backendId: String = "fex_placeholder"
-    override val displayName: String = "FEX 预留占位后端"
-    override val priority: Int = 10
-
-    override fun isAvailable(): Boolean = true
-
-    override suspend fun launch(request: RuntimeLaunchRequest): RuntimeLaunchResult {
-        request.onLog("PlaceholderFexBackend prepared launch for ${request.executableFile.name} in ${request.gameRootDir.name}")
-        return RuntimeLaunchResult(
-            success = true,
-            backendId = backendId,
-            message = "FEX 后端尚未接入：已成功识别 ${request.executableFile.name} 并就绪，待 FEX 模块参入后即可直接启动",
-            isPlaceholder = true
-        )
-    }
 }

@@ -5,6 +5,7 @@ import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,34 +31,35 @@ class T44RuntimeContractTest {
     }
 
     @Test
-    fun gameRuntimeBackendRegistryFallsBackToPlaceholderAndSupportsTakeover() = runBlocking {
+    fun gameRuntimeBackendRegistryHasNoPlaceholderAndDispatchesToBox64Backend() = runBlocking {
         val tempDir = createTempDirectory("aicl_backend").toFile()
         val stubExe = File(tempDir, "stub.exe").apply { writeText("stub") }
-        val customId = "fex_real_test"
+        val customId = "box64_wine_test"
+        val existing = GameRuntimeBackendRegistry.listBackends()
+        existing.forEach { GameRuntimeBackendRegistry.unregister(it.backendId) }
         try {
-            val initial = GameRuntimeBackendRegistry.resolveBestBackend()
-            assertNotNull(initial)
-            assertEquals("fex_placeholder", initial?.backendId)
-            val placeholderRes = initial!!.launch(RuntimeLaunchRequest(tempDir, stubExe))
-            assertTrue(placeholderRes.success)
-            assertTrue(placeholderRes.isPlaceholder)
+            // No legacy placeholder backend must intercept launches when Box64 + Wine is absent
+            assertNull(GameRuntimeBackendRegistry.resolveBestBackend())
+            assertTrue(GameRuntimeBackendRegistry.listBackends().none { it.backendId.contains("placeholder", ignoreCase = true) })
 
             val realBackend = object : GameRuntimeBackend {
                 override val backendId: String = customId
-                override val displayName: String = "Real FEX"
-                override val priority: Int = 100
+                override val displayName: String = "Box64 + Wine Test Runtime"
+                override val priority: Int = 120
                 override fun isAvailable(): Boolean = true
                 override suspend fun launch(request: RuntimeLaunchRequest): RuntimeLaunchResult =
-                    RuntimeLaunchResult(true, backendId, "Launched via Real FEX", isPlaceholder = false)
+                    RuntimeLaunchResult(true, backendId, "Launched via Box64 + Wine")
             }
             GameRuntimeBackendRegistry.register(realBackend)
             val best = GameRuntimeBackendRegistry.resolveBestBackend()
+            assertNotNull(best)
             assertEquals(customId, best?.backendId)
             val realRes = best!!.launch(RuntimeLaunchRequest(tempDir, stubExe))
             assertTrue(realRes.success)
-            assertTrue(!realRes.isPlaceholder)
+            assertEquals(customId, realRes.backendId)
         } finally {
             GameRuntimeBackendRegistry.unregister(customId)
+            existing.forEach { GameRuntimeBackendRegistry.register(it) }
             tempDir.deleteRecursively()
         }
     }
