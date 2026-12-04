@@ -67,7 +67,6 @@ data class AicrSessionConfig(
     val executablePath: String = "",
     val gameArgs: List<String> = emptyList(),
     val dxvkDir: String? = null,
-    val fexRootfs: String? = null,
     val translator: String = TRANSLATOR_BOX64,
     val box64Dir: String? = null,
     val componentManifestPath: String? = null,
@@ -91,7 +90,6 @@ data class AicrSessionConfig(
         if (executablePath.isNotBlank()) put("executablePath", executablePath)
         if (gameArgs.isNotEmpty()) put("gameArgs", JSONArray(gameArgs))
         if (!dxvkDir.isNullOrBlank()) put("dxvkDir", dxvkDir)
-        if (!fexRootfs.isNullOrBlank()) put("fexRootfs", fexRootfs)
         if (translator.isNotBlank()) put("translator", translator)
         if (!box64Dir.isNullOrBlank()) put("box64Dir", box64Dir)
         if (!componentManifestPath.isNullOrBlank()) put("componentManifestPath", componentManifestPath)
@@ -135,7 +133,6 @@ data class AicrSessionConfig(
 
     companion object {
         const val TRANSLATOR_BOX64 = "box64"
-        const val TRANSLATOR_FEX = "fex"
     }
 }
 

@@ -60,8 +60,7 @@ class GameDiscoveryAndLaunchPickerTest {
                         success = true,
                         backendId = backendId,
                         message = "Launched ${request.executableFile.name}",
-                        exitCode = 0,
-                        isPlaceholder = false
+                        exitCode = 0
                     )
                 }
             }
@@ -183,5 +182,25 @@ class GameDiscoveryAndLaunchPickerTest {
         assertTrue(vm.uiState.value.pendingGameChoices.isEmpty())
         assertNotNull(vm.uiState.value.popupDialog)
         assertEquals("缺少游戏本体", vm.uiState.value.popupDialog?.title)
+    }
+
+    @Test
+    fun missingBox64WineRuntimeShowsActionablePopupWithoutPlaceholderInterception() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        GameRuntimeBackendRegistry.unregister(testBackendId)
+        val gamesRoot = StoragePathProvider.resolveGamesRoot(ctx).apply { mkdirs() }
+        val aliceDir = File(gamesRoot, "0.30i-AliceInCradle").apply { mkdirs() }
+        File(aliceDir, "AliceInCradle.exe").writeText("MZ")
+
+        val vm = MainViewModel(ioDispatcher = Dispatchers.Unconfined, autoFetchCatalog = false)
+        vm.attachContext(ctx)
+        // Without Wine binaries on disk, Box64WineRuntimeBackend.isAvailable() is false and NO placeholder intercepts launch
+        vm.launchGame()
+
+        assertEquals(0, launchedRequests.size)
+        assertEquals(GameLaunchPhase.FAILED, vm.uiState.value.gameRuntime.phase)
+        assertNotNull(vm.uiState.value.popupDialog)
+        assertEquals("运行组件未就绪", vm.uiState.value.popupDialog?.title)
+        assertEquals("navigate_download", vm.uiState.value.popupDialog?.confirmActionId)
     }
 }

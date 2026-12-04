@@ -248,15 +248,14 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(settings = settingsMgr.current) }
         val paths = CapabilityStoragePathProvider(app)
         val roomMgr = ComponentRoomManager(paths)
-        if (GameRuntimeBackendRegistry.listBackends().none { it.backendId == Box64WineRuntimeBackend.BACKEND_ID }) {
-            GameRuntimeBackendRegistry.register(
-                Box64WineRuntimeBackend(
-                    pathProvider = paths,
-                    roomManager = roomMgr,
-                    settingsProvider = { settingsMgr.current }
-                )
+        // Always register Box64WineRuntimeBackend with live settingsProvider so declared toggles/choices take effect.
+        GameRuntimeBackendRegistry.register(
+            Box64WineRuntimeBackend(
+                pathProvider = paths,
+                roomManager = roomMgr,
+                settingsProvider = { settingsMgr.current }
             )
-        }
+        )
         registerStopGameReceiverIfNeeded(app)
         initializeAboutConfigAndChannel(context = app)
         refreshHomeStatus(notifyOnIssues = false)
@@ -739,19 +738,30 @@ class MainViewModel @JvmOverloads constructor(
         }
         val backend = GameRuntimeBackendRegistry.resolveBestBackend()
         if (backend == null) {
-            val msg = "未找到可用的游戏运行时后端"
+            val diagDetail = appContext?.let { ctx ->
+                val paths = CapabilityStoragePathProvider(ctx)
+                val hasAicr = paths.resolveAicrBinary() != null
+                val hasWine = File(paths.bionicWineDir, "bin/wine").isFile ||
+                    File(paths.depsWineDir, "bin/wine").isFile
+                when {
+                    !hasAicr && !hasWine -> "未检测到 Box64 + Wine 运行时及原生引擎（libaicr.so），请前往「下载」页安装具名版本的 AICP 组件包。"
+                    !hasAicr -> "未检测到原生兼容引擎（libaicr.so），请重新安装启动器或前往「下载」页补全 AICP 组件包。"
+                    !hasWine -> "未检测到可用的 Wine 运行时（deps/bionic_wine 或 deps/wine），请前往「下载」页安装 AICP 组件包。"
+                    else -> "Box64 + Wine 运行时未就绪，请前往「下载」页检查并重新安装 AICP 组件包。"
+                }
+            } ?: "未检测到可用的 Box64 + Wine 运行时，请前往「下载」页安装具名版本的 AICP 组件包。"
             _uiState.update { state ->
                 state.copy(
                     gameRuntime = state.gameRuntime.copy(
                         phase = GameLaunchPhase.FAILED,
-                        errorMessage = msg,
-                        statusMessage = msg
+                        errorMessage = diagDetail,
+                        statusMessage = diagDetail
                     )
                 )
             }
             showPopupDialog(
-                title = "无法启动游戏",
-                message = msg,
+                title = "运行组件未就绪",
+                message = diagDetail,
                 confirmLabel = "前往下载页",
                 confirmActionId = "navigate_download",
                 dismissLabel = "关闭"
