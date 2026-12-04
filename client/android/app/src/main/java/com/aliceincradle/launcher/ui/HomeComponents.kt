@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
@@ -129,7 +131,7 @@ internal fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, top = 12.dp, end = 82.dp, bottom = 20.dp),
+                .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             HomeHeaderStrip(
@@ -158,35 +160,46 @@ internal fun HomeScreen(
                 RejectedComponentNoticeCard(notices = homeState.roomScan.rejectedNotices)
             }
 
-            if (aicpLayout != null) {
-                DeclaredAicpStatusCard(
-                    layout = aicpLayout,
-                    homeState = homeState,
-                    onNavigateDownload = { onAction("navigate_download") },
-                    onNavigateSettings = { onAction("navigate_settings") }
-                )
-            } else {
-                AiclSelfStatusAndConfigCard(
-                    versionLabel = versionMeta.versionName,
-                    editionName = editionName,
-                    homeState = homeState,
-                    settings = settings,
-                    onNavigateDownload = { onAction("navigate_download") },
-                    onNavigateSettings = { onAction("navigate_settings") }
+            // Local split lane: upper header & telemetry stay full-width; lower status cards sit beside the right action rail without overlap
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (aicpLayout != null) {
+                        DeclaredAicpStatusCard(
+                            layout = aicpLayout,
+                            homeState = homeState,
+                            onNavigateDownload = { onAction("navigate_download") },
+                            onNavigateSettings = { onAction("navigate_settings") }
+                        )
+                    } else {
+                        AiclSelfStatusAndConfigCard(
+                            versionLabel = versionMeta.versionName,
+                            editionName = editionName,
+                            homeState = homeState,
+                            settings = settings,
+                            onNavigateDownload = { onAction("navigate_download") },
+                            onNavigateSettings = { onAction("navigate_settings") }
+                        )
+                    }
+                }
+
+                HomeRightActionRail(
+                    aicpLayout = aicpLayout,
+                    isGameRunning = isGameRunning,
+                    smoothAnimations = settings.smoothAnimationsEnabled,
+                    onAction = onAction,
+                    modifier = Modifier.padding(bottom = 2.dp)
                 )
             }
-        }
 
-        // Hand-drawn Ver.B style right vertical action rail using pure native Android Material Icons
-        HomeRightActionRail(
-            aicpLayout = aicpLayout,
-            isGameRunning = isGameRunning,
-            smoothAnimations = settings.smoothAnimationsEnabled,
-            onAction = onAction,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 18.dp)
-        )
+            Spacer(modifier = Modifier.height(12.dp))
+        }
     }
 
     activeTelemetryDialog?.let { kind ->
@@ -220,18 +233,23 @@ private fun HomeHeaderStrip(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "AliceInCradle Launcher",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "$versionLabel · ${editionName.ifBlank { "标准构建" }}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(modifier = Modifier.width(8.dp))
         Surface(
             shape = CircleShape,
             color = if (aicpLoaded) {
@@ -281,13 +299,13 @@ private fun HomeTelemetryCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TelemetryRingGauge(
@@ -295,24 +313,27 @@ private fun HomeTelemetryCard(
                     percent = telemetry.memoryPercent,
                     accent = MaterialTheme.colorScheme.primary,
                     smoothAnimations = smoothAnimations,
-                    onClick = { onGaugeClick(TelemetryMetricDialogKind.MEMORY) }
+                    onClick = { onGaugeClick(TelemetryMetricDialogKind.MEMORY) },
+                    modifier = Modifier.weight(1f)
                 )
                 TelemetryRingGauge(
                     label = "CPU",
                     percent = telemetry.cpuPercent,
                     accent = MaterialTheme.colorScheme.tertiary,
                     smoothAnimations = smoothAnimations,
-                    onClick = { onGaugeClick(TelemetryMetricDialogKind.CPU) }
+                    onClick = { onGaugeClick(TelemetryMetricDialogKind.CPU) },
+                    modifier = Modifier.weight(1f)
                 )
                 TelemetryRingGauge(
                     label = "GPU",
                     percent = telemetry.gpuPercent,
                     accent = MaterialTheme.colorScheme.secondary,
                     smoothAnimations = smoothAnimations,
-                    onClick = { onGaugeClick(TelemetryMetricDialogKind.GPU) }
+                    onClick = { onGaugeClick(TelemetryMetricDialogKind.GPU) },
+                    modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             ThermalCompactChip(
                 tempC = telemetry.temperatureCelsius,
                 onClick = { onGaugeClick(TelemetryMetricDialogKind.THERMAL) }
@@ -327,7 +348,8 @@ private fun TelemetryRingGauge(
     percent: Float,
     accent: Color,
     smoothAnimations: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val target = percent.coerceIn(0f, 1f)
     val animatedSweep by animateFloatAsState(
@@ -340,16 +362,16 @@ private fun TelemetryRingGauge(
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .semantics { contentDescription = "$label $pctInt%" },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box(
-            modifier = Modifier.size(52.dp),
+            modifier = Modifier.size(54.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -398,12 +420,13 @@ private fun ThermalCompactChip(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
+            .widthIn(min = 66.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("home_thermal_chip")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -750,15 +773,19 @@ private fun StatusKeyValueRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.42f)
         )
-        Spacer(modifier = Modifier.weight(1f))
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.58f)
         )
     }
 }
@@ -810,7 +837,7 @@ private fun HomeRightActionRail(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             actions.forEach { action ->
                 val icon = resolveNativeMaterialIcon(action.icon)
@@ -820,7 +847,7 @@ private fun HomeRightActionRail(
                         shape = CircleShape,
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(50.dp)
                             .testTag("home_action_${action.id}")
                     ) {
                         Icon(
@@ -836,7 +863,7 @@ private fun HomeRightActionRail(
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(44.dp)
                             .testTag("home_action_${action.id}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {

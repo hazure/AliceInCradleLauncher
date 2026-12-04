@@ -62,16 +62,18 @@ object ComponentManifestParser {
 
     private fun toDescriptor(obj: JSONObject): RuntimeComponentDescriptor? {
         val id = obj.optString("id").trim()
+        val rawVersion = obj.optString("version").trim()
         val url = obj.optString("downloadUrl").trim()
         val sha = obj.optString("sha256").trim().lowercase(Locale.ROOT)
         val magic = obj.optString("magic").trim().lowercase(Locale.ROOT)
         if (!ID_REGEX.matches(id) || id == "." || id == "..") return null
+        if (rawVersion.equals("latest", ignoreCase = true)) return null
         if (!url.startsWith("https://", ignoreCase = true)) return null
         if (!SHA256_REGEX.matches(sha)) return null
         if (magic.isNotEmpty() && !HEX_REGEX.matches(magic)) return null
         return RuntimeComponentDescriptor(
             id = id,
-            version = obj.optString("version").trim().ifEmpty { "0" },
+            version = rawVersion.ifEmpty { "0" },
             downloadUrl = url,
             sha256 = sha,
             enabled = obj.optBoolean("enabled", true),

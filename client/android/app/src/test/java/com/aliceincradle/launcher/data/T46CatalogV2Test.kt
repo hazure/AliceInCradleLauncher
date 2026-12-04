@@ -396,6 +396,115 @@ class T46CatalogV2Test {
     }
 
     @Test
+    fun parseCatalogParsesConcreteAicpComponentsAndBlocksLatestAndBadTarZipSlip() {
+        val sampleSha = "a".repeat(64)
+        val jsonWithAicp = """
+            {
+              "schemaVersion": 2,
+              "items": [
+                {
+                  "id": "aic-win-latest",
+                  "name": "Alice In Cradle",
+                  "version": "0.30i",
+                  "category": "VANILLA_GAME",
+                  "channel": "STABLE",
+                  "sourceType": "OFFICIAL_WEB"
+                },
+                {
+                  "id": "aicp-bad-latest",
+                  "name": "Bad Latest AICP",
+                  "version": "latest",
+                  "category": "AICP",
+                  "channel": "STABLE",
+                  "sourceType": "GITHUB",
+                  "downloadUrl": "https://example.invalid/bad.zip",
+                  "sha256": "$sampleSha"
+                }
+              ],
+              "components": [
+                {
+                  "id": "aicp",
+                  "version": "v0.1.0g",
+                  "name": "AICP 核心兼容引擎",
+                  "category": "AICP",
+                  "downloadUrl": "https://github.com/hazure/AICP/releases/download/wine-bionic-arm64-the412-v19-r14/libaicr.so",
+                  "sha256": "$sampleSha",
+                  "sizeBytes": 2490520,
+                  "enabled": true
+                },
+                {
+                  "id": "aicp-comp-latest",
+                  "version": "latest",
+                  "name": "Should Be Skipped",
+                  "downloadUrl": "https://github.com/hazure/AICP/releases/download/tag/bad.tar.gz",
+                  "sha256": "$sampleSha",
+                  "enabled": true
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = RemoteCatalogFetcher().parseCatalogJson(jsonWithAicp, null)
+        assertEquals(listOf("aic-win-latest", "aicp-bad-latest", "aicp"), items.map { it.id })
+        val badItem = items[1]
+        assertEquals(DownloadContentStatus.DISABLED, badItem.status)
+        assertFalse(badItem.isCompatibleVersion)
+        assertTrue(badItem.errorMessage.orEmpty().contains("latest"))
+
+        val validAicp = items[2]
+        assertEquals(CatalogCategory.AICP, validAicp.categoryEnum)
+        assertEquals("v0.1.0g", validAicp.version)
+        assertEquals(DownloadContentStatus.AVAILABLE, validAicp.status)
+        assertEquals(sampleSha, validAicp.sha256)
+
+        // Verify tar.gz extractor extracts valid archives and blocks Zip-Slip
+        val tgzFile = createTarGzArchive(
+            tempFolder.newFile("sample_component.tar.gz"),
+            mapOf("root_pkg/bin/wine" to "wine-elf".toByteArray())
+        )
+        val outDir = tempFolder.newFolder("tar_out")
+        val extractor = CatalogExtractorRegistry.resolveForFile(tgzFile)!!
+        val manifest = extractor.extractWithManifest(tgzFile, outDir)
+        assertEquals("root_pkg", manifest.strippedRootDir)
+        assertTrue(File(outDir, "bin/wine").isFile)
+
+        val evilTgz = createTarGzArchive(
+            tempFolder.newFile("evil_component.tar.gz"),
+            mapOf("../../outside_tar.txt" to "bad".toByteArray())
+        )
+        var tarBlocked = false
+        try {
+            CatalogExtractorRegistry.resolveForFile(evilTgz)!!.extractWithManifest(evilTgz, tempFolder.newFolder("evil_tar_out"))
+        } catch (e: Exception) {
+            tarBlocked = e.message?.contains("Zip-Slip") == true
+        }
+        assertTrue("Tar.gz Zip-Slip traversal must be blocked", tarBlocked)
+    }
+
+    private fun createTarGzArchive(target: File, entries: Map<String, ByteArray>): File {
+        java.util.zip.GZIPOutputStream(FileOutputStream(target)).use { gz ->
+            entries.forEach { (path, content) ->
+                val header = ByteArray(512)
+                val nameBytes = path.toByteArray(StandardCharsets.UTF_8)
+                System.arraycopy(nameBytes, 0, header, 0, minOf(nameBytes.size, 100))
+                System.arraycopy("0000755\u0000".toByteArray(StandardCharsets.US_ASCII), 0, header, 100, 8)
+                val sizeStr = String.format("%011o\u0000", content.size)
+                System.arraycopy(sizeStr.toByteArray(StandardCharsets.US_ASCII), 0, header, 124, 12)
+                header[156] = '0'.code.toByte()
+                System.arraycopy("ustar\u0000".toByteArray(StandardCharsets.US_ASCII), 0, header, 257, 6)
+                gz.write(header)
+                gz.write(content)
+                val rem = content.size % 512
+                if (rem != 0) {
+                    gz.write(ByteArray(512 - rem))
+                }
+            }
+            gz.write(ByteArray(1024))
+        }
+        return target
+    }
+
+    @Test
     fun resolveApplicationContextSanity() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         assertTrue(ctx.packageName.isNotBlank())

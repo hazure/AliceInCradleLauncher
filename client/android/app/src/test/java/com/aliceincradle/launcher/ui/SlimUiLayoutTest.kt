@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aliceincradle.launcher.capability.ComponentLayoutParser
 import com.aliceincradle.launcher.capability.ComponentRoom
@@ -167,6 +169,24 @@ class SlimUiLayoutTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("home_aicp_declared_card").assertExists()
             composeRule.onNodeWithTag("home_action_launch_game").assertExists()
+
+            // Verify upper telemetry card spans wider than split status card (not globally squeezed by 82.dp)
+            val telemetryBounds = composeRule.onNodeWithTag("home_telemetry_card").getUnclippedBoundsInRoot()
+            val declaredBounds = composeRule.onNodeWithTag("home_aicp_declared_card").getUnclippedBoundsInRoot()
+            val railBounds = composeRule.onNodeWithTag("home_action_rail").getUnclippedBoundsInRoot()
+            val navBounds = composeRule.onNodeWithTag("main_bottom_navigation").getUnclippedBoundsInRoot()
+            assertTrue(
+                "Upper telemetry card must be wider than split status card (${telemetryBounds.right - telemetryBounds.left} vs ${declaredBounds.right - declaredBounds.left})",
+                (telemetryBounds.right - telemetryBounds.left) > (declaredBounds.right - declaredBounds.left) + 30.dp
+            )
+            assertTrue(
+                "Lower status card must not overlap right action rail (${declaredBounds.right} <= ${railBounds.left})",
+                declaredBounds.right <= railBounds.left
+            )
+            assertTrue(
+                "Icon-only NavigationBar should stay compact (${navBounds.bottom - navBounds.top})",
+                (navBounds.bottom - navBounds.top) <= 64.dp
+            )
         } finally {
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
