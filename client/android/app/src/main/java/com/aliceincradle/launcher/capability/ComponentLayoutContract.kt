@@ -9,23 +9,14 @@ import org.json.JSONObject
  * Self-describing component layout & settings declaration contract emitted by components
  * into their isolated room (`rooms/<id>/layout.json`) and rendered dynamically by AICL.
  */
-enum class ComponentLayerRole(val wireKey: String, val label: String) {
-    VISUAL_HOST("visual_host_ui_and_display", "可视化宿主界面与显示层"),
-    NON_VISUAL_ENGINE("non_visual_engine", "不可视化引擎"),
-    NON_VISUAL_RUNTIME("non_visual_runtime", "不可视化运行时"),
-    NON_VISUAL_TRANSLATOR("non_visual_translator", "不可视化转译器"),
-    NON_VISUAL_GRAPHICS("non_visual_graphics_layer", "不可视化图形层"),
-    DISPLAY_BRIDGE("display_bridge_layer", "显示与输入桥接层"),
-    UNKNOWN("unknown", "未分类组件");
-
-    companion object {
-        fun fromRaw(raw: String?): ComponentLayerRole {
-            val clean = raw?.trim().orEmpty()
-            if (clean.isEmpty()) return UNKNOWN
-            return entries.firstOrNull { it.wireKey.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
-                ?: UNKNOWN
-        }
-    }
+enum class ComponentLayerRole(val wireKey: String) {
+    VISUAL_HOST("visual_host_ui_and_display"),
+    NON_VISUAL_ENGINE("non_visual_engine"),
+    NON_VISUAL_RUNTIME("non_visual_runtime"),
+    NON_VISUAL_TRANSLATOR("non_visual_translator"),
+    NON_VISUAL_GRAPHICS("non_visual_graphics_layer"),
+    DISPLAY_BRIDGE("display_bridge_layer"),
+    UNKNOWN("unknown");
 }
 
 data class LayoutLayerBoundary(
@@ -61,7 +52,7 @@ data class ComponentLayoutDescriptor(
 
 data class LayoutHashPolicy(
     val verifyOnLaunch: Boolean = true,
-    val requireLayoutFile: Boolean = true,
+    val requireLayoutFile: Boolean = false,
     val onMismatch: String = "block_and_prompt_reinstall",
     val mismatchTitle: String = "组件哈希校验失败",
     val mismatchMessage: String = "检测到组件文件摘要不匹配，已阻止启动，请在「下载」页卸载并重新安装对应组件。"
@@ -240,7 +231,7 @@ object ComponentLayoutParser {
             val hashObj = root.optJSONObject("hashPolicy")
             val hashPolicy = LayoutHashPolicy(
                 verifyOnLaunch = hashObj?.optBoolean("verifyOnLaunch", true) ?: true,
-                requireLayoutFile = hashObj?.optBoolean("requireLayoutFile", true) ?: true,
+                requireLayoutFile = hashObj?.optBoolean("requireLayoutFile", false) ?: false,
                 onMismatch = hashObj?.optString("onMismatch", "block_and_prompt_reinstall")
                     ?.ifBlank { "block_and_prompt_reinstall" } ?: "block_and_prompt_reinstall",
                 mismatchTitle = UiTextSanitizer.stripEmoji(

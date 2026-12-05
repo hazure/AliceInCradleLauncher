@@ -44,7 +44,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.BugReport
@@ -64,14 +63,12 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -86,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -103,7 +101,6 @@ import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
 import com.aliceincradle.launcher.capability.LayoutSettingItem
 import com.aliceincradle.launcher.capability.RoomScanSummary
 import com.aliceincradle.launcher.data.AboutPageState
-import com.aliceincradle.launcher.data.AiclLogLevel
 import com.aliceincradle.launcher.data.AiclSettingsSnapshot
 import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.data.AppVersionComparator
@@ -214,10 +211,10 @@ internal fun MoreScreen(
     onToggleSmoothAnimations: (Boolean) -> Unit = {},
     onTogglePredictiveBack: (Boolean) -> Unit = {},
     onToggleVerifyHashes: (Boolean) -> Unit = {},
-    onSelectLogLevel: (AiclLogLevel) -> Unit = {},
     onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>> = { k, v -> Result.success(k to v) },
     onRemoveCustomEnvVar: (String) -> Unit = {},
     onListExportableLogFiles: () -> List<File> = { emptyList() },
+    onDeleteLogFile: (File) -> Result<Boolean> = { Result.success(true) },
     onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
     onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
     onComponentAction: (String) -> Unit = {},
@@ -256,10 +253,10 @@ internal fun MoreScreen(
                 onToggleSmoothAnimations = onToggleSmoothAnimations,
                 onTogglePredictiveBack = onTogglePredictiveBack,
                 onToggleVerifyHashes = onToggleVerifyHashes,
-                onSelectLogLevel = onSelectLogLevel,
                 onUpsertCustomEnvVar = onUpsertCustomEnvVar,
                 onRemoveCustomEnvVar = onRemoveCustomEnvVar,
                 onListExportableLogFiles = onListExportableLogFiles,
+                onDeleteLogFile = onDeleteLogFile,
                 onSetDeclaredToggle = onSetDeclaredToggle,
                 onSetDeclaredValue = onSetDeclaredValue,
                 onComponentAction = onComponentAction,
@@ -280,85 +277,126 @@ internal fun MoreScreen(
 }
 
 @Composable
-private fun MoreRootMenuScreen(
+internal fun MoreRootMenuScreen(
     menuItems: List<MoreMenuItem>,
     onItemClick: (MoreDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val versionMeta = remember(context) { resolveAppVersionMetadata(context) }
+    val versionLabel = remember(versionMeta.versionName) {
+        if (versionMeta.versionName.startsWith("v", ignoreCase = true) ||
+            versionMeta.versionName == "--"
+        ) {
+            versionMeta.versionName
+        } else {
+            "v${versionMeta.versionName}"
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .testTag("more_menu_screen")
     ) {
-        val compactMode = maxHeight < 360.dp
-        val rootModifier = if (compactMode) {
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 16.dp)
-        } else {
-            Modifier
-                .fillMaxSize()
-                .padding(vertical = 16.dp)
-        }
-
-        Column(
-            modifier = rootModifier,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (!compactMode) {
-                Spacer(modifier = Modifier.weight(0.75f))
-            }
-
-            // Upper section: centered Banner (94% width = 3% side margins) + minimal version
+        val availableHeight = maxHeight
+        val compactMode = availableHeight < 460.dp
+        if (compactMode) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("more_logo_showcase"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                BrandBannerImage(
-                    modifier = Modifier.testTag("more_brand_banner"),
-                    contentDescription = versionMeta.appName
-                )
-                Text(
-                    text = if (versionMeta.versionName.startsWith("v", ignoreCase = true) ||
-                        versionMeta.versionName == "--"
-                    ) {
-                        versionMeta.versionName
-                    } else {
-                        "v${versionMeta.versionName}"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.testTag("more_minimal_version")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Lower section: extensible soft-coded vertical list of full-width dark pill buttons
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                menuItems.forEach { item ->
-                    MoreActionPillButton(
-                        item = item,
-                        onClick = { onItemClick(item.destination) }
+                Spacer(modifier = Modifier.height((availableHeight * 0.10f).coerceAtLeast(8.dp)))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("more_logo_showcase"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BrandBannerImage(
+                        modifier = Modifier.testTag("more_brand_banner"),
+                        contentDescription = versionMeta.appName
                     )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = versionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("more_minimal_version")
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    menuItems.forEach { item ->
+                        MoreActionPillButton(
+                            item = item,
+                            onClick = { onItemClick(item.destination) }
+                        )
+                    }
+                }
             }
+        } else {
+            // Exact 1 / 2 / 3 equal-thirds vertical layout matching IMG_20261205_132031.jpg:
+            // - Segment 1 (top 1/3): open whitespace
+            // - Segment 2 (middle 1/3): dual-theme transparent Banner Logo anchored onto the 2/3 boundary line
+            // - Segment 3 (bottom 1/3): version caption immediately below the 2/3 line + compact Settings/About entries
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Segment 1: top 1/3 whitespace
+                Spacer(modifier = Modifier.weight(1f))
 
-            if (!compactMode) {
-                Spacer(modifier = Modifier.weight(0.55f))
+                // Segment 2: middle 1/3 with Logo resting directly on the 2/3 height line
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("more_logo_showcase"),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    BrandBannerImage(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .testTag("more_brand_banner"),
+                        contentDescription = versionMeta.appName
+                    )
+                }
+
+                // Segment 3: bottom 1/3 starting immediately below the 2/3 height line
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    Text(
+                        text = versionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("more_minimal_version")
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        menuItems.forEach { item ->
+                            MoreActionPillButton(
+                                item = item,
+                                onClick = { onItemClick(item.destination) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -369,36 +407,36 @@ private fun MoreActionPillButton(
     item: MoreMenuItem,
     onClick: () -> Unit
 ) {
-    val pillBackground = Color(0xFF1C1C21)
-    val pillContent = Color(0xFFF3F3F7)
-    val pillBorder = BorderStroke(1.dp, Color(0xFF3E3E46))
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() >= 0.5f
+    val pillBackground = if (isLightTheme) Color(0xFFF1F2F6) else Color(0xFF1E1F24)
+    val pillContent = MaterialTheme.colorScheme.onSurface
 
     Surface(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 50.dp)
             .testTag("more_menu_${item.id}"),
         shape = CircleShape,
         color = pillBackground,
         contentColor = pillContent,
-        border = pillBorder
+        border = null
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 15.dp),
+                .padding(horizontal = 20.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(
                 imageVector = item.icon,
                 contentDescription = item.label,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
             Text(
                 text = item.label,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Medium
             )
         }
@@ -415,7 +453,12 @@ private fun MoreSubPageScaffold(
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(text = title, fontWeight = FontWeight.SemiBold) },
+            title = {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall
+                )
+            },
             windowInsets = WindowInsets(0, 0, 0, 0),
             navigationIcon = {
                 IconButton(
@@ -443,10 +486,10 @@ internal fun MoreSettingsSubScreen(
     onToggleSmoothAnimations: (Boolean) -> Unit = {},
     onTogglePredictiveBack: (Boolean) -> Unit = {},
     onToggleVerifyHashes: (Boolean) -> Unit = {},
-    onSelectLogLevel: (AiclLogLevel) -> Unit = {},
     onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>> = { k, v -> Result.success(k to v) },
     onRemoveCustomEnvVar: (String) -> Unit = {},
     onListExportableLogFiles: () -> List<File> = { emptyList() },
+    onDeleteLogFile: (File) -> Result<Boolean> = { Result.success(true) },
     onSetDeclaredToggle: (String, Boolean) -> Unit = { _, _ -> },
     onSetDeclaredValue: (String, String) -> Unit = { _, _ -> },
     onComponentAction: (String) -> Unit = {},
@@ -540,13 +583,13 @@ internal fun MoreSettingsSubScreen(
                 }
             }
 
-            // 1.5 Log File Level, Native Log Export & Custom Environment Variables
+            // 1.5 Runtime Wine Log Export/Delete & Custom Environment Variables
             LoggingAndCustomEnvSettingsCard(
                 settings = settings,
-                onSelectLogLevel = onSelectLogLevel,
                 onUpsertCustomEnvVar = onUpsertCustomEnvVar,
                 onRemoveCustomEnvVar = onRemoveCustomEnvVar,
                 onListExportableLogFiles = onListExportableLogFiles,
+                onDeleteLogFile = onDeleteLogFile,
                 onShowSnackbar = onShowSnackbar
             )
 
@@ -572,23 +615,17 @@ internal fun MoreSettingsSubScreen(
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "未安装具名自描述组件",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
+                                text = if (roomScan.coreRuntimeReady) "核心运行组件已就绪" else "暂无扩展组件配置项",
+                                style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "组件运行开关由组件自带的 layout.json 声明驱动。请前往「下载」页安装具名版本 AICP 组件后自动载入配置。",
+                                text = if (roomScan.coreRuntimeReady) {
+                                    "当前运行组件无需声明文件即可直接使用；若组件包含扩展配置声明，相关选项将自动显示在此处。"
+                                } else {
+                                    "可通过底栏「下载」安装运行组件；若组件附带扩展配置声明，相关开关将自动显示在此处。"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalIconButton(
-                            onClick = { onComponentAction("navigate_download") },
-                            modifier = Modifier.testTag("settings_go_download_icon")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "前往下载页"
                             )
                         }
                     }
@@ -613,10 +650,10 @@ internal fun MoreSettingsSubScreen(
 @Composable
 private fun LoggingAndCustomEnvSettingsCard(
     settings: AiclSettingsSnapshot,
-    onSelectLogLevel: (AiclLogLevel) -> Unit,
     onUpsertCustomEnvVar: (String, String) -> Result<Pair<String, String>>,
     onRemoveCustomEnvVar: (String) -> Unit,
     onListExportableLogFiles: () -> List<File>,
+    onDeleteLogFile: (File) -> Result<Boolean>,
     onShowSnackbar: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -624,9 +661,11 @@ private fun LoggingAndCustomEnvSettingsCard(
     var envValueDraft by remember { mutableStateOf("") }
     var envValidationError by remember { mutableStateOf<String?>(null) }
 
-    val availableLogs = remember(settings.logLevel) { onListExportableLogFiles() }
+    var logRefreshTick by remember { mutableStateOf(0) }
+    val availableLogs = remember(logRefreshTick) { onListExportableLogFiles() }
     var selectedLogIndex by remember(availableLogs) { mutableStateOf(0) }
-    val selectedLogFile = availableLogs.getOrNull(selectedLogIndex) ?: availableLogs.firstOrNull()
+    val safeSelectedIndex = selectedLogIndex.coerceIn(0, (availableLogs.size - 1).coerceAtLeast(0))
+    val selectedLogFile = availableLogs.getOrNull(safeSelectedIndex)
     var pendingSaveLogFile by remember { mutableStateOf<File?>(null) }
 
     val createDocLauncher = rememberLauncherForActivityResult(
@@ -673,31 +712,11 @@ private fun LoggingAndCustomEnvSettingsCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "日志文件级别与导出",
+                    text = "运行时日志管理",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AiclLogLevel.entries.forEach { level ->
-                    FilterChip(
-                        selected = settings.logLevel == level,
-                        onClick = { onSelectLogLevel(level) },
-                        label = { Text(level.label, maxLines = 1) },
-                        modifier = Modifier.testTag("settings_log_level_${level.key}")
-                    )
-                }
-            }
-            Text(
-                text = "${settings.logLevel.description} · WINEDEBUG=${settings.logLevel.wineDebugValue}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("settings_log_winedebug_hint")
-            )
 
             if (availableLogs.size > 1) {
                 FlowRow(
@@ -707,7 +726,7 @@ private fun LoggingAndCustomEnvSettingsCard(
                 ) {
                     availableLogs.forEachIndexed { idx, file ->
                         FilterChip(
-                            selected = idx == selectedLogIndex,
+                            selected = idx == safeSelectedIndex,
                             onClick = { selectedLogIndex = idx },
                             label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("settings_log_file_chip_$idx")
@@ -722,29 +741,46 @@ private fun LoggingAndCustomEnvSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = selectedLogFile?.name ?: "aicl.log",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = selectedLogFile?.let { "当前可选日志 · ${formatFileSize(it.length())}" }
-                            ?: "导出时将自动生成当前运行日志快照",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (selectedLogFile != null) {
+                        Text(
+                            text = selectedLogFile.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("settings_log_selected_name")
+                        )
+                        Text(
+                            text = "大小 · ${formatFileSize(selectedLogFile.length())}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("settings_log_selected_size")
+                        )
+                    } else {
+                        Text(
+                            text = "暂无日志文件",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("settings_log_empty_state")
+                        )
+                        Text(
+                            text = "启动容器后将自动生成并轮转 wine.log",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = {
-                        val freshLogs = onListExportableLogFiles()
-                        val target = selectedLogFile?.takeIf { it.isFile } ?: freshLogs.firstOrNull()
+                        val target = selectedLogFile?.takeIf { it.isFile }
                         if (target == null) {
                             onShowSnackbar("暂无可导出的日志文件")
-                            return@FilledTonalIconButton
+                            return@SoftCircleIconButton
                         }
                         pendingSaveLogFile = target
                         try {
@@ -759,20 +795,21 @@ private fun LoggingAndCustomEnvSettingsCard(
                             onShowSnackbar("无权限调用系统文件保存组件")
                         }
                     },
+                    enabled = selectedLogFile != null,
                     modifier = Modifier.testTag("settings_log_export_save")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.SaveAlt,
-                        contentDescription = "另存为日志文件"
+                        contentDescription = "另存为日志文件",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = {
-                        val freshLogs = onListExportableLogFiles()
-                        val target = selectedLogFile?.takeIf { it.isFile } ?: freshLogs.firstOrNull()
+                        val target = selectedLogFile?.takeIf { it.isFile }
                         if (target == null) {
                             onShowSnackbar("暂无可分享的日志文件")
-                            return@FilledTonalIconButton
+                            return@SoftCircleIconButton
                         }
                         LogExportHelper.buildShareLogIntent(context, target)
                             .onSuccess { chooserIntent ->
@@ -790,11 +827,35 @@ private fun LoggingAndCustomEnvSettingsCard(
                                 onShowSnackbar(err.message ?: "无法准备日志分享")
                             }
                     },
+                    enabled = selectedLogFile != null,
                     modifier = Modifier.testTag("settings_log_export_share")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "分享日志文件"
+                        contentDescription = "分享日志文件",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                SoftCircleIconButton(
+                    onClick = {
+                        val target = selectedLogFile?.takeIf { it.isFile }
+                        if (target == null) {
+                            onShowSnackbar("暂无可删除的日志文件")
+                            return@SoftCircleIconButton
+                        }
+                        onDeleteLogFile(target).onSuccess {
+                            selectedLogIndex = 0
+                            logRefreshTick++
+                        }
+                    },
+                    enabled = selectedLogFile != null,
+                    destructive = true,
+                    modifier = Modifier.testTag("settings_log_delete")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "删除日志文件",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -818,7 +879,7 @@ private fun LoggingAndCustomEnvSettingsCard(
                 )
             }
             Text(
-                text = "启动 Box64 + Wine 时注入自定义键值（支持覆盖 WINEDEBUG、DXVK_*、BOX64_* 等，禁止危险或遗留变量）。",
+                text = "日志行为与运行参数完全由下方自定义环境变量控制（例如设置 WINEDEBUG、DXVK_HUD、BOX64_* 等，禁止危险或遗留变量）。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -848,7 +909,7 @@ private fun LoggingAndCustomEnvSettingsCard(
                     inputTag = "settings_env_value_input",
                     modifier = Modifier.weight(0.54f)
                 )
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = {
                         onUpsertCustomEnvVar(envKeyDraft, envValueDraft)
                             .onSuccess {
@@ -864,7 +925,8 @@ private fun LoggingAndCustomEnvSettingsCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
-                        contentDescription = "添加或更新环境变量"
+                        contentDescription = "添加或更新环境变量",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -920,8 +982,10 @@ private fun LoggingAndCustomEnvSettingsCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
+                                SoftCircleIconButton(
                                     onClick = { onRemoveCustomEnvVar(key) },
+                                    destructive = true,
+                                    size = 36.dp,
                                     modifier = Modifier.testTag("settings_env_delete_$key")
                                 ) {
                                     Icon(
@@ -1070,20 +1134,25 @@ private fun DeclaredComponentSettingsSection(
                         )
                         Text(
                             text = "${group.title} (${layout.version})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.titleMedium
                         )
                     }
                     HorizontalDivider()
-                    group.items.forEach { item ->
-                        DeclaredSettingItemRow(
-                            item = item,
-                            settings = settings,
-                            onSetDeclaredToggle = onSetDeclaredToggle,
-                            onSetDeclaredValue = onSetDeclaredValue,
-                            onComponentAction = onComponentAction
-                        )
-                    }
+                    group.items
+                        .filterNot {
+                            (it.type == "action" && it.actionId.equals("navigate_download", ignoreCase = true)) ||
+                                it.key == "box64_log" ||
+                                it.envKey.equals("WINEDEBUG", ignoreCase = true)
+                        }
+                        .forEach { item ->
+                            DeclaredSettingItemRow(
+                                item = item,
+                                settings = settings,
+                                onSetDeclaredToggle = onSetDeclaredToggle,
+                                onSetDeclaredValue = onSetDeclaredValue,
+                                onComponentAction = onComponentAction
+                            )
+                        }
                 }
             }
         }
@@ -1179,13 +1248,14 @@ private fun DeclaredSettingItemRow(
                         )
                     }
                 }
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = { onComponentAction(item.actionId.ifBlank { item.key }) },
                     modifier = Modifier.testTag("settings_declared_action_${item.key}")
                 ) {
                     Icon(
                         imageVector = resolveNativeMaterialIcon(item.icon),
-                        contentDescription = item.title
+                        contentDescription = item.title,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1388,7 +1458,7 @@ private fun AboutUpdateCard(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = onCheckUpdate,
                     enabled = !isChecking,
                     modifier = Modifier.testTag("about_check_update_button")
@@ -1401,7 +1471,8 @@ private fun AboutUpdateCard(
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.Update,
-                            contentDescription = "检查更新"
+                            contentDescription = "检查更新",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1481,13 +1552,14 @@ private fun UpdateCheckStatusBanner(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    FilledTonalIconButton(
+                    SoftCircleIconButton(
                         onClick = { onOpenUrl(targetUrl) },
                         modifier = Modifier.testTag("about_update_download_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = "前往下载"
+                            contentDescription = "前往下载",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1542,10 +1614,14 @@ private fun UpdateCheckStatusBanner(
                 }
                 val infoUrl = updateState.downloadUrl?.takeIf { it.isNotBlank() }
                 if (infoUrl != null) {
-                    IconButton(onClick = { onOpenUrl(infoUrl) }) {
+                    SoftCircleIconButton(
+                        onClick = { onOpenUrl(infoUrl) },
+                        size = 36.dp
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = "浏览器查看"
+                            contentDescription = "浏览器查看",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1679,17 +1755,18 @@ private fun AboutRepositoryCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = { onOpenUrl(repository.repoUrl) },
                     modifier = Modifier.testTag("about_repo_open_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = "打开仓库"
+                        contentDescription = "打开仓库",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                OutlinedIconButton(
+                SoftCircleIconButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(repository.repoUrl))
                         onShowSnackbar("已复制仓库链接")
@@ -1698,7 +1775,8 @@ private fun AboutRepositoryCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "复制链接"
+                        contentDescription = "复制链接",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

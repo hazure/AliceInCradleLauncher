@@ -182,8 +182,8 @@ class BrandAssetProvider(
             placeholderRes = R.drawable.ic_brand_logo,
             logoLightRes = R.drawable.ic_brand_logo_light,
             notificationIconRes = R.drawable.ic_stat_aicl,
-            bannerRes = R.drawable.ic_aicl_banner,
-            bannerLightRes = R.drawable.ic_aicl_banner
+            bannerRes = R.drawable.ic_aicl_banner_dark,
+            bannerLightRes = R.drawable.ic_aicl_banner_light
         )
 
         fun customLogoFile(filesDir: File): File = File(File(filesDir, BRAND_DIR), CUSTOM_LOGO_FILE_NAME)

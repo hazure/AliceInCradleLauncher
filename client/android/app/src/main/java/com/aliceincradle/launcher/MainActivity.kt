@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.aliceincradle.launcher.data.AgreementManager
 import com.aliceincradle.launcher.data.AiclThemeMode
 import com.aliceincradle.launcher.ui.AgreementScreen
+import com.aliceincradle.launcher.ui.AiclTypography
 import com.aliceincradle.launcher.ui.MainScreen
 import com.aliceincradle.launcher.ui.MainViewModel
 
@@ -36,7 +37,8 @@ class MainActivity : ComponentActivity() {
                 AiclThemeMode.LIGHT -> false
             }
             MaterialTheme(
-                colorScheme = if (isDarkTheme) darkColorScheme() else lightColorScheme()
+                colorScheme = if (isDarkTheme) darkColorScheme() else lightColorScheme(),
+                typography = AiclTypography
             ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (!hasAgreed) {

@@ -10,8 +10,8 @@ import java.io.FileInputStream
 import java.io.IOException
 
 /**
- * Discovers sandboxed log files via [StoragePathProvider] and exports them using
- * Android native `Intent.ACTION_SEND` (share sheet) or `Intent.ACTION_CREATE_DOCUMENT` (SAF).
+ * Discovers, exports, and safely deletes sandboxed runtime log files (`wine.log`, `wine.1.log`..`wine.3.log`)
+ * resolved exclusively via [StoragePathProvider].
  */
 object LogExportHelper {
     private const val TAG = "AICL_LOG_EXPORT"
@@ -19,15 +19,12 @@ object LogExportHelper {
 
     fun listExportableLogFiles(paths: StoragePathProvider): List<File> {
         val candidates = mutableListOf<File>()
-        val logDirs = listOf(
-            paths.logsDir,
-            File(paths.filesRoot, StoragePathProvider.LOGS_DIR)
-        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+        val logDirs = allowedLogDirs(paths)
 
         for (dir in logDirs) {
             if (!dir.isDirectory) continue
             dir.listFiles().orEmpty().forEach { f ->
-                if (f.isFile && f.canRead() && f.length() > 0L && isSupportedLogFileName(f.name)) {
+                if (f.isFile && f.canRead() && isSupportedLogFileName(f.name)) {
                     candidates.add(f)
                 }
             }
@@ -38,21 +35,43 @@ object LogExportHelper {
         }
         return candidates
             .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-            .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
+            .sortedWith(
+                compareBy<File> { wineLogSortPriority(it.name) }
+                    .thenByDescending { it.lastModified() }
+                    .thenBy { it.name }
+            )
     }
 
-    fun ensureCurrentLogFile(paths: StoragePathProvider, levelLabel: String): File {
-        AppLogger.flush()
-        val current = paths.appLogFile
-        if (!current.isFile || current.length() == 0L) {
-            AppLogger.i(TAG, "Initialized log file snapshot for export", "level" to levelLabel)
-            AppLogger.flush()
+    fun deleteLogFile(paths: StoragePathProvider, targetFile: File): Result<Boolean> {
+        return try {
+            val targetCanonical = targetFile.canonicalFile
+            val allowedRoots = allowedLogDirs(paths).map { it.canonicalFile }
+            val crashCanonical = paths.gameCrashLogFile.canonicalFile
+            val isInsideLogDir = allowedRoots.any { root ->
+                targetCanonical.path.startsWith(root.path + File.separator)
+            }
+            val isCrashLog = targetCanonical.path == crashCanonical.path
+            if (!isInsideLogDir && !isCrashLog) {
+                return Result.failure(SecurityException("拒绝删除日志目录之外的文件: ${targetFile.name}"))
+            }
+            if (!targetCanonical.isFile) {
+                return Result.failure(IOException("日志文件不存在: ${targetFile.name}"))
+            }
+            if (!targetCanonical.delete() || targetCanonical.exists()) {
+                return Result.failure(IOException("无法删除日志文件: ${targetFile.name}"))
+            }
+            Result.success(true)
+        } catch (e: IOException) {
+            AppLogger.w(TAG, "IOException deleting log file", e, "file" to targetFile.name)
+            Result.failure(e)
+        } catch (e: SecurityException) {
+            AppLogger.w(TAG, "SecurityException deleting log file", e, "file" to targetFile.name)
+            Result.failure(e)
         }
-        return current
     }
 
     fun buildCreateDocumentIntent(suggestedFileName: String): Intent {
-        val safeName = suggestedFileName.trim().ifEmpty { StoragePathProvider.APP_LOG_NAME }
+        val safeName = suggestedFileName.trim().ifEmpty { StoragePathProvider.WINE_LOG_NAME }
         return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/plain"
@@ -113,8 +132,23 @@ object LogExportHelper {
         }
     }
 
+    private fun allowedLogDirs(paths: StoragePathProvider): List<File> = listOf(
+        paths.logsDir,
+        File(paths.filesRoot, StoragePathProvider.LOGS_DIR)
+    ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+    private fun wineLogSortPriority(name: String): Int {
+        val lower = name.lowercase()
+        if (lower == StoragePathProvider.WINE_LOG_NAME) return 0
+        val rotated = Regex("""^wine\.(\d+)\.log$""").matchEntire(lower)
+        if (rotated != null) {
+            return rotated.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 50
+        }
+        return 100
+    }
+
     private fun isSupportedLogFileName(name: String): Boolean {
         val lower = name.lowercase()
-        return lower.endsWith(".log") || lower.endsWith(".log.1") || lower.endsWith(".txt")
+        return lower.endsWith(".log") || lower.endsWith(".txt")
     }
 }

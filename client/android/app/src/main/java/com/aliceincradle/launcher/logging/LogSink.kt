@@ -1,6 +1,7 @@
 package com.aliceincradle.launcher.logging
 
 import android.util.Log
+import com.aliceincradle.launcher.capability.StoragePathProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -39,12 +40,96 @@ class LogcatSink : LogSink {
 }
 
 /**
+ * Reverse-index runtime log rotator for `wine.log`:
+ * `wine.2.log -> wine.3.log`, `wine.1.log -> wine.2.log`, `wine.log -> wine.1.log`,
+ * then creates a fresh `wine.log` while enforcing [maxBackups] retention cap.
+ */
+object WineLogRotator {
+    private const val LOG_TAG = "AICL_WINE_LOG_ROTATOR"
+    private val rotationLock = Any()
+
+    fun backupFile(logsDir: File, index: Int, baseName: String = StoragePathProvider.WINE_LOG_NAME): File {
+        val dot = baseName.lastIndexOf('.')
+        val rotatedName = if (dot > 0) {
+            "${baseName.substring(0, dot)}.$index${baseName.substring(dot)}"
+        } else {
+            "$baseName.$index"
+        }
+        return File(logsDir, rotatedName)
+    }
+
+    fun rotateLogs(
+        logsDir: File,
+        baseName: String = StoragePathProvider.WINE_LOG_NAME,
+        maxBackups: Int = StoragePathProvider.WINE_LOG_MAX_BACKUPS
+    ): Result<File> = synchronized(rotationLock) {
+        val cap = maxBackups.coerceAtLeast(1)
+        try {
+            if (!logsDir.exists() && !logsDir.mkdirs()) {
+                return Result.failure(IOException("无法创建日志目录: ${logsDir.name}"))
+            }
+            val oldest = backupFile(logsDir, cap, baseName)
+            if (oldest.exists() && !oldest.delete()) {
+                Log.w(LOG_TAG, "Failed deleting oldest rotated log ${oldest.name}")
+            }
+            for (i in (cap - 1) downTo 1) {
+                val src = backupFile(logsDir, i, baseName)
+                val dst = backupFile(logsDir, i + 1, baseName)
+                renameIfExists(src, dst)
+            }
+            val current = File(logsDir, baseName)
+            val firstBackup = backupFile(logsDir, 1, baseName)
+            renameIfExists(current, firstBackup)
+            Result.success(current)
+        } catch (e: IOException) {
+            Log.w(LOG_TAG, "IOException rotating $baseName: ${e.message}")
+            Result.failure(e)
+        } catch (e: SecurityException) {
+            Log.w(LOG_TAG, "SecurityException rotating $baseName: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun rotateBeforeLaunch(
+        logsDir: File,
+        baseName: String = StoragePathProvider.WINE_LOG_NAME,
+        maxBackups: Int = StoragePathProvider.WINE_LOG_MAX_BACKUPS
+    ): Result<File> = synchronized(rotationLock) {
+        val current = rotateLogs(logsDir, baseName, maxBackups).getOrElse { return Result.failure(it) }
+        try {
+            FileOutputStream(current, false).use { it.flush() }
+            Result.success(current)
+        } catch (e: IOException) {
+            Log.w(LOG_TAG, "Failed creating fresh $baseName: ${e.message}")
+            Result.failure(e)
+        } catch (e: SecurityException) {
+            Log.w(LOG_TAG, "Permission denied creating fresh $baseName: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    private fun renameIfExists(src: File, dst: File) {
+        if (!src.isFile) return
+        if (dst.exists() && !dst.delete()) {
+            Log.w(LOG_TAG, "Failed clearing rotation destination ${dst.name}")
+        }
+        if (!src.renameTo(dst)) {
+            src.copyTo(dst, overwrite = true)
+            if (!src.delete()) {
+                Log.w(LOG_TAG, "Failed deleting source after fallback copy ${src.name}")
+            }
+        }
+    }
+}
+
+/**
  * Thread-safe size-bounded rotating file sink writing sanitized log records into
- * a soft-coded sandbox log file (e.g. `Logs/aicl.log`).
+ * a soft-coded sandbox log file (e.g. `Logs/wine.log`).
  */
 class RotatingFileLogSink(
     private val logFile: File,
-    private val maxBytes: Long = DEFAULT_MAX_BYTES
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val maxBackups: Int = StoragePathProvider.WINE_LOG_MAX_BACKUPS
 ) : LogSink {
     override val id: String = SINK_ID
 
@@ -73,14 +158,9 @@ class RotatingFileLogSink(
     }
 
     private fun rotateLocked() {
-        val backup = File(logFile.parentFile, "${logFile.name}.1")
-        if (backup.exists() && !backup.delete()) {
-            Log.w(LOG_TAG, "Failed deleting old rotated log ${backup.name}")
-        }
-        if (!logFile.renameTo(backup)) {
-            if (!logFile.delete()) {
-                Log.w(LOG_TAG, "Failed rotating oversized log ${logFile.name}")
-            }
+        val parent = logFile.parentFile ?: return
+        WineLogRotator.rotateLogs(parent, logFile.name, maxBackups).onFailure { err ->
+            Log.w(LOG_TAG, "Failed rotating oversized log ${logFile.name}: ${err.message}")
         }
     }
 

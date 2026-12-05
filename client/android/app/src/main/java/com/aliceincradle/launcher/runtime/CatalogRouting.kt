@@ -1285,49 +1285,60 @@ object CatalogInstallRouter {
                         sourceDir = staging,
                         verifyHashes = false
                     )
-                    if (roomOutcome is RoomLoadOutcome.RejectedMissingLayout &&
+                    if ((roomOutcome is RoomLoadOutcome.LoadedWithoutLayout || roomOutcome is RoomLoadOutcome.RejectedMissingLayout) &&
                         isSelfDescribingEnginePackage(item) &&
                         engineLayoutGenerator != null
                     ) {
-                        roomOutcome = roomMgr.materializeIntoRoom(
+                        val generated = roomMgr.materializeIntoRoom(
                             componentId = item.id,
                             displayName = item.title,
                             generator = engineLayoutGenerator,
                             verifyHashes = false
                         )
-                        if (roomOutcome is RoomLoadOutcome.Loaded) {
-                            roomOutcome.room.layoutFile.copyTo(
+                        if (generated is RoomLoadOutcome.Loaded) {
+                            roomOutcome = generated
+                            generated.room.layoutFile.copyTo(
                                 File(staging, CapabilityStoragePathProvider.ROOM_LAYOUT_FILE),
                                 overwrite = true
                             )
+                        } else if (generated is RoomLoadOutcome.RejectedInvalidLayout ||
+                            generated is RoomLoadOutcome.RejectedHashMismatch
+                        ) {
+                            roomOutcome = generated
                         }
                     }
                     val loadedOutcome = when (roomOutcome) {
                         is RoomLoadOutcome.Loaded -> roomOutcome
-                        is RoomLoadOutcome.RejectedMissingLayout ->
-                            throw InstallVerificationException(roomOutcome.message)
+                        is RoomLoadOutcome.LoadedWithoutLayout -> null
+                        is RoomLoadOutcome.RejectedMissingLayout -> null
                         is RoomLoadOutcome.RejectedInvalidLayout ->
                             throw InstallVerificationException(roomOutcome.message)
                         is RoomLoadOutcome.RejectedHashMismatch ->
                             throw InstallVerificationException(roomOutcome.message)
                     }
-                    provisionedRoomDir = loadedOutcome.room.roomDir
+                    if (loadedOutcome != null) {
+                        provisionedRoomDir = loadedOutcome.room.roomDir
+                    }
 
-                    // Hydrate embedded non-visual runtime layers (deps/bionic_wine, deps/box64, deps/dxvk, deps/dac_layer)
-                    // or a root Wine runtime tree into storageProvider.depsDir, then strictly verify 64-hex SHA-256 on disk.
+                    // Hydrate embedded runtime layers (deps/bionic_wine, deps/box64, deps/dxvk, deps/dac_layer)
+                    // or a root Wine runtime tree into storageProvider.depsDir; verify declared hashes when present.
                     val hydrated = hydrateUnifiedAicpBundleDeps(staging, storageProvider)
                     if (hydrated.isNotEmpty()) {
                         hydratedDepDirs.addAll(hydrated)
                         relocatedUnifiedDeps = true
                     }
-                    roomMgr.verifyComponentSpecsOnDisk(loadedOutcome.layout)?.let { mismatch ->
-                        throw InstallVerificationException(mismatch.message)
+                    loadedOutcome?.let { loaded ->
+                        roomMgr.verifyComponentSpecsOnDisk(loaded.layout)?.let { mismatch ->
+                            throw InstallVerificationException(mismatch.message)
+                        }
                     }
                 }
                 val targetDir = finalPlan.targetDir
                 swapDirectory(staging, targetDir)
                 if (isRuntimeDepArchive && RuntimeFilePermissions.hasWineRuntimeTree(targetDir)) {
                     RuntimeFilePermissions.ensureWineExecutablesAndPermissions(targetDir)
+                } else if (isRuntimeDepArchive && item.id.trim().lowercase(Locale.ROOT) in setOf("aicp-box64", "box64")) {
+                    RuntimeFilePermissions.ensureBox64ExecutablesAndPermissions(targetDir)
                 }
                 if (relocatedUnifiedDeps) {
                     PostInstallVerifier.verifyInstalledDir(targetDir)
@@ -1361,17 +1372,15 @@ object CatalogInstallRouter {
                                     overwrite = true
                                 )
                             }
-                            is RoomLoadOutcome.RejectedMissingLayout ->
-                                throw InstallVerificationException(roomOutcome.message)
+                            is RoomLoadOutcome.LoadedWithoutLayout,
+                            is RoomLoadOutcome.RejectedMissingLayout -> {
+                                AppLogger.i("AICL_CATALOG_INSTALL", "Proceeding with AICP binary install without layout.json", "id" to item.id)
+                            }
                             is RoomLoadOutcome.RejectedInvalidLayout ->
                                 throw InstallVerificationException(roomOutcome.message)
                             is RoomLoadOutcome.RejectedHashMismatch ->
                                 throw InstallVerificationException(roomOutcome.message)
                         }
-                    } else {
-                        throw InstallVerificationException(
-                            "组件「${item.title}」缺少自描述布局声明文件 (${CapabilityStoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
-                        )
                     }
                 }
                 finalDir = initialPlan.targetDir
@@ -1410,6 +1419,8 @@ object CatalogInstallRouter {
                 CapabilityStoragePathProvider.DXVK_DIR to storageProvider.dxvkDir,
                 CapabilityStoragePathProvider.DAC_LAYER_DIR to storageProvider.dacLayerDir
             )
+            val prevWineArch = RuntimeFilePermissions.detectWineRuntimeArch(storageProvider.bionicWineDir)
+            var updatedBionicWine = false
             for ((subName, targetDir) in mappings) {
                 val srcSub = File(embeddedDepsDir, subName)
                 if (srcSub.isDirectory && !srcSub.listFiles().isNullOrEmpty()) {
@@ -1418,9 +1429,17 @@ object CatalogInstallRouter {
                         subName == CapabilityStoragePathProvider.WINE_DIR
                     ) {
                         RuntimeFilePermissions.ensureWineExecutablesAndPermissions(targetDir)
+                        if (subName == CapabilityStoragePathProvider.BIONIC_WINE_DIR) {
+                            updatedBionicWine = true
+                        }
+                    } else if (subName == CapabilityStoragePathProvider.BOX64_DIR) {
+                        RuntimeFilePermissions.ensureBox64ExecutablesAndPermissions(targetDir)
                     }
                     hydrated.add(targetDir)
                 }
+            }
+            if (updatedBionicWine) {
+                resetPrefixIfWineArchChanged(prevWineArch, storageProvider)
             }
             if (embeddedDepsDir.listFiles().isNullOrEmpty()) {
                 embeddedDepsDir.delete()
@@ -1430,6 +1449,7 @@ object CatalogInstallRouter {
 
         // Single-archive Bionic Wine root bundle (bin/wine, bin/wineserver, or lib/wine/aarch64-unix/wine at root)
         if (RuntimeFilePermissions.hasWineRuntimeTree(staging)) {
+            val prevWineArch = RuntimeFilePermissions.detectWineRuntimeArch(storageProvider.bionicWineDir)
             val tempWineStage = File(storageProvider.depsDir, ".staging_unified_bionic_wine")
             if (tempWineStage.exists()) tempWineStage.deleteRecursively()
             tempWineStage.mkdirs()
@@ -1451,9 +1471,28 @@ object CatalogInstallRouter {
             }
             RuntimeFilePermissions.ensureWineExecutablesAndPermissions(tempWineStage)
             swapDirectory(tempWineStage, storageProvider.bionicWineDir)
+            resetPrefixIfWineArchChanged(prevWineArch, storageProvider)
             hydrated.add(storageProvider.bionicWineDir)
         }
         return hydrated
+    }
+
+    private fun resetPrefixIfWineArchChanged(
+        prevArch: WineRuntimeArch,
+        storageProvider: CapabilityStoragePathProvider
+    ) {
+        val newArch = RuntimeFilePermissions.detectWineRuntimeArch(storageProvider.bionicWineDir)
+        if (prevArch == WineRuntimeArch.UNKNOWN || newArch == WineRuntimeArch.UNKNOWN || prevArch == newArch) {
+            return
+        }
+        val prefixDir = storageProvider.bionicWinePrefixDir
+        if (prefixDir.exists()) {
+            val deleted = prefixDir.deleteRecursively()
+            AppLogger.i(
+                "AICL_INSTALL",
+                "Cleared stale Wine prefix after runtime architecture switch ($prevArch -> $newArch, deleted=$deleted)"
+            )
+        }
     }
 
     /**
@@ -1553,14 +1592,120 @@ object CatalogInstallRouter {
     }
 }
 
+internal enum class WineRuntimeArch {
+    X86_64,
+    ARM64EC,
+    UNKNOWN
+}
+
 internal object RuntimeFilePermissions {
     private const val TAG = "AICL_RT_PERM"
+    private const val ARM64EC_FEX_DLL = "libarm64ecfex.dll"
 
     fun hasWineRuntimeTree(dir: File): Boolean {
         if (!dir.isDirectory) return false
         return File(dir, "bin/wine").isFile ||
             File(dir, "bin/wineserver").isFile ||
+            File(dir, "lib/wine/x86_64-unix/wine").isFile ||
             File(dir, "lib/wine/aarch64-unix/wine").isFile
+    }
+
+    fun detectWineRuntimeArch(wineRoot: File): WineRuntimeArch {
+        if (!wineRoot.isDirectory) return WineRuntimeArch.UNKNOWN
+        if (File(wineRoot, "lib/wine/x86_64-unix/ntdll.so").isFile ||
+            File(wineRoot, "lib/wine/x86_64-unix").isDirectory
+        ) {
+            return WineRuntimeArch.X86_64
+        }
+        if (File(wineRoot, "lib/wine/aarch64-windows/ntdll.dll").isFile ||
+            (File(wineRoot, "lib/wine/aarch64-unix/ntdll.so").isFile &&
+                File(wineRoot, "lib/wine/aarch64-windows").isDirectory)
+        ) {
+            return WineRuntimeArch.ARM64EC
+        }
+        return WineRuntimeArch.UNKNOWN
+    }
+
+    fun hasNativeBox64Binary(box64Dir: File): Boolean {
+        if (!box64Dir.isDirectory) return false
+        return File(box64Dir, "box64").isFile ||
+            File(box64Dir, "bin/box64").isFile ||
+            File(box64Dir, "usr/bin/box64").isFile
+    }
+
+    fun hasArm64ecFexModule(
+        wineRoot: File,
+        box64Dir: File?,
+        prefixDir: File?,
+        extraLibsDir: File? = null
+    ): Boolean {
+        val candidates = buildList {
+            if (prefixDir != null) {
+                add(File(prefixDir, "drive_c/windows/system32/$ARM64EC_FEX_DLL"))
+            }
+            add(File(wineRoot, "lib/wine/aarch64-windows/$ARM64EC_FEX_DLL"))
+            add(File(wineRoot, "lib/$ARM64EC_FEX_DLL"))
+            if (box64Dir != null) {
+                add(File(box64Dir, ARM64EC_FEX_DLL))
+                add(File(box64Dir, "lib/$ARM64EC_FEX_DLL"))
+            }
+            if (extraLibsDir != null) {
+                add(File(extraLibsDir, ARM64EC_FEX_DLL))
+            }
+        }
+        return candidates.any { it.isFile && it.length() > 0L }
+    }
+
+    fun isAmd64WindowsPe(file: File): Boolean {
+        if (!file.isFile || file.length() < 64L) return false
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val dosHdr = ByteArray(64)
+                raf.readFully(dosHdr)
+                if (dosHdr[0] != 'M'.code.toByte() || dosHdr[1] != 'Z'.code.toByte()) {
+                    return false
+                }
+                val peOffset = ((dosHdr[0x3C].toInt() and 0xFF) or
+                    ((dosHdr[0x3D].toInt() and 0xFF) shl 8) or
+                    ((dosHdr[0x3E].toInt() and 0xFF) shl 16) or
+                    ((dosHdr[0x3F].toInt() and 0xFF) shl 24)).toLong()
+                if (peOffset < 64L || peOffset + 6L > raf.length()) {
+                    return false
+                }
+                raf.seek(peOffset)
+                val sigAndMachine = ByteArray(6)
+                raf.readFully(sigAndMachine)
+                if (sigAndMachine[0] != 'P'.code.toByte() ||
+                    sigAndMachine[1] != 'E'.code.toByte() ||
+                    sigAndMachine[2].toInt() != 0 ||
+                    sigAndMachine[3].toInt() != 0
+                ) {
+                    return false
+                }
+                val machine = (sigAndMachine[4].toInt() and 0xFF) or
+                    ((sigAndMachine[5].toInt() and 0xFF) shl 8)
+                machine == 0x8664
+            }
+        } catch (e: IOException) {
+            AppLogger.w(TAG, "Failed probing PE machine header for ${file.name}", e)
+            false
+        }
+    }
+
+    fun ensureBox64ExecutablesAndPermissions(box64Dir: File) {
+        if (!box64Dir.isDirectory) return
+        listOf(
+            File(box64Dir, "box64"),
+            File(box64Dir, "bin/box64"),
+            File(box64Dir, "usr/bin/box64")
+        ).forEach { f ->
+            if (f.isFile) {
+                f.setExecutable(true, false)
+            }
+        }
+        File(box64Dir, "bin").takeIf { it.isDirectory }?.listFiles().orEmpty().forEach { f ->
+            if (f.isFile) f.setExecutable(true, false)
+        }
     }
 
     fun ensureWineExecutablesInTree(rootDir: File) {
@@ -1577,20 +1722,29 @@ internal object RuntimeFilePermissions {
                     ensureWineExecutablesAndPermissions(sub)
                 }
             }
+            val box64Sub = File(depsDir, CapabilityStoragePathProvider.BOX64_DIR)
+            if (box64Sub.isDirectory) {
+                ensureBox64ExecutablesAndPermissions(box64Sub)
+            }
         }
     }
 
     fun ensureWineExecutablesAndPermissions(wineRoot: File) {
         if (!wineRoot.isDirectory) return
         val binDir = File(wineRoot, "bin")
-        val unixLibDir = File(wineRoot, "lib/wine/aarch64-unix")
-        val unixWine = File(unixLibDir, "wine")
+        val x86UnixLibDir = File(wineRoot, "lib/wine/x86_64-unix")
+        val armUnixLibDir = File(wineRoot, "lib/wine/aarch64-unix")
+        val unixLibDirs = listOf(x86UnixLibDir, armUnixLibDir)
+        val primaryUnixLibDir = if (File(x86UnixLibDir, "wine").isFile) x86UnixLibDir else armUnixLibDir
+        val unixWine = File(primaryUnixLibDir, "wine")
         val binWine = File(binDir, "wine")
 
-        if (unixLibDir.isDirectory) {
-            unixLibDir.listFiles().orEmpty().forEach { f ->
-                if (f.isFile) {
-                    f.setExecutable(true, false)
+        unixLibDirs.forEach { unixLibDir ->
+            if (unixLibDir.isDirectory) {
+                unixLibDir.listFiles().orEmpty().forEach { f ->
+                    if (f.isFile) {
+                        f.setExecutable(true, false)
+                    }
                 }
             }
         }
@@ -1602,14 +1756,14 @@ internal object RuntimeFilePermissions {
             if (isSymlink(binWine)) {
                 binWine.delete()
             }
-            val relTarget = "../lib/wine/aarch64-unix/wine"
+            val relTarget = "../lib/wine/${primaryUnixLibDir.name}/wine"
             val linked = createRelativeSymlink(binWine, relTarget)
             if (!linked || !binWine.isFile) {
                 if (isSymlink(binWine)) binWine.delete()
                 runCatching {
                     unixWine.copyTo(binWine, overwrite = true)
                 }.onFailure { err ->
-                    AppLogger.w(TAG, "Failed materializing bin/wine from lib/wine/aarch64-unix/wine", err)
+                    AppLogger.w(TAG, "Failed materializing bin/wine from lib/wine/${primaryUnixLibDir.name}/wine", err)
                 }
             }
         }

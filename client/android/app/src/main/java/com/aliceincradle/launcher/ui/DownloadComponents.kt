@@ -40,14 +40,10 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -72,7 +68,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.aliceincradle.launcher.capability.ComponentLayerRole
 import com.aliceincradle.launcher.data.CatalogCategory
 import com.aliceincradle.launcher.data.CatalogChannel
 import com.aliceincradle.launcher.data.CatalogOriginType
@@ -138,10 +133,10 @@ fun DownloadScreen(
                     .weight(1f)
                     .testTag("download_stats_text")
             )
-            IconButton(
+            SoftCircleIconButton(
                 onClick = onRefreshCatalog,
                 enabled = !state.isLoadingCatalog,
-                modifier = Modifier.size(32.dp)
+                size = 34.dp
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
@@ -176,31 +171,37 @@ fun DownloadScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilledTonalIconButton(
+                        SoftCircleIconButton(
                             onClick = onRefreshCatalog,
+                            size = 38.dp,
                             modifier = Modifier.testTag("download_retry_catalog_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "重试"
+                                contentDescription = "重试",
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        OutlinedIconButton(
+                        SoftCircleIconButton(
                             onClick = onOpenCienFallback,
+                            size = 38.dp,
                             modifier = Modifier.testTag("download_cien_fallback_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                contentDescription = "前往官方 ci-en 发布页"
+                                contentDescription = "前往官方 ci-en 发布页",
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        OutlinedIconButton(
+                        SoftCircleIconButton(
                             onClick = onOpenManualShortCode,
+                            size = 38.dp,
                             modifier = Modifier.testTag("download_manual_shortcode_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Key,
-                                contentDescription = "手动填入短码"
+                                contentDescription = "手动填入短码",
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -388,6 +389,31 @@ private fun DownloadFilterSection(
     }
 }
 
+/**
+ * Formats download card metadata strictly as `作者 · 类型`, omitting blank/placeholder values
+ * so no stray `·` separator ever renders.
+ */
+internal fun formatDownloadAuthorAndType(
+    author: String?,
+    category: String?
+): String {
+    val cleanAuthor = author?.trim()?.takeUnless {
+        it.isBlank() || it == "未知作者" || it == "未标注"
+    }
+    val cleanCategory = category?.trim()?.takeUnless {
+        it.isBlank() || it == "未知分类" || it == "未分类" || it == "未分类组件"
+    }
+    return listOfNotNull(cleanAuthor, cleanCategory)
+        .distinct()
+        .joinToString(" · ")
+}
+
+internal fun formatCatalogCardMetadata(item: DownloadCatalogItem): String =
+    formatDownloadAuthorAndType(
+        author = item.author,
+        category = item.categoryEnum.displayLabel(item.rawCategory)
+    )
+
 @Composable
 internal fun DownloadCatalogRowCard(
     item: DownloadCatalogItem,
@@ -442,8 +468,7 @@ internal fun DownloadCatalogRowCard(
                 ) {
                     Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -464,40 +489,23 @@ internal fun DownloadCatalogRowCard(
                     }
                 }
 
-                if (item.componentRole.isNotBlank() || item.requiredDependencies.isNotEmpty()) {
-                    val roleLabel = ComponentLayerRole.fromRaw(item.componentRole).label
-                    val depText = if (item.requiredDependencies.isNotEmpty()) {
-                        " · 依赖 ${item.requiredDependencies.size} 项"
-                    } else {
-                        ""
-                    }
+                val compactMeta = remember(
+                    item.author,
+                    item.categoryEnum,
+                    item.rawCategory
+                ) {
+                    formatCatalogCardMetadata(item)
+                }
+                if (compactMeta.isNotBlank()) {
                     Text(
-                        text = "$roleLabel$depText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = compactMeta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("download_meta_${item.id}")
                     )
                 }
-
-                val compactMeta = buildList {
-                    add(item.categoryEnum.displayLabel(item.rawCategory))
-                    add(item.channelEnum.displayLabel(item.rawChannel))
-                    if (item.sourceTypeEnum != CatalogSourceType.UNKNOWN || item.rawSourceType.isNotBlank()) {
-                        add(item.sourceTypeEnum.displayLabel(item.rawSourceType))
-                    }
-                    if (item.originTypeEnum != CatalogOriginType.UNKNOWN || item.rawOriginType.isNotBlank()) {
-                        add(item.originTypeEnum.displayLabel(item.rawOriginType))
-                    }
-                }.distinct().joinToString(" · ")
-
-                Text(
-                    text = "$compactMeta · ${item.author}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
 
                 if (item.status == DownloadContentStatus.DOWNLOADING || item.status == DownloadContentStatus.QUEUED) {
                     Row(
@@ -509,16 +517,15 @@ internal fun DownloadCatalogRowCard(
                             progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
+                        SoftCircleIconButton(
                             onClick = { onCancelDownload(item.id) },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("download_cancel_${item.id}")
+                            destructive = true,
+                            size = 34.dp,
+                            modifier = Modifier.testTag("download_cancel_${item.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "取消下载",
-                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -580,7 +587,7 @@ internal fun DownloadCatalogRowCard(
                                 if (item.sourceTypeEnum == CatalogSourceType.NETDISK) "前往网盘" else "前往发布页"
                         else -> Icons.Default.Download to "下载"
                     }
-                    FilledTonalIconButton(
+                    SoftCircleIconButton(
                         onClick = {
                             if (canInstallDownloaded) {
                                 onOpenDownloadedFile(item)
@@ -589,9 +596,8 @@ internal fun DownloadCatalogRowCard(
                             }
                         },
                         enabled = actionEnabled,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("download_action_${item.id}")
+                        size = 36.dp,
+                        modifier = Modifier.testTag("download_action_${item.id}")
                     ) {
                         Icon(
                             imageVector = actionIcon,
@@ -600,15 +606,12 @@ internal fun DownloadCatalogRowCard(
                         )
                     }
                     if (canUninstall) {
-                        OutlinedIconButton(
+                        SoftCircleIconButton(
                             onClick = { onUninstallClick(item) },
                             enabled = !item.isInstalling,
-                            colors = IconButtonDefaults.outlinedIconButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("download_uninstall_${item.id}")
+                            destructive = true,
+                            size = 36.dp,
+                            modifier = Modifier.testTag("download_uninstall_${item.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
@@ -617,11 +620,10 @@ internal fun DownloadCatalogRowCard(
                             )
                         }
                     }
-                    IconButton(
+                    SoftCircleIconButton(
                         onClick = { onDetailClick(item) },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("download_detail_${item.id}")
+                        size = 36.dp,
+                        modifier = Modifier.testTag("download_detail_${item.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Info,
@@ -666,13 +668,15 @@ internal fun DownloadCatalogDetailDialog(
             )
         },
         confirmButton = {
-            IconButton(
+            SoftCircleIconButton(
                 onClick = onDismiss,
+                size = 36.dp,
                 modifier = Modifier.testTag("download_detail_close_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "关闭"
+                    contentDescription = "关闭",
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -854,9 +858,6 @@ internal fun DownloadCatalogDetailBody(
         DetailMetadataRow("软件名称", item.title)
         DetailMetadataRow("软件版本", item.version.ifBlank { "未标注" })
         DetailMetadataRow("内容分类", item.categoryEnum.displayLabel(item.rawCategory))
-        if (item.componentRole.isNotBlank()) {
-            DetailMetadataRow("组件层级", ComponentLayerRole.fromRaw(item.componentRole).label)
-        }
         if (item.requiredDependencies.isNotEmpty()) {
             DetailMetadataRow("声明依赖", item.requiredDependencies.joinToString("、"))
         }
@@ -891,16 +892,18 @@ internal fun DownloadCatalogDetailBody(
                 modifier = Modifier.weight(1f)
             )
             if (!item.sha256.isNullOrBlank()) {
-                IconButton(
+                SoftCircleIconButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(item.sha256))
                         onShowSnackbar("已复制 SHA-256")
                     },
+                    size = 36.dp,
                     modifier = Modifier.testTag("download_detail_copy_sha_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "复制哈希"
+                        contentDescription = "复制哈希",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -918,13 +921,15 @@ internal fun DownloadCatalogDetailBody(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                FilledTonalIconButton(
+                SoftCircleIconButton(
                     onClick = { onOpenExternalUrl(sourcePageUrl) },
+                    size = 36.dp,
                     modifier = Modifier.testTag("download_detail_open_source_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = "打开来源页"
+                        contentDescription = "打开来源页",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
