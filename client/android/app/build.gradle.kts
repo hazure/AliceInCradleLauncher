@@ -13,8 +13,8 @@ android {
         minSdk = 24
         // Keep targetSdk at 28 so Android 10+ SELinux allows execve() of Bionic Wine/wineserver binaries unpacked in app filesDir.
         targetSdk = 28
-        versionCode = 63
-        versionName = "0.1.3q"
+        versionCode = 65
+        versionName = "0.1.3s"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

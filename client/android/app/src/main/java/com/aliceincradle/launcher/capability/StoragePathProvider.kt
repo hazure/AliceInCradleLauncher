@@ -37,7 +37,8 @@ class StoragePathProvider(
     val gamesDir: File get() = ensureReadableWritableDir(File(gameBaseDir, GAMES_DIR), "Games")
     val modsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, MODS_DIR), "Mods")
     val logsDir: File get() = ensureReadableWritableDir(File(gameBaseDir, LOGS_DIR), "Logs")
-    val appLogFile: File get() = File(logsDir, APP_LOG_NAME)
+    val wineLogFile: File get() = File(logsDir, WINE_LOG_NAME)
+    val appLogFile: File get() = wineLogFile
     val sourceConfigFile: File get() = File(configDir, "component_source.properties")
     val disabledModulesFile: File get() = File(configDir, "disabled_modules.txt")
     val roomsRoot: File get() = ensureReadableWritableDir(File(filesDirProvider(), ROOMS_DIR), "Rooms")
@@ -183,7 +184,9 @@ class StoragePathProvider(
         const val GAMES_DIR = "Games"
         const val MODS_DIR = "Mods"
         const val LOGS_DIR = "Logs"
-        const val APP_LOG_NAME = "aicl.log"
+        const val WINE_LOG_NAME = "wine.log"
+        const val WINE_LOG_MAX_BACKUPS = 3
+        const val APP_LOG_NAME = WINE_LOG_NAME
         const val INSTALLED_DIR = "installed"
         const val PAYLOAD_NAME = "payload.bin"
         const val META_NAME = "meta.properties"

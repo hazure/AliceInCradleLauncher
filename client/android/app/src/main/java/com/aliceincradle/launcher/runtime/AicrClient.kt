@@ -73,7 +73,8 @@ data class AicrSessionConfig(
     val componentHashes: Map<String, String> = emptyMap(),
     val dxvkDlls: List<String> = emptyList(),
     val extraEnv: Map<String, String> = emptyMap(),
-    val pidFilePath: String? = null
+    val pidFilePath: String? = null,
+    val logDir: String? = null
 ) {
     fun toJsonString(): String = JSONObject().apply {
         put("sessionId", sessionId)
@@ -109,6 +110,7 @@ data class AicrSessionConfig(
             })
         }
         if (!pidFilePath.isNullOrBlank()) put("pidFilePath", pidFilePath)
+        if (!logDir.isNullOrBlank()) put("logDir", logDir)
     }.toString()
 
     fun writeToFile(file: File): File {

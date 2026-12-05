@@ -20,6 +20,12 @@ sealed interface RoomLoadOutcome {
         val layout: ComponentLayoutDescriptor
     ) : RoomLoadOutcome
 
+    data class LoadedWithoutLayout(
+        val componentId: String,
+        val displayName: String,
+        val targetDir: File
+    ) : RoomLoadOutcome
+
     data class RejectedMissingLayout(
         val componentId: String,
         val displayName: String,
@@ -45,25 +51,26 @@ data class RoomScanSummary(
     val allocatedRooms: List<ComponentRoom> = emptyList(),
     val loadedLayouts: List<ComponentLayoutDescriptor> = emptyList(),
     val rejectedNotices: List<String> = emptyList(),
-    val hashMismatchNotices: List<String> = emptyList()
+    val hashMismatchNotices: List<String> = emptyList(),
+    val coreRuntimeReady: Boolean = false
 ) {
     val primaryLayout: ComponentLayoutDescriptor?
         get() = loadedLayouts.firstOrNull()
 
     val hasLoadedComponent: Boolean
-        get() = loadedLayouts.isNotEmpty()
+        get() = loadedLayouts.isNotEmpty() || coreRuntimeReady
 
     val aicpLayout: ComponentLayoutDescriptor?
         get() = loadedLayouts.firstOrNull { it.componentId.equals("aicp", ignoreCase = true) }
 
     val isAicpLoaded: Boolean
-        get() = aicpLayout != null
+        get() = aicpLayout != null || coreRuntimeReady
 }
 
 /**
  * Allocates sandbox-isolated component "rooms" (`files/rooms/<id>/`) where each component
- * places or generates its self-describing `layout.json` and checksum files.
- * Components lacking a valid `layout.json` are strictly refused from loading.
+ * may optionally place or generate its `layout.json` and checksum files.
+ * Components without `layout.json` remain loadable as long as core runtime/payload files exist on disk.
  */
 class ComponentRoomManager(
     private val pathProvider: StoragePathProvider
@@ -98,8 +105,59 @@ class ComponentRoomManager(
     }
 
     /**
-     * Provisions a component archive/directory into its dedicated room.
-     * Strictly blocks loading if `layout.json` is absent or invalid (including `latest` version).
+     * Checks whether core Wine runtime & native engine files exist on disk so the launcher
+     * can operate safely even when optional `layout.json` declaration files are absent.
+     */
+    fun hasCoreRuntimeFilesOnDisk(): Boolean {
+        val hasWine = hasWineRuntimeInDir(pathProvider.bionicWineDir) ||
+            hasWineRuntimeInDir(pathProvider.depsWineDir)
+        val hasAicr = pathProvider.resolveAicrBinary() != null
+        return hasWine && hasAicr
+    }
+
+    /**
+     * Fallback existence-based readiness map used when no `layout.json` declaration is present.
+     */
+    fun evaluateFallbackRuntimeReadiness(): Map<String, Boolean> {
+        val readiness = LinkedHashMap<String, Boolean>()
+        val hasWine = hasWineRuntimeInDir(pathProvider.bionicWineDir) ||
+            hasWineRuntimeInDir(pathProvider.depsWineDir)
+        val hasAicr = pathProvider.resolveAicrBinary() != null
+        val isX86Wine = File(pathProvider.bionicWineDir, "lib/wine/x86_64-unix/ntdll.so").isFile ||
+            File(pathProvider.bionicWineDir, "lib/wine/x86_64-unix").isDirectory
+        val hasBox64 = hasBox64BinaryInDir(pathProvider.box64Dir, requireNativeBinary = isX86Wine)
+        if (hasWine || hasAicr || hasBox64) {
+            readiness["aicp"] = hasAicr
+            readiness["bionic_wine"] = hasWine
+            if (pathProvider.box64Dir.isDirectory) {
+                readiness["box64"] = hasBox64
+            }
+        }
+        return readiness
+    }
+
+    private fun hasWineRuntimeInDir(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        return File(dir, "bin/wine").isFile ||
+            File(dir, "bin/wineserver").isFile ||
+            File(dir, "lib/wine/x86_64-unix/wine").isFile ||
+            File(dir, "lib/wine/aarch64-unix/wine").isFile
+    }
+
+    private fun hasBox64BinaryInDir(dir: File, requireNativeBinary: Boolean = false): Boolean {
+        if (!dir.isDirectory) return false
+        val hasNative = File(dir, "box64").isFile ||
+            File(dir, "bin/box64").isFile ||
+            File(dir, "usr/bin/box64").isFile
+        if (requireNativeBinary) return hasNative
+        return hasNative ||
+            File(dir, "wowbox64.dll").isFile ||
+            File(dir, "libarm64ecfex.dll").isFile
+    }
+
+    /**
+     * Provisions a component archive/directory into its dedicated room when `layout.json` is present.
+     * If `layout.json` is absent but payload files exist, allows fallback loading via [RoomLoadOutcome.LoadedWithoutLayout].
      */
     fun provisionFromDirectory(
         componentId: String,
@@ -108,11 +166,22 @@ class ComponentRoomManager(
         verifyHashes: Boolean = true
     ): RoomLoadOutcome {
         val sourceLayout = findLayoutFileInSourceDir(sourceDir)
-            ?: return RoomLoadOutcome.RejectedMissingLayout(
-                componentId = componentId,
-                displayName = displayName,
-                message = "组件「$displayName」缺少自描述布局声明文件 (${StoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
-            )
+        if (sourceLayout == null) {
+            val hasPayloadFiles = sourceDir.isDirectory && sourceDir.walkTopDown().any { it.isFile }
+            return if (hasPayloadFiles) {
+                RoomLoadOutcome.LoadedWithoutLayout(
+                    componentId = componentId,
+                    displayName = displayName,
+                    targetDir = sourceDir
+                )
+            } else {
+                RoomLoadOutcome.RejectedMissingLayout(
+                    componentId = componentId,
+                    displayName = displayName,
+                    message = "组件「$displayName」目录为空，未检测到可用运行文件"
+                )
+            }
+        }
         val raw = runCatching { sourceLayout.readText(StandardCharsets.UTF_8) }.getOrElse { t ->
             AppLogger.w(TAG, "Failed reading layout file in $componentId", t)
             return RoomLoadOutcome.RejectedInvalidLayout(
@@ -223,7 +292,7 @@ class ComponentRoomManager(
         }
     }
 
-    /** Loads and validates an already-allocated component room. */
+    /** Loads and validates an already-allocated component room (missing layout.json degrades gracefully). */
     fun loadRoom(
         componentId: String,
         displayName: String = componentId,
@@ -231,11 +300,21 @@ class ComponentRoomManager(
     ): RoomLoadOutcome {
         val room = allocateRoom(componentId)
         if (!room.layoutFile.isFile || room.layoutFile.length() == 0L) {
-            return RoomLoadOutcome.RejectedMissingLayout(
-                componentId = componentId,
-                displayName = displayName,
-                message = "组件房间 [$componentId] 缺少布局声明文件 (${StoragePathProvider.ROOM_LAYOUT_FILE})，已严禁加载"
-            )
+            val hasRuntimeFallback = hasCoreRuntimeFilesOnDisk() ||
+                room.roomDir.walkTopDown().any { it.isFile }
+            return if (hasRuntimeFallback) {
+                RoomLoadOutcome.LoadedWithoutLayout(
+                    componentId = componentId,
+                    displayName = displayName,
+                    targetDir = room.roomDir
+                )
+            } else {
+                RoomLoadOutcome.RejectedMissingLayout(
+                    componentId = componentId,
+                    displayName = displayName,
+                    message = "组件房间 [$componentId] 为空，未检测到可用文件"
+                )
+            }
         }
         val raw = runCatching { room.layoutFile.readText(StandardCharsets.UTF_8) }.getOrElse { t ->
             AppLogger.w(TAG, "Failed reading room layout for $componentId", t)
@@ -280,7 +359,12 @@ class ComponentRoomManager(
                     rooms.add(outcome.room)
                     layouts.add(outcome.layout)
                 }
-                is RoomLoadOutcome.RejectedMissingLayout -> rejected.add(outcome.message)
+                is RoomLoadOutcome.LoadedWithoutLayout -> {
+                    AppLogger.i(TAG, "Component room present without layout.json; allowing fallback existence check", "roomId" to id)
+                }
+                is RoomLoadOutcome.RejectedMissingLayout -> {
+                    AppLogger.i(TAG, "Skipped empty component room without layout.json", "roomId" to id)
+                }
                 is RoomLoadOutcome.RejectedInvalidLayout -> rejected.add(outcome.message)
                 is RoomLoadOutcome.RejectedHashMismatch -> {
                     rejected.add(outcome.message)
@@ -289,7 +373,7 @@ class ComponentRoomManager(
             }
         }
 
-        // Also enforce layout requirement for any external package placed under Mods/aicp/<id>.
+        // Scan external packages placed under Mods/aicp/<id>; load layout if present, allow fallback if absent.
         val aicpModsDir = File(pathProvider.modsDir, "aicp")
         if (aicpModsDir.isDirectory) {
             aicpModsDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { modDir ->
@@ -300,7 +384,12 @@ class ComponentRoomManager(
                             if (rooms.none { it.componentId == res.room.componentId }) rooms.add(res.room)
                             layouts.add(res.layout)
                         }
-                        is RoomLoadOutcome.RejectedMissingLayout -> rejected.add(res.message)
+                        is RoomLoadOutcome.LoadedWithoutLayout -> {
+                            AppLogger.i(TAG, "External component dir present without layout.json; allowing fallback", "dir" to modDir.name)
+                        }
+                        is RoomLoadOutcome.RejectedMissingLayout -> {
+                            AppLogger.i(TAG, "Skipped empty external component dir", "dir" to modDir.name)
+                        }
                         is RoomLoadOutcome.RejectedInvalidLayout -> rejected.add(res.message)
                         is RoomLoadOutcome.RejectedHashMismatch -> {
                             rejected.add(res.message)
@@ -311,11 +400,13 @@ class ComponentRoomManager(
             }
         }
 
+        val coreReady = hashMismatches.isEmpty() && hasCoreRuntimeFilesOnDisk()
         return RoomScanSummary(
             allocatedRooms = rooms,
             loadedLayouts = layouts,
             rejectedNotices = rejected.distinct(),
-            hashMismatchNotices = hashMismatches.distinct()
+            hashMismatchNotices = hashMismatches.distinct(),
+            coreRuntimeReady = coreReady
         )
     }
 
@@ -355,11 +446,14 @@ class ComponentRoomManager(
             }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
             val present = when {
+                idLower == "bionic_wine" || idLower == "wine" ->
+                    hasWineRuntimeInDir(targetDir)
+                idLower == "box64" ->
+                    hasBox64BinaryInDir(targetDir) ||
+                        (expectedRelPaths.isNotEmpty() && expectedRelPaths.all { rel -> resolveSafeRelativeFile(targetDir, rel) != null })
                 expectedRelPaths.isNotEmpty() -> expectedRelPaths.all { rel ->
                     resolveSafeRelativeFile(targetDir, rel) != null
                 }
-                idLower == "bionic_wine" || idLower == "wine" ->
-                    File(targetDir, "bin/wine").isFile && File(targetDir, "bin/wineserver").isFile
                 else -> !targetDir.listFiles().isNullOrEmpty()
             }
             readiness[spec.id] = present

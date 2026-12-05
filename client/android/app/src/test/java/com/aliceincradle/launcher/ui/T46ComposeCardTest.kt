@@ -85,12 +85,17 @@ class T46ComposeCardTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("无图标模组").assertExists()
             composeRule.onNodeWithText("Logo").assertDoesNotExist()
+            composeRule.onNodeWithText("Tester · 模组").assertExists()
+            composeRule.onNodeWithText("未分类组件").assertDoesNotExist()
+            composeRule.onNodeWithText("不可视化引擎").assertDoesNotExist()
+            composeRule.onNodeWithText("可视化引擎").assertDoesNotExist()
             composeRule.onNodeWithTag("download_action_mod-no-icon").assertExists().performClick()
             assertEquals("mod-no-icon", downloadTriggeredId)
 
             composeRule.onNodeWithTag("download_detail_mod-no-icon").assertExists().performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("软件版权：MIT").assertExists()
+            composeRule.onNodeWithText("不可视化引擎").assertDoesNotExist()
             composeRule.onNodeWithTag("download_detail_copy_sha_button").assertExists()
             composeRule.onNodeWithTag("download_detail_open_source_button").assertExists().performClick()
             assertEquals("https://github.com/example/no-icon-mod", openedSourceUrl)
@@ -180,5 +185,40 @@ class T46ComposeCardTest {
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
+    }
+
+    @Test
+    fun cardMetadataUsesAuthorAndCategoryOnlyAndOmitsBlankFields() {
+        assertEquals("橋野みずは · 原版游戏", formatDownloadAuthorAndType("橋野みずは", "原版游戏"))
+        assertEquals("原版游戏", formatDownloadAuthorAndType("   ", "原版游戏"))
+        assertEquals("橋野みずは", formatDownloadAuthorAndType("橋野みずは", null))
+        assertEquals("", formatDownloadAuthorAndType("", ""))
+
+        val full = DownloadCatalogItem(
+            id = "game-beta",
+            title = "Alice In Cradle",
+            tags = emptyList(),
+            sizeLabel = "500 MB",
+            status = DownloadContentStatus.AVAILABLE,
+            author = "橋野みずは",
+            categoryEnum = CatalogCategory.VANILLA_GAME,
+            channelEnum = CatalogChannel.BETA,
+            componentRole = "non_visual_engine"
+        )
+        assertEquals("橋野みずは · 原版游戏", formatCatalogCardMetadata(full))
+
+        val partial = DownloadCatalogItem(
+            id = "mod-minimal",
+            title = "Lite Mod",
+            tags = emptyList(),
+            sizeLabel = "10 KB",
+            status = DownloadContentStatus.AVAILABLE,
+            author = "   ",
+            categoryEnum = CatalogCategory.MOD,
+            channelEnum = CatalogChannel.UNKNOWN,
+            rawChannel = "",
+            componentRole = "unknown"
+        )
+        assertEquals("模组", formatCatalogCardMetadata(partial))
     }
 }

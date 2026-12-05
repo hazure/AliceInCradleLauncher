@@ -5,6 +5,7 @@ import com.aliceincradle.launcher.capability.RoomLoadOutcome
 import com.aliceincradle.launcher.capability.StoragePathProvider
 import com.aliceincradle.launcher.data.AiclSettingsSnapshot
 import com.aliceincradle.launcher.logging.AppLogger
+import com.aliceincradle.launcher.logging.WineLogRotator
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -78,6 +79,11 @@ class Box64WineRuntimeBackend(
                 mergedEnv[ENV_EXTRA_LIBS_DIR] = extraLibsDir.absolutePath
             }
         }
+        val logsDir = runCatching { pathProvider.logsDir }.getOrNull()
+        if (logsDir != null) {
+            mergedEnv[ENV_LOGS_DIR] = logsDir.absolutePath
+            mergedEnv[ENV_LOG_ROTATED] = "1"
+        }
         val box64Dir = pathProvider.box64Dir.takeIf { it.isDirectory }
         val dxvkDir = pathProvider.dxvkDir.takeIf { it.isDirectory }
         val dacLayerDir = pathProvider.dacLayerDir.takeIf { it.isDirectory }
@@ -111,7 +117,8 @@ class Box64WineRuntimeBackend(
             componentManifestPath = hashesFile?.absolutePath,
             componentHashes = componentHashes,
             extraEnv = mergedEnv,
-            pidFilePath = pidFile
+            pidFilePath = pidFile,
+            logDir = logsDir?.absolutePath
         )
     }
 
@@ -141,14 +148,6 @@ class Box64WineRuntimeBackend(
                 errorCode = "COMPONENT_HASH_MISMATCH"
             )
         }
-        if (roomScan.rejectedNotices.isNotEmpty() && !roomScan.isAicpLoaded) {
-            return RuntimeLaunchResult(
-                success = false,
-                backendId = backendId,
-                message = roomScan.rejectedNotices.first(),
-                errorCode = "COMPONENT_LAYOUT_OR_HASH_INVALID"
-            )
-        }
         if (verifyHashes) {
             for (layout in roomScan.loadedLayouts) {
                 val mismatch = roomManager.verifyComponentSpecsOnDisk(layout)
@@ -163,6 +162,36 @@ class Box64WineRuntimeBackend(
             }
         }
 
+        val wineArch = RuntimeFilePermissions.detectWineRuntimeArch(wineDir)
+        if (wineArch == WineRuntimeArch.ARM64EC &&
+            RuntimeFilePermissions.isAmd64WindowsPe(request.executableFile)
+        ) {
+            val extraLibsDir = File(pathProvider.filesRoot, EXTRA_LIBS_DIR_NAME).takeIf { it.isDirectory }
+            if (!RuntimeFilePermissions.hasArm64ecFexModule(
+                    wineRoot = wineDir,
+                    box64Dir = pathProvider.box64Dir.takeIf { it.isDirectory },
+                    prefixDir = pathProvider.bionicWinePrefixDir.takeIf { it.isDirectory },
+                    extraLibsDir = extraLibsDir
+                )
+            ) {
+                return RuntimeLaunchResult(
+                    success = false,
+                    backendId = backendId,
+                    message = "当前 Wine 运行时为 ARM64EC 架构，启动 64 位目标 (${request.executableFile.name}) 缺少 libarm64ecfex.dll（将导致 status=c0000135 / exit -1073741515）。请在「下载」页更新至包含 libarm64ecfex.dll 或 x86_64+Box64 的 AICP 组件包并重置前缀。",
+                    errorCode = "ARM64EC_FEX_MISSING"
+                )
+            }
+        } else if (wineArch == WineRuntimeArch.X86_64 &&
+            !RuntimeFilePermissions.hasNativeBox64Binary(pathProvider.box64Dir)
+        ) {
+            return RuntimeLaunchResult(
+                success = false,
+                backendId = backendId,
+                message = "当前 Wine 运行时为 x86_64 架构，但 deps/box64 中缺少原生 ARM64 box64 可执行文件。请在「下载」页重新安装完整的 AICP 组件包。",
+                errorCode = "BOX64_BINARY_MISSING"
+            )
+        }
+
         if (!running.compareAndSet(false, true)) {
             return RuntimeLaunchResult(
                 success = false,
@@ -170,6 +199,15 @@ class Box64WineRuntimeBackend(
                 message = "Box64+Wine 会话正在运行中",
                 errorCode = "ALREADY_RUNNING"
             )
+        }
+
+        // Reverse-index rotate wine.log before launching the container (wine.2 -> wine.3, wine.1 -> wine.2, wine -> wine.1)
+        runCatching { pathProvider.logsDir }.onSuccess { logsDir ->
+            WineLogRotator.rotateBeforeLaunch(logsDir).onFailure { err ->
+                AppLogger.w(TAG, "Failed rotating wine.log before launch", err)
+            }
+        }.onFailure { err ->
+            AppLogger.w(TAG, "Failed resolving logsDir before launch", err)
         }
 
         val sessionId = "box64_${System.currentTimeMillis()}"
@@ -289,6 +327,8 @@ class Box64WineRuntimeBackend(
         const val DEFAULT_WIDTH = 1280
         const val DEFAULT_HEIGHT = 720
         const val ENV_EXTRA_LIBS_DIR = "AICL_EXTRA_LIBS_DIR"
+        const val ENV_LOGS_DIR = "AICL_LOGS_DIR"
+        const val ENV_LOG_ROTATED = "AICL_LOG_ROTATED"
         const val EXTRA_LIBS_DIR_NAME = "extra_libs"
 
         val DEFAULT_BOX64_ENV: Map<String, String> = mapOf(

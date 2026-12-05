@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import com.aliceincradle.launcher.capability.ComponentLayoutDescriptor
 import com.aliceincradle.launcher.capability.LayoutSettingItem
 import com.aliceincradle.launcher.logging.AppLogger
-import com.aliceincradle.launcher.logging.LogLevel
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,63 +19,6 @@ enum class AiclThemeMode(val key: String, val label: String) {
     companion object {
         fun fromKey(raw: String?): AiclThemeMode =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: SYSTEM
-    }
-}
-
-/**
- * User-configurable log file verbosity levels (default: [INFO]) and their corresponding
- * `WINEDEBUG` channel mappings for Wine runtime sessions.
- */
-enum class AiclLogLevel(
-    val key: String,
-    val label: String,
-    val appLogLevel: LogLevel,
-    val wineDebugValue: String,
-    val description: String
-) {
-    DEBUG(
-        key = "debug",
-        label = "Debug",
-        appLogLevel = LogLevel.DEBUG,
-        wineDebugValue = "+all",
-        description = "输出全部调试与 Wine 频道日志"
-    ),
-    INFO(
-        key = "info",
-        label = "Info",
-        appLogLevel = LogLevel.INFO,
-        wineDebugValue = "err+all,fixme+all",
-        description = "默认运行信息、错误与 fixme 日志"
-    ),
-    WARN(
-        key = "warn",
-        label = "Warn",
-        appLogLevel = LogLevel.WARN,
-        wineDebugValue = "warn+all,err+all,fixme-all",
-        description = "输出警告与错误日志"
-    ),
-    ERROR(
-        key = "error",
-        label = "Error",
-        appLogLevel = LogLevel.ERROR,
-        wineDebugValue = "err+all,warn-all,fixme-all,trace-all",
-        description = "仅输出错误与异常日志"
-    );
-
-    companion object {
-        /**
-         * Parses a log level identifier case-insensitively, explicitly accepting the `"warm"` alias
-         * for [WARN] and defaulting safely to [INFO].
-         */
-        fun fromKey(raw: String?): AiclLogLevel {
-            return when (raw?.trim()?.lowercase(Locale.ROOT)) {
-                "debug", "d", "all" -> DEBUG
-                "info", "i" -> INFO
-                "warn", "warning", "warm", "w" -> WARN
-                "error", "err", "e" -> ERROR
-                else -> INFO
-            }
-        }
     }
 }
 
@@ -153,7 +95,6 @@ data class AiclSettingsSnapshot(
     val smoothAnimationsEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
     val verifyHashesOnLaunch: Boolean = true,
-    val logLevel: AiclLogLevel = AiclLogLevel.INFO,
     val customEnvVars: Map<String, String> = emptyMap(),
     val declaredSettingValues: Map<String, String> = emptyMap()
 ) {
@@ -170,18 +111,17 @@ data class AiclSettingsSnapshot(
 
     /**
      * Resolves effective runtime environment overrides:
-     * 1) `WINEDEBUG` mapped from [logLevel]
-     * 2) Self-describing component setting items (`envKey`)
-     * 3) Validated user [customEnvVars] (highest settings precedence so users can fine-tune any key)
+     * 1) Self-describing component setting items (`envKey`)
+     * 2) Validated user [customEnvVars] (sole source of log-related env such as `WINEDEBUG` / `BOX64_LOG`)
      */
     fun resolveEnvOverrides(layouts: List<ComponentLayoutDescriptor>): LinkedHashMap<String, String> {
         val out = LinkedHashMap<String, String>()
-        out["WINEDEBUG"] = logLevel.wineDebugValue
         for (layout in layouts) {
             for (group in layout.settings.groups) {
                 for (item in group.items) {
                     val envKey = item.envKey.trim()
                     if (envKey.isEmpty()) continue
+                    if (envKey.equals("WINEDEBUG", ignoreCase = true) || item.key == "box64_log") continue
                     val value = resolveValue(item).trim()
                     when (item.type) {
                         "toggle" -> {
@@ -211,7 +151,7 @@ data class AiclSettingsSnapshot(
 
 /**
  * Persists AICL core UX preferences (theme, smooth animations, predictive back gesture, launch hash check,
- * log file level / WINEDEBUG mapping, custom environment variables) and dynamic component settings.
+ * custom environment variables) and dynamic component settings.
  */
 class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
 
@@ -238,16 +178,6 @@ class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
 
     fun setVerifyHashesOnLaunch(enabled: Boolean) {
         updateAndPersist { it.copy(verifyHashesOnLaunch = enabled) }
-    }
-
-    fun setLogLevel(level: AiclLogLevel) {
-        updateAndPersist { it.copy(logLevel = level) }
-    }
-
-    fun setLogLevelByName(rawLevel: String): AiclLogLevel {
-        val resolved = AiclLogLevel.fromKey(rawLevel)
-        setLogLevel(resolved)
-        return resolved
     }
 
     fun upsertCustomEnvVar(rawKey: String, rawValue: String): Result<Pair<String, String>> {
@@ -310,7 +240,6 @@ class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
             editor.putBoolean(KEY_SMOOTH_ANIMATIONS, next.smoothAnimationsEnabled)
             editor.putBoolean(KEY_PREDICTIVE_BACK, next.predictiveBackEnabled)
             editor.putBoolean(KEY_VERIFY_HASHES, next.verifyHashesOnLaunch)
-            editor.putString(KEY_LOG_LEVEL, next.logLevel.key)
             val declaredJson = JSONObject().apply {
                 next.declaredSettingValues.forEach { (k, v) -> put(k, v) }
             }
@@ -331,7 +260,6 @@ class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
         val smoothAnim = store.getBoolean(KEY_SMOOTH_ANIMATIONS, true)
         val predictiveBack = store.getBoolean(KEY_PREDICTIVE_BACK, true)
         val verifyHashes = store.getBoolean(KEY_VERIFY_HASHES, true)
-        val logLevel = AiclLogLevel.fromKey(store.getString(KEY_LOG_LEVEL, null))
 
         val parsedValues = LinkedHashMap<String, String>()
         val rawMap = store.getString(KEY_DECLARED_VALUES, null)
@@ -373,7 +301,6 @@ class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
             smoothAnimationsEnabled = smoothAnim,
             predictiveBackEnabled = predictiveBack,
             verifyHashesOnLaunch = verifyHashes,
-            logLevel = logLevel,
             customEnvVars = parsedCustomEnv,
             declaredSettingValues = parsedValues
         )
@@ -386,7 +313,6 @@ class AiclSettingsManager(private val prefs: SharedPreferences? = null) {
         private const val KEY_SMOOTH_ANIMATIONS = "smooth_animations"
         private const val KEY_PREDICTIVE_BACK = "predictive_back"
         private const val KEY_VERIFY_HASHES = "verify_hashes_on_launch"
-        private const val KEY_LOG_LEVEL = "log_level"
         private const val KEY_DECLARED_VALUES = "declared_values_json"
         private const val KEY_CUSTOM_ENV_VARS = "custom_env_vars_json"
     }

@@ -132,8 +132,15 @@ class ComponentRoomAndLayoutTest {
         val noLayoutSrc = tempFolder.newFolder("comp_no_layout").apply {
             File(this, "payload.bin").writeText("abc")
         }
-        val missingOutcome = roomMgr.provisionFromDirectory("comp_x", "无布局组件", noLayoutSrc)
-        assertTrue(missingOutcome is RoomLoadOutcome.RejectedMissingLayout)
+        val withoutLayoutOutcome = roomMgr.provisionFromDirectory("comp_x", "无布局组件", noLayoutSrc)
+        assertTrue(
+            "Component with payload files but without layout.json must load via fallback",
+            withoutLayoutOutcome is RoomLoadOutcome.LoadedWithoutLayout
+        )
+
+        val emptyDirSrc = tempFolder.newFolder("comp_empty")
+        val emptyOutcome = roomMgr.provisionFromDirectory("comp_empty", "空目录组件", emptyDirSrc)
+        assertTrue(emptyOutcome is RoomLoadOutcome.RejectedMissingLayout)
 
         val latestSrc = tempFolder.newFolder("comp_latest").apply {
             File(this, "layout.json").writeText(validLayoutJson(version = "latest"))
@@ -242,10 +249,12 @@ class ComponentRoomAndLayoutTest {
             localFilePath = noLayoutZip.absolutePath,
             sha256 = PostInstallVerifier.computeSha256Hex(noLayoutZip)
         )
-        val failRes = vm.installOrRouteItemWithStorage(noLayoutItem, paths, ctx)
-        assertTrue("AICP package without layout.json must be rejected", failRes.isFailure)
-        assertEquals(MainViewModel.AcquisitionPhase.EXTRACT_FAILED, vm.acquisitionState.value.phase)
-        assertTrue(vm.uiState.value.snackbar.message.contains("layout.json"))
+        val fallbackRes = vm.installOrRouteItemWithStorage(noLayoutItem, paths, ctx)
+        assertTrue(
+            "AICP package without layout.json must be allowed via fallback existence check: ${fallbackRes.exceptionOrNull()?.message}",
+            fallbackRes.isSuccess
+        )
+        assertEquals(MainViewModel.AcquisitionPhase.READY, vm.acquisitionState.value.phase)
 
         // Valid AICP package with valid layout.json installs cleanly
         val validZip = tempFolder.newFile("aicp_valid.zip")
@@ -263,7 +272,7 @@ class ComponentRoomAndLayoutTest {
         assertTrue("Expected AICP with valid layout.json to succeed: ${okRes.exceptionOrNull()?.message}", okRes.isSuccess)
         assertTrue(File(paths.roomsRoot, "aicp/layout.json").isFile)
 
-        // Declared non_visual_engine payload materializes layout.json cleanly, while undeclared bare .so fails
+        // Bare binary installs cleanly even without layout.json, and engine payload materializes optional layout.json when provided
         val soFile = tempFolder.newFile("libaicr.so").apply { writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
         val soSha = PostInstallVerifier.computeSha256Hex(soFile)
         val bareItem = DownloadCatalogItem(
@@ -277,13 +286,8 @@ class ComponentRoomAndLayoutTest {
             sha256 = soSha,
             componentRole = ""
         )
-        var bareRejected = false
-        try {
-            CatalogInstallRouter.installItemPayload(bareItem, soFile, paths)
-        } catch (e: Exception) {
-            bareRejected = e.message?.contains("layout.json") == true
-        }
-        assertTrue("Isolated bare binary without engine role must still be rejected", bareRejected)
+        val bareDir = CatalogInstallRouter.installItemPayload(bareItem, soFile, paths)
+        assertTrue(File(bareDir, "libaicr.so").isFile)
 
         val engineItem = bareItem.copy(
             id = "aicp-engine-gen",
@@ -380,8 +384,8 @@ class ComponentRoomAndLayoutTest {
         assertTrue(File(paths.roomsRoot, "broken_comp").isDirectory)
         val scan = roomMgr.scanAllRooms()
         assertTrue(
-            "Non-empty room missing layout.json must still be strictly rejected",
-            scan.rejectedNotices.any { it.contains("broken_comp") && it.contains("layout.json") }
+            "Room without layout.json must not emit blocking rejected notices",
+            scan.rejectedNotices.isEmpty()
         )
 
         // 4) AicrClient gracefully catches IOException & SecurityException from process spawn
