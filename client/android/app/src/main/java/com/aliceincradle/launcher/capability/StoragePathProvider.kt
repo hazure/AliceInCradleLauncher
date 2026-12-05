@@ -82,20 +82,26 @@ class StoragePathProvider(
     }
 
     fun resolveAicrBinary(): File? {
-        val nativeBin = aicrNativeBinaryFile
-        if (nativeBin != null) return nativeBin
-        val candidates = listOf(
-            File(File(filesDirProvider(), "aicp"), "aicr"),
+        val stagedCandidates = listOf(
             File(File(filesDirProvider(), "aicp"), AICR_NATIVE_LIB_NAME),
-            File(File(File(modsDir, "aicp"), "aicp"), AICR_NATIVE_LIB_NAME)
+            File(File(filesDirProvider(), "aicp"), "aicr")
         )
-        for (candidate in candidates) {
-            if (candidate.isFile) {
+        for (candidate in stagedCandidates) {
+            if (candidate.isFile && candidate.length() > 0L) {
                 if (!candidate.canExecute()) {
                     candidate.setExecutable(true, false)
                 }
                 if (candidate.canExecute()) return candidate
             }
+        }
+        val nativeBin = aicrNativeBinaryFile
+        if (nativeBin != null) return nativeBin
+        val legacyCandidate = File(File(File(modsDir, "aicp"), "aicp"), AICR_NATIVE_LIB_NAME)
+        if (legacyCandidate.isFile && legacyCandidate.length() > 0L) {
+            if (!legacyCandidate.canExecute()) {
+                legacyCandidate.setExecutable(true, false)
+            }
+            if (legacyCandidate.canExecute()) return legacyCandidate
         }
         return null
     }
