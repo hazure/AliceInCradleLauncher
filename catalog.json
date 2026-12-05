@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-05T08:24:33Z",
+  "updatedAt": "2026-12-05T08:40:29Z",
   "items": [
     {
       "id": "aic-win-latest",
@@ -36,11 +36,11 @@
       "license": "MIT / LGPL-2.1",
       "author": "hazure",
       "releaseDate": "2026-12-05",
-      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-arm64ec-526b3cb",
-      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-arm64ec-526b3cb/aicp-bundle-v0.1.0i-arm64.tar.gz",
+      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-arm64ec-5485539",
+      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-arm64ec-5485539/aicp-bundle-v0.1.0i-arm64.tar.gz",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 204710494,
-      "sha256": "acc3522144717f09304e751f1ca9231a21f024563db5362a86c3b711f5f76725",
+      "sizeBytes": 204720078,
+      "sha256": "a0637c232def20e6c1f8e258e27bb343ffdc068fbcb416ad024c28026c0128f2",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "tags": [
@@ -65,11 +65,11 @@
       "description": "AICP 运行时一体化组件包（支持可选 layout.json 与 64 位 SHA-256 校验）",
       "category": "AICP",
       "author": "hazure",
-      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-arm64ec-526b3cb/aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-arm64ec-526b3cb",
+      "downloadUrl": "https://github.com/hazure/AICP/releases/download/v0.1.0i-r15-arm64ec-5485539/aicp-bundle-v0.1.0i-arm64.tar.gz",
+      "sourceUrl": "https://github.com/hazure/AICP/releases/tag/v0.1.0i-r15-arm64ec-5485539",
       "fileName": "aicp-bundle-v0.1.0i-arm64.tar.gz",
-      "sizeBytes": 204710494,
-      "sha256": "acc3522144717f09304e751f1ca9231a21f024563db5362a86c3b711f5f76725",
+      "sizeBytes": 204720078,
+      "sha256": "a0637c232def20e6c1f8e258e27bb343ffdc068fbcb416ad024c28026c0128f2",
       "componentRole": "non_visual_engine",
       "providesLayoutGeneration": true,
       "enabled": true
